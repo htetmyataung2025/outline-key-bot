@@ -193,9 +193,10 @@ USAGE_CACHE_TTL = 120.0
 # Seconds to wait for one Outline /metrics/transfer call. Was 3 s: SG-1's
 # manager sometimes answers slower than that, so the Keys page showed "—" for
 # every Server 1 key — and a failed (empty) fetch is cached for USAGE_CACHE_TTL,
-# so Refresh could not revive it either. 7 s matches the overview probe timeout
-# (bot update #27, same endpoint); Keys page (bot update #28, 2026-12-02).
-METRICS_PROBE_TIMEOUT = 7
+# so Refresh could not revive it either. Raised to 7 s in bot update #28 to
+# match the overview probe (bot update #27, same endpoint), then lowered to
+# 5 s in bot update #29: the owner found 7 s slow on Refresh.
+METRICS_PROBE_TIMEOUT = 5
 _usage_cache = {}  # {server_id(str): {"ts": monotonic, "data": {key_id(str): bytes}}}
 _usage_cache_lock = threading.Lock()
 

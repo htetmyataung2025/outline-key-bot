@@ -5,7 +5,8 @@ Outline /metrics/transfer endpoint via fetch_transfer_metrics, which waited
 only 3 s. SG-1's manager sometimes answers slower than that, so every Server 1
 key showed "—" — and a failed (empty) fetch is cached for USAGE_CACHE_TTL, so
 Refresh could not revive it either. The timeout is now METRICS_PROBE_TIMEOUT
-(7 s), matching the overview probe (bot update #27).
+(5 s), matching the overview probe (bot update #27) — raised to 7 s in #28,
+lowered to 5 s in bot update #29 because the owner found 7 s slow on Refresh.
 """
 
 import requests
@@ -25,9 +26,9 @@ class FakeResponse:
         return self._json
 
 
-def test_metrics_probe_timeout_is_seven_seconds(monkeypatch):
-    """The /metrics/transfer call waits METRICS_PROBE_TIMEOUT (7 s), not 3 s."""
-    assert METRICS_PROBE_TIMEOUT == 7
+def test_metrics_probe_timeout_is_five_seconds(monkeypatch):
+    """The /metrics/transfer call waits METRICS_PROBE_TIMEOUT (5 s), not 3 s."""
+    assert METRICS_PROBE_TIMEOUT == 5
     calls = []
 
     def mock_get(url, *args, **kwargs):
@@ -38,7 +39,7 @@ def test_metrics_probe_timeout_is_seven_seconds(monkeypatch):
     monkeypatch.setattr("requests.get", mock_get)
 
     assert fetch_transfer_metrics(API_URL) == {"719": 5000}
-    assert calls == [7]
+    assert calls == [5]
 
 
 def test_metrics_probe_timeout_returns_empty(monkeypatch):
@@ -67,8 +68,8 @@ def test_metrics_probe_empty_url_returns_empty(monkeypatch):
     assert called == []
 
 
-def test_get_usage_by_server_uses_seven_second_timeout(monkeypatch):
-    """The Keys-page usage join waits 7 s for the metrics call."""
+def test_get_usage_by_server_uses_five_second_timeout(monkeypatch):
+    """The Keys-page usage join waits 5 s for the metrics call."""
     outline_svc._usage_cache.clear()
     monkeypatch.setattr(
         outline_svc,
@@ -86,5 +87,5 @@ def test_get_usage_by_server_uses_seven_second_timeout(monkeypatch):
     result = outline_svc.get_usage_by_server({"1"})
 
     assert result == {"1": {"719": 132000000000}}
-    assert calls == [7]
+    assert calls == [5]
     outline_svc._usage_cache.clear()

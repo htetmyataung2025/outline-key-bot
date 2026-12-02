@@ -24,9 +24,9 @@ SERVER_TELEMETRY_TTL = 120  # seconds until a cached probe is considered stale
 # Was 3 s: SG-1's manager sometimes answers slower than that, and a single slow
 # probe painted the server OFFLINE (0 keys, 0 GB) in the Control Center until
 # the next Refresh — even though the VPN data plane (:443) was fine.
-# 7 s (bot update #27, 2026-12-02) tolerates the slow answers without making
-# a forced Refresh feel sluggish when a server is genuinely down.
-SERVER_PROBE_TIMEOUT = 7
+# Raised to 7 s in bot update #27, then lowered to 5 s in bot update #29:
+# the owner found 7 s slow on Refresh. 5 s still covers most slow answers.
+SERVER_PROBE_TIMEOUT = 5
 _server_cache = {"key": None, "data": None, "ts": 0.0}
 _server_cache_lock = threading.Lock()
 _refresh_lock = threading.Lock()

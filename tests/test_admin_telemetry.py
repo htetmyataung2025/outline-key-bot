@@ -3,7 +3,9 @@
 Bot update #27 (2026-12-02): the probe waited only 3 s per Outline
 management-API call, so a slow answer from SG-1's manager painted the server
 OFFLINE (0 keys, 0 GB) in the Control Center even though the VPN data plane
-was fine. The timeout is now SERVER_PROBE_TIMEOUT (7 s).
+was fine. The timeout is now SERVER_PROBE_TIMEOUT (5 s) — raised to 7 s in
+#27, lowered to 5 s in bot update #29 because the owner found 7 s slow on
+Refresh.
 """
 
 import requests
@@ -36,9 +38,9 @@ def _healthy_get(calls):
     return mock_get
 
 
-def test_probe_timeout_is_seven_seconds(monkeypatch):
-    """Both management-API calls wait SERVER_PROBE_TIMEOUT (7 s), not 3 s."""
-    assert SERVER_PROBE_TIMEOUT == 7
+def test_probe_timeout_is_five_seconds(monkeypatch):
+    """Both management-API calls wait SERVER_PROBE_TIMEOUT (5 s), not 3 s."""
+    assert SERVER_PROBE_TIMEOUT == 5
     calls = []
     monkeypatch.setattr("requests.get", _healthy_get(calls))
 
@@ -47,7 +49,7 @@ def test_probe_timeout_is_seven_seconds(monkeypatch):
     assert result["is_active"] is True
     assert result["total_keys"] == 2
     assert result["total_transferred_gb"] == 1.0
-    assert [timeout for _, timeout in calls] == [7, 7]
+    assert [timeout for _, timeout in calls] == [5, 5]
     assert all("access-keys" in url or "metrics/transfer" in url for url, _ in calls)
 
 
