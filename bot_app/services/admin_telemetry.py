@@ -20,6 +20,13 @@ from bot_app.utils import bytes_to_gb
 # so the dashboard responds instantly after warm-up and a slow/offline VPN server
 # can never make the whole overview time out. The cheap local KPIs stay fresh.
 SERVER_TELEMETRY_TTL = 120  # seconds until a cached probe is considered stale
+# Seconds to wait for one Outline management-API call (access-keys / metrics).
+# Was 3 s: SG-1's manager sometimes answers slower than that, and a single slow
+# probe painted the server OFFLINE (0 keys, 0 GB) in the Control Center until
+# the next Refresh — even though the VPN data plane (:443) was fine.
+# 7 s (bot update #27, 2026-12-02) tolerates the slow answers without making
+# a forced Refresh feel sluggish when a server is genuinely down.
+SERVER_PROBE_TIMEOUT = 7
 _server_cache = {"key": None, "data": None, "ts": 0.0}
 _server_cache_lock = threading.Lock()
 _refresh_lock = threading.Lock()
@@ -41,7 +48,7 @@ def get_server_metrics(server_id: int, name: str, api_url: str) -> dict:
 
     start_time = time.time()
     try:
-        keys_resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=3)
+        keys_resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=SERVER_PROBE_TIMEOUT)
         latency_ms = int((time.time() - start_time) * 1000)
 
         if keys_resp.status_code != 200:
@@ -59,7 +66,7 @@ def get_server_metrics(server_id: int, name: str, api_url: str) -> dict:
         total_keys = len(keys_data)
 
         # Get data transfer metrics
-        metrics_resp = requests.get(f"{api_url}/metrics/transfer", verify=False, timeout=3)
+        metrics_resp = requests.get(f"{api_url}/metrics/transfer", verify=False, timeout=SERVER_PROBE_TIMEOUT)
         total_bytes = 0
         if metrics_resp.status_code == 200:
             bytes_dict = metrics_resp.json().get("bytesTransferredByUserId", {})
