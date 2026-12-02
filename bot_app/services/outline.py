@@ -190,11 +190,17 @@ def refresh_registry_from_servers():
 # server and cached briefly: a dashboard reload within the window reuses it
 # instead of re-probing every server (the metrics call costs ~1 s each).
 USAGE_CACHE_TTL = 120.0
+# Seconds to wait for one Outline /metrics/transfer call. Was 3 s: SG-1's
+# manager sometimes answers slower than that, so the Keys page showed "—" for
+# every Server 1 key — and a failed (empty) fetch is cached for USAGE_CACHE_TTL,
+# so Refresh could not revive it either. 7 s matches the overview probe timeout
+# (bot update #27, same endpoint); Keys page (bot update #28, 2026-12-02).
+METRICS_PROBE_TIMEOUT = 7
 _usage_cache = {}  # {server_id(str): {"ts": monotonic, "data": {key_id(str): bytes}}}
 _usage_cache_lock = threading.Lock()
 
 
-def fetch_transfer_metrics(api_url, timeout=3):
+def fetch_transfer_metrics(api_url, timeout=METRICS_PROBE_TIMEOUT):
     """Return one server's ``bytesTransferredByUserId`` map ``{key_id: bytes}``.
 
     Empty dict on any failure (unreachable server, non-200, malformed body) so
