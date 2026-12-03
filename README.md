@@ -210,7 +210,7 @@ CI (`.github/workflows/ci.yml`) တွင် parallel pipelines ဖြင့် 
 
 ### Admin access အလုပ်လုပ်ပုံ
 
-- `ADMIN_CHAT_IDS` = **chat id** များ (ဥပမာ `8778394176,6297145771`)။
+- `ADMIN_CHAT_IDS` = **chat id** များ (ဥပမာ ``)။
   Alias အနေဖြင့် `ADMIN_IDS`, `ADMINS`, `ADMIN_CHAT_ID`, `ADMIN_USER_IDS`,
   `ADMIN_ID` ကိုလည်း ဖတ်သည် (အားလုံး ပေါင်းစည်းသည်)။
 - Value ကို **call-time** ဖတ်သည် — import-time snapshot မဟုတ်တာမို့
