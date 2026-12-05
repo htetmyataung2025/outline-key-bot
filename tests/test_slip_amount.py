@@ -108,9 +108,10 @@ def test_extract_slip_facts_single_ocr_pass(monkeypatch):
         return KBZ_RECEIPT
 
     monkeypatch.setattr(ocr, "parse_slip_ocr", fake_ocr)
-    order_id, tx, amount, probable = ocr.extract_slip_facts("photos/slip.jpg")
+    order_id, tx, tx_ref, amount, probable = ocr.extract_slip_facts("photos/slip.jpg")
     assert calls == ["photos/slip.jpg"]
     assert tx == "157230"  # last 6 of the receipt's transaction reference
+    assert tx_ref == "01004342000400157230"  # the FULL reference (audit M5)
     assert order_id == "#157230"
     assert amount == 4000
     assert probable is True

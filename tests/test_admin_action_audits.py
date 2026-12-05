@@ -8,7 +8,7 @@ from bot_app.services.billing import get_user_balance, update_user_balance
 from bot_app.services.orders import load_redeem_codes
 from bot_app.services.slips import get_slip_by_id, load_audit_logs, record_slip, review_slip
 from bot_app.services.states import (
-    get_admin_reject_state, set_admin_deduct_state, set_broadcast_state,
+    get_admin_deduct_state, get_admin_reject_state, set_admin_deduct_state, set_broadcast_state,
 )
 
 ADMIN_ID = 111000111
@@ -58,16 +58,17 @@ def test_dashboard_review_audits_logged_in_admin_id(client, mock_bot, monkeypatc
 # ── Telegram: legacy-slip approve fallback (money mutation, was un-audited) ──
 
 def test_legacy_fallback_approve_leaves_audit_trail(mock_bot, isolated_state):
+    # Audit C3: the old 404 direct-credit fallback is gone. Approving a
+    # slip that is not in the review queue must credit NOTHING (fail
+    # closed) — the admin gets an error instead of a silent credit.
     from bot_app.handlers.topup import handle_approve_topup
 
     handle_approve_topup(_admin_callback("approve_topup_555444333_5000_LEGACY1", caption="slip"))
 
-    assert get_user_balance(CUSTOMER_ID) == 5000
-    entry = _last_audit("SLIP_APPROVE")
-    assert entry["admin_id"] == str(ADMIN_ID)
-    assert entry["target_id"] == "LEGACY1"
-    assert entry["details"]["legacy"] is True
-    assert entry["details"]["amount"] == 5000
+    assert get_user_balance(CUSTOMER_ID) == 0
+    assert [e for e in load_audit_logs() if e["action"] == "SLIP_APPROVE"] == []
+    admin_msgs = [m[1] for m in mock_bot.calls["send_message"] if str(m[0]) == str(ADMIN_ID)]
+    assert any("approve မရပါ" in m for m in admin_msgs)
 
 
 # ── Telegram: redeem code generation ──────────────────────────────────────
@@ -120,12 +121,21 @@ def test_deduct_command_audits_admin(mock_bot, isolated_state):
 
 
 def test_deduct_dialog_audits_admin(mock_bot, isolated_state):
-    from bot_app.handlers.menu import handle_all_messages
+    # Audit H7: typing the amount must NOT deduct anything — the deduct
+    # only happens after the explicit ✅ Confirm tap.
+    from bot_app.handlers.menu import handle_admin_deduct_confirm, handle_all_messages
 
     update_user_balance(CUSTOMER_ID, 5000)
     set_admin_deduct_state(ADMIN_ID, {"step": "ask_amount", "type": "all", "target_user_id": str(CUSTOMER_ID)})
     handle_all_messages(_admin_message("1500"))
 
+    assert get_user_balance(CUSTOMER_ID) == 5000  # nothing deducted yet
+    assert [e for e in load_audit_logs() if e["action"] == "BALANCE_DEDUCT"] == []
+    assert get_admin_deduct_state(ADMIN_ID)["step"] == "confirm_deduct"
+
+    # The admin taps ✅ Confirm: now the deduct runs and is audited.
+    handle_admin_deduct_confirm(_admin_callback("deduct_confirm", message_id=8))
+    assert get_user_balance(CUSTOMER_ID) == 3500
     entry = _last_audit("BALANCE_DEDUCT")
     assert entry["admin_id"] == str(ADMIN_ID)
     assert entry["target_id"] == str(CUSTOMER_ID)
@@ -163,7 +173,7 @@ def test_text_broadcast_audits_admin(mock_bot, isolated_state, monkeypatch):
 def test_admin_notification_keyboard_has_reject_button(mock_bot, isolated_state, monkeypatch):
     from bot_app.handlers import topup
 
-    monkeypatch.setattr(topup, "extract_slip_facts", lambda file_path=None: ("#KKBTEST", "123456", None, True))
+    monkeypatch.setattr(topup, "extract_slip_facts", lambda file_path=None: ("#KKBTEST", "123456", "123456789012", None, True))
     photo_message = SimpleNamespace(
         content_type="photo",
         chat=SimpleNamespace(id=CUSTOMER_ID),

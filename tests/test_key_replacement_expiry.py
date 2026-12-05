@@ -99,13 +99,46 @@ def test_admin_approve_blocked_for_expired_key(isolated_state, mock_bot, monkeyp
 
 
 def test_admin_approve_proceeds_for_valid_key(isolated_state, mock_bot, monkeypatch):
+    """UPDATED for audit C6: approval re-reads the old key from the live
+    server and recomputes the remaining GB from live metrics — the callback
+    button's request-time 10.0 GB must NOT be trusted (the key's live limit
+    is 500 GB, 400 GB already used, so the replacement carries 100 GB)."""
+    from types import SimpleNamespace as _NS
+
     monkeypatch.setattr(K, "myanmar_now", lambda: datetime(2026, 10, 2))
+    monkeypatch.setattr(K, "resolve_server_api_url", lambda sid: "https://s2.example.com/api")
+
+    class _Resp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._p = payload
+
+        def json(self):
+            return self._p
+
+    def fake_get(url, *a, **k):
+        if url.endswith("/access-keys"):
+            return _Resp(200, {"accessKeys": [
+                {"id": "k7", "name": "Htet (720000999) 30.11.2026",
+                 "accessUrl": "ss://old", "dataLimit": {"bytes": 500 * 1000 ** 3}},
+            ]})
+        if url.endswith("/metrics/transfer"):
+            return _Resp(200, {"bytesTransferredByUserId": {"k7": 400 * 1000 ** 3}})
+        return _Resp(404, {})
+
+    deleted = []
+    monkeypatch.setattr(K.requests, "get", fake_get)
+    monkeypatch.setattr(K.requests, "delete",
+                        lambda *a, **k: deleted.append(a) or _NS(status_code=200))
     created = {}
-    monkeypatch.setattr(K.requests, "delete", lambda *a, **k: None)
     monkeypatch.setattr(K, "create_outline_key",
                         lambda *a, **k: created.update(k) or ("ss://new#n", "n", "30.11.2026"))
 
     K.handle_admin_replace_callback(_call("30.11.2026"))
 
     assert created.get("custom_expire_date") == "30.11.2026"
+    # Remaining GB recomputed live (500 - 400), NOT the callback's 10.0.
+    assert created.get("custom_gb") == 100.0
+    # New key created FIRST, old key deleted only after (C6 order).
+    assert deleted == [("https://s2.example.com/api/access-keys/k7",)]
     assert any(str(cid) == str(CUST) for cid, _t in mock_bot.calls["send_message"])

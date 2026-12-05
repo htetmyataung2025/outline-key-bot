@@ -37,14 +37,21 @@ const activePlan = computed(() => {
   const dialog = state.dialog
   if (dialog && dialog.kind === 'purchase') {
     const target = dialog.plan
+    // M41: exact match on name or code only — no startsWith fallback, so a
+    // future "Basic Plus" can never be returned for a "Basic" lookup.
     return state.plans.find(p =>
       p.name === target ||
-      (p.code && p.code.toLowerCase() === target.toLowerCase()) ||
-      p.name.toLowerCase().startsWith(target.toLowerCase())
+      (p.code && p.code.toLowerCase() === target.toLowerCase())
     )
   }
   return undefined
 })
+
+// M40: Confirm is only enabled once the server list has loaded AND the
+// selected server is one of the loaded servers — never buy on a '1' default.
+const canConfirmPurchase = computed(() =>
+  state.servers.length > 0 && state.servers.some(s => s.id === state.selectedServerId)
+)
 
 function selectServer(sid: string) {
   if (state.selectedServerId !== sid) {
@@ -85,7 +92,7 @@ function handleOpenVpnApp(appId: VpnAppId, keyObj?: VpnKey) {
 
 async function handleConfirmPurchase() {
   const plan = activePlan.value
-  if (!plan) return
+  if (!plan || !canConfirmPurchase.value) return
   await purchasePlan(plan.name, state.selectedServerId)
 }
 
@@ -273,7 +280,7 @@ onScopeDispose(() => cancelAnimationFrame(awardFrame))
         <template v-if="state.walletUnlimited || state.walletBalance >= activePlan.price">
           <button
             class="primary-btn modal-full-btn"
-            :disabled="state.isSubmitting"
+            :disabled="state.isSubmitting || !canConfirmPurchase"
             @click="handleConfirmPurchase"
           >
             <SvgIcon name="zap" />{{ state.isSubmitting ? 'ဝယ်ယူနေပါသည်...' : (activePlan.manual ? 'အတည်ပြုပြီး မှာယူမည်' : 'အတည်ပြုပြီး ဝယ်ယူမည်') }}

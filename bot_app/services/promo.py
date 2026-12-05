@@ -32,7 +32,13 @@ from bot_app.services.orders import (
 from bot_app.services.outline import create_outline_key
 from bot_app.services.profiles import get_user_profile
 from bot_app.services.registry import load_persistent_keys
-from bot_app.storage.kv import redis_delete, redis_get, redis_set, redis_set_nx
+from bot_app.storage.kv import (
+    kv_configured,
+    redis_delete,
+    redis_get,
+    redis_set,
+    redis_set_nx,
+)
 
 PROMO_CODE = "HEFREEFORYOU"
 PROMO_SERVER = "2"
@@ -42,7 +48,9 @@ PROMO_CAP = 100
 
 _CLAIMS_KEY = f"promo_claims:{PROMO_CODE.lower()}"
 _LOCK_KEY = f"{_CLAIMS_KEY}:lock"
-_LOCK_TTL_S = 20
+# Audit M10: key creation (POST + 2 PUTs) can take well over 20 s — the
+# lock must outlive a slow creation or a second claim mints an orphan key.
+_LOCK_TTL_S = 120
 
 
 def _load_claims() -> dict:
@@ -87,7 +95,10 @@ def _repair_claim(chat_id: str, claim: dict) -> str:
     entry = None
     try:
         for k_data in load_persistent_keys().values():
-            if k_data.get("name") == key_name:
+            # Audit M10: name alone is not enough — verify the registry
+            # entry belongs to this customer before re-delivering its key.
+            if (k_data.get("name") == key_name
+                    and str(k_data.get("chat_id") or "") == str(chat_id)):
                 entry = k_data
                 break
     except Exception as e:
@@ -155,8 +166,11 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
 
     Returns ``{"ok": True, "vpn_key", "key_name", "expire_date", ...}``
     or ``{"ok": False, "error": <already_claimed|cap_reached|busy|
-    key_creation_failed|bad_chat_id>}``. A failed creation is NOT
+    service_unavailable|key_creation_failed|bad_chat_id>}``. A failed creation is NOT
     recorded, so the customer can simply send the code again.
+    ``service_unavailable`` means KV is configured but the lock service
+    is unreachable — the claim fails closed instead of minting a key
+    without the one-per-account guard (audit H9).
     """
     chat_id = str(chat_id or "").strip()
     if not chat_id:
@@ -165,6 +179,8 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
     lock = redis_set_nx(_LOCK_KEY, _LOCK_TTL_S)
     if lock is False:
         return {"ok": False, "error": "busy"}
+    if lock is None and kv_configured():
+        return {"ok": False, "error": "service_unavailable"}
     try:
         # Admins (the owner) are exempt from the one-per-person rule and
         # the cap, and their claims are not recorded against the cap —

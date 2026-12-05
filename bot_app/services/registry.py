@@ -3,10 +3,94 @@
 import json
 import os
 import re
+import time
+from contextlib import contextmanager
 
 from bot_app.services.orders import load_key_orders, load_orders, load_sales_history
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import kv_configured, redis_delete, redis_get, redis_set, redis_set_nx
 from bot_app.storage.paths import PERSISTENT_KEYS_FILE
+from bot_app.utils import extract_chat_id_from_key_name
+
+
+# Per-registry Redis lock (audit M19): every load–mutate–save of the whole
+# registry dict runs under this lock so two concurrent writers cannot
+# last-writer-win each other's entry away. Lock semantics (shared contract):
+# redis_set_nx True = held; False = busy (retry briefly, then raise);
+# None + kv_configured() = lock service down (raise, fail closed);
+# None + not kv_configured() = dev/tests, proceed unlocked.
+_REGISTRY_LOCK_KEY = "registry_lock"
+_REGISTRY_LOCK_TTL_S = 30
+_REGISTRY_LOCK_RETRIES = 5
+_REGISTRY_LOCK_RETRY_DELAY_S = 0.1
+
+
+@contextmanager
+def _registry_lock():
+    """Hold the per-registry lock for one load–mutate–save cycle."""
+    lock = redis_set_nx(_REGISTRY_LOCK_KEY, _REGISTRY_LOCK_TTL_S)
+    attempts = 0
+    while lock is False and attempts < _REGISTRY_LOCK_RETRIES:
+        time.sleep(_REGISTRY_LOCK_RETRY_DELAY_S)
+        attempts += 1
+        lock = redis_set_nx(_REGISTRY_LOCK_KEY, _REGISTRY_LOCK_TTL_S)
+    if lock is False:
+        raise RuntimeError("registry_lock_busy")
+    if lock is None and kv_configured():
+        raise RuntimeError("registry_lock_unavailable")
+    try:
+        yield
+    finally:
+        if lock is True:
+            redis_delete(_REGISTRY_LOCK_KEY)
+
+
+def is_phantom_registry_entry(k_data):
+    """True for registry rows that are not a real live Outline key.
+
+    Legacy/phantom rows (audit M13/H5): order-derived rows (``key_id``
+    ``ord_...``), rows with no key URL (``access_url`` ``"N/A"`` — sales and
+    order placeholders), and rows whose server is unknown (``"?"``). These
+    must never be pruned as "stale live keys", and must never be returned
+    as a key lookup result.
+    """
+    if not isinstance(k_data, dict):
+        return True
+    if str(k_data.get("key_id", "")).startswith("ord_"):
+        return True
+    if (k_data.get("access_url") or "") == "N/A":
+        return True
+    if str(k_data.get("server", "")) == "?":
+        return True
+    return False
+
+
+def _extract_trailing_expiry(name):
+    """Expiry date carried at the END of a key name, or None (audit M15).
+
+    Anchored to the trailing date — the same rule as
+    ``outline._parse_expiry_from_name`` — so a date-like fragment in a
+    display name (e.g. a birthday) is never mistaken for the expiry.
+    Two-digit years are accepted only in the window 24–40 (-> 2024–2040);
+    anything else (``99`` -> 2099, ``00`` -> 2000) is treated as no expiry.
+    Returns the raw matched date string, or None.
+    """
+    m = re.search(r'(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})$', (name or "").strip())
+    if not m:
+        return None
+    day, month, year_str = int(m.group(1)), int(m.group(2)), m.group(3)
+    if len(year_str) == 2:
+        yy = int(year_str)
+        if yy < 24 or yy > 40:
+            return None
+        year = 2000 + yy
+    else:
+        year = int(year_str)
+    try:
+        from datetime import datetime
+        datetime(year, month, day)
+    except ValueError:
+        return None
+    return m.group(0)
 
 
 # Outline stores one free-text `name` per key, so historically the display
@@ -40,20 +124,29 @@ def load_persistent_keys():
 def save_persistent_key(server_num, key_id, name, access_url, limit_bytes=None, order_id=None, chat_id=None):
     if not key_id or not server_num:
         return
+    with _registry_lock():
+        _save_persistent_key_locked(server_num, key_id, name, access_url, limit_bytes, order_id, chat_id)
+
+
+def _save_persistent_key_locked(server_num, key_id, name, access_url, limit_bytes=None, order_id=None, chat_id=None):
     registry = load_persistent_keys()
     uid = f"{server_num}_{key_id}"
-    
-    date_match = re.search(r'\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})', name)
-    exp_date = date_match.group(0) if date_match else "မသိရှိပါ"
-    
+
+    # Trailing-date expiry only (audit M15); a name with no trailing date
+    # keeps the previously stored expiry instead of "unknown".
+    exp_date = _extract_trailing_expiry(name)
+
     existing = registry.get(uid, {})
+    # Falsy-vs-None (audit H5): preserve the old value ONLY when the new
+    # one is missing (None). An explicitly falsy-but-meaningful value
+    # (e.g. limit_bytes=0, access_url="") overwrites the old one.
     registry[uid] = {
         "server": str(server_num),
         "key_id": str(key_id),
         "name": name,
-        "access_url": access_url if access_url else existing.get("access_url", ""),
-        "limit_bytes": limit_bytes if limit_bytes else existing.get("limit_bytes"),
-        "expire_date": exp_date if exp_date != "မသိရှိပါ" else existing.get("expire_date", "မသိရှိပါ"),
+        "access_url": access_url if access_url is not None else existing.get("access_url", ""),
+        "limit_bytes": limit_bytes if limit_bytes is not None else existing.get("limit_bytes"),
+        "expire_date": exp_date if exp_date is not None else existing.get("expire_date", "မသိရှိပါ"),
         "order_id": order_id if order_id else existing.get("order_id", "N/A"),
         "chat_id": str(chat_id) if chat_id else existing.get("chat_id", "")
     }
@@ -71,73 +164,92 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
     new or actually differs — a no-change re-sync triggered by read paths
     (e.g. GET /keys) must not signal the dashboard that data changed,
     otherwise every read would re-trigger every client's refresh forever.
+
+    Pruning (audit H5): registry entries for this server that are absent
+    from the live list are removed — a key deleted/renamed on Outline must
+    not linger as a stale registry row. Legacy/phantom rows
+    (``is_phantom_registry_entry``) are NEVER pruned. ``keys_data is None``
+    (no live list at all) prunes nothing; an empty live list prunes every
+    non-phantom entry for the server.
     """
-    if not keys_data:
+    if keys_data is None:
         return
-    registry = load_persistent_keys()
-    key_orders_map = load_key_orders()
-    changed = False
+    with _registry_lock():
+        registry = load_persistent_keys()
+        key_orders_map = load_key_orders()
+        changed = False
 
-    for k in keys_data:
-        k_id = str(k.get("id"))
-        uid = f"{server_num}_{k_id}"
-        k_name = k.get("name", "")
-        raw_url = k.get("accessUrl", "")
-        full_url = f"{raw_url}#{k_name}" if k_name else raw_url
-        l_bytes = k.get("dataLimit", {}).get("bytes")
-        ord_id = key_orders_map.get(k_name.strip().lower(), "N/A")
+        live_uids = set()
+        for k in keys_data:
+            k_id = str(k.get("id"))
+            uid = f"{server_num}_{k_id}"
+            live_uids.add(uid)
+            k_name = k.get("name", "")
+            raw_url = k.get("accessUrl", "")
+            full_url = f"{raw_url}#{k_name}" if k_name else raw_url
+            l_bytes = k.get("dataLimit", {}).get("bytes")
+            ord_id = key_orders_map.get(k_name.strip().lower(), "N/A")
 
-        cid_match = re.search(r'\((\d+)\)', k_name)
-        cid = cid_match.group(1) if cid_match else ""
+            # Owner chat id: the 8-12 digit pattern only (audit M13) — the
+            # first parenthesised number may be a key counter, not the owner.
+            cid = extract_chat_id_from_key_name(k_name) or ""
 
-        date_match = re.search(r'\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})', k_name)
-        exp_date = date_match.group(0) if date_match else "မသိရှိပါ"
+            exp_date = _extract_trailing_expiry(k_name) or "မသိရှိပါ"
 
-        entry = {
-            "server": str(server_num),
-            "key_id": k_id,
-            "name": k_name,
-            "access_url": full_url,
-            "limit_bytes": l_bytes,
-            "expire_date": exp_date,
-            "order_id": ord_id,
-            "chat_id": cid
-        }
-        if registry.get(uid) != entry:
-            registry[uid] = entry
-            changed = True
+            entry = {
+                "server": str(server_num),
+                "key_id": k_id,
+                "name": k_name,
+                "access_url": full_url,
+                "limit_bytes": l_bytes,
+                "expire_date": exp_date,
+                "order_id": ord_id,
+                "chat_id": cid
+            }
+            if registry.get(uid) != entry:
+                registry[uid] = entry
+                changed = True
 
-    if changed:
-        redis_set("persistent_keys_registry", registry)
-        try:
-            with open(PERSISTENT_KEYS_FILE, 'w') as f:
-                json.dump(registry, f)
-        except:
-            pass
+        for uid in list(registry.keys()):
+            entry = registry[uid]
+            if (str(entry.get("server")) == str(server_num)
+                    and uid not in live_uids
+                    and not is_phantom_registry_entry(entry)):
+                del registry[uid]
+                changed = True
+
+        if changed:
+            redis_set("persistent_keys_registry", registry)
+            try:
+                with open(PERSISTENT_KEYS_FILE, 'w') as f:
+                    json.dump(registry, f)
+            except:
+                pass
 
 def delete_persistent_key(server_num, key_id):
     """Remove a key from the persistent registry. Returns True if an entry was removed."""
-    registry = load_persistent_keys()
-    uid = f"{server_num}_{key_id}"
-    removed = registry.pop(uid, None)
+    with _registry_lock():
+        registry = load_persistent_keys()
+        uid = f"{server_num}_{key_id}"
+        removed = registry.pop(uid, None)
 
-    if removed is None:
-        # Fallback: match by key_id + server across differently-keyed entries.
-        for k in list(registry.keys()):
-            v = registry[k]
-            if str(v.get("key_id")) == str(key_id) and str(v.get("server")) == str(server_num):
-                removed = registry.pop(k)
-                break
+        if removed is None:
+            # Fallback: match by key_id + server across differently-keyed entries.
+            for k in list(registry.keys()):
+                v = registry[k]
+                if str(v.get("key_id")) == str(key_id) and str(v.get("server")) == str(server_num):
+                    removed = registry.pop(k)
+                    break
 
-    if removed is not None:
-        redis_set("persistent_keys_registry", registry)
-        try:
-            with open(PERSISTENT_KEYS_FILE, 'w') as f:
-                json.dump(registry, f)
-        except:
-            pass
+        if removed is not None:
+            redis_set("persistent_keys_registry", registry)
+            try:
+                with open(PERSISTENT_KEYS_FILE, 'w') as f:
+                    json.dump(registry, f)
+            except:
+                pass
 
-    return removed is not None
+        return removed is not None
 
 
 def sync_legacy_redis_data_to_registry():
@@ -169,10 +281,14 @@ def sync_legacy_redis_data_to_registry():
     for o_id, o_data in orders.items():
         o_cid = str(o_data.get("chat_id", ""))
         u_name = o_data.get("user_name", "Customer")
-        uid = f"1_ord_{o_id}"
+        # Carry the order's real server when recorded (audit M13); legacy
+        # orders with no server are marked "?" — never forced onto Server 1 —
+        # and "?" rows are excluded from key lookups (is_phantom_registry_entry).
+        o_srv = str(o_data.get("server") or o_data.get("server_num") or "?")
+        uid = f"{o_srv}_ord_{o_id}"
         if uid not in registry:
             registry[uid] = {
-                "server": "1",
+                "server": o_srv,
                 "key_id": f"ord_{o_id}",
                 "name": f"{u_name} ({o_cid})",
                 "access_url": "N/A",

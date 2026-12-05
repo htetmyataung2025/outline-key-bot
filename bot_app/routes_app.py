@@ -50,6 +50,7 @@ from bot_app.services.outline import (
 from bot_app.services.registry import clean_key_label, load_persistent_keys
 from bot_app.services.stock import record_stock_sale, stock_available, stock_out_message
 from bot_app.storage.kv import (
+    kv_configured,
     redis_delete,
     redis_get,
     redis_increment_with_expiry,
@@ -197,30 +198,65 @@ def _entry_matches_password(entry: dict, password: str, host: str | None) -> boo
     return True
 
 
+def _find_keys_by_password(password: str, host: str | None):
+    """ALL registry entries carrying ``password`` (and ``host``, if given)."""
+    return [entry for entry in load_persistent_keys().values()
+            if _entry_matches_password(entry, password, host)]
+
+
 def _find_key_by_password(password: str, host: str | None):
-    for entry in load_persistent_keys().values():
-        if _entry_matches_password(entry, password, host):
-            return entry
+    """The single registry entry carrying ``password``, or None.
+
+    A password that matches zero entries — or MORE than one — yields
+    None: keys that share a password (e.g. every sandbox key uses the
+    same hardcoded one) must never resolve to an arbitrary first match
+    (audit M9). Callers that need to tell "none" from "ambiguous" use
+    :func:`_find_keys_by_password` directly.
+    """
+    matches = _find_keys_by_password(password, host)
+    if len(matches) == 1:
+        return matches[0]
     return None
 
 
-def _find_key_by_owner_and_name(owner_uid: str, key_name: str):
+def _find_key_by_owner_and_name(owner_uid: str, key_name: str,
+                                server: str | None = None,
+                                key_id: str | None = None):
     """Fallback lookup: owner's keys, matched by display name.
 
     Only used when the caller supplies ``telegram_id`` + ``key_name``
     instead of an access key (e.g. a customer who lost the link but
     remembers the plan name). Matching is on the cleaned label so the
     packed ``(chat_id)`` / expiry suffix in the raw name is ignored.
+    When several of the owner's keys share that label and the caller
+    also supplies ``server`` + ``key_id``, the exact ``(server,
+    key_id)`` entry wins over the first match (audit M9).
     """
     wanted = (key_name or "").strip().lower()
     if not wanted:
         return None
+    matches = []
     for entry in load_persistent_keys().values():
+        # Phantom/legacy rows (server "?", ord_ ids, "N/A" URL) are not
+        # live keys and must never shadow the real key (audit M13/H5).
+        if str(entry.get("server") or "").strip() == "?":
+            continue
+        if str(entry.get("key_id") or "").startswith("ord_"):
+            continue
+        if str(entry.get("access_url") or "").strip() == "N/A":
+            continue
         if str(entry.get("chat_id") or "").strip() != str(owner_uid).strip():
             continue
         if clean_key_label(str(entry.get("name") or "")).lower() == wanted:
-            return entry
-    return None
+            matches.append(entry)
+    if not matches:
+        return None
+    if len(matches) > 1 and server is not None and key_id is not None:
+        for entry in matches:
+            if (str(entry.get("server") or "").strip() == str(server).strip()
+                    and str(entry.get("key_id") or "").strip() == str(key_id).strip()):
+                return entry
+    return matches[0]
 
 
 # --- plan detail assembly ------------------------------------------------------
@@ -246,7 +282,6 @@ def build_key_detail(entry: dict, used_bytes):
     key_id = str(entry.get("key_id") or "")
     raw_name = str(entry.get("name") or "")
     key_name = clean_key_label(raw_name) or raw_name
-    owner_uid = str(entry.get("chat_id") or "").strip() or None
 
     limit = entry.get("limit_bytes")
     try:
@@ -293,7 +328,6 @@ def build_key_detail(entry: dict, used_bytes):
         "server_name": get_server_label(server),
         "server_id": server,
         "key_id": key_id,
-        "owner_uid": owner_uid,
         "data_used_bytes": used,
         "data_limit_bytes": limit,
         "data_remaining_bytes": remaining,
@@ -366,6 +400,10 @@ def key_detail():
         {"key_password": "<password>", "server_host": "<host>"}
         {"telegram_id": "1695353992", "key_name": "Hein Htet Oo"}
 
+    The ``telegram_id`` + ``key_name`` lookup also accepts optional
+    ``server`` and ``key_id``: when several of the owner's keys share
+    the same label, the exact ``(server, key_id)`` entry is returned.
+
     ``telegram_id`` is optional: when supplied it MUST match the key's
     recorded owner, otherwise the request is rejected (403) — a key
     holder may not probe other customers' keys by guessing ids.
@@ -383,9 +421,19 @@ def key_detail():
         telegram_id = str(telegram_id).strip()
 
     entry = None
+    ambiguous = False
     access_key = (data.get("access_key") or "").strip()
     key_password = (data.get("key_password") or "").strip()
     server_host = (data.get("server_host") or "").strip().lower() or None
+    # Optional disambiguation for the telegram_id + key_name path: when
+    # the owner has several keys with the same cleaned label, the exact
+    # (server, key_id) entry wins (audit M9).
+    lookup_server = data.get("server")
+    lookup_server = (str(lookup_server).strip()
+                     if lookup_server is not None else None) or None
+    lookup_key_id = data.get("key_id")
+    lookup_key_id = (str(lookup_key_id).strip()
+                     if lookup_key_id is not None else None) or None
 
     if access_key:
         parsed = parse_ss_key(access_key)
@@ -394,12 +442,18 @@ def key_detail():
                 "error": "invalid_key",
                 "message": "That does not look like an Outline access key (ss://...).",
             }), 400
-        entry = _find_key_by_password(parsed["password"], parsed["host"])
+        matches = _find_keys_by_password(parsed["password"], parsed["host"])
+        ambiguous = len(matches) > 1
+        entry = matches[0] if len(matches) == 1 else None
     elif key_password:
-        entry = _find_key_by_password(key_password, server_host)
+        matches = _find_keys_by_password(key_password, server_host)
+        ambiguous = len(matches) > 1
+        entry = matches[0] if len(matches) == 1 else None
 
     if entry is None and telegram_id and data.get("key_name"):
-        entry = _find_key_by_owner_and_name(telegram_id, str(data.get("key_name")))
+        entry = _find_key_by_owner_and_name(
+            telegram_id, str(data.get("key_name")),
+            server=lookup_server, key_id=lookup_key_id)
 
     if entry is None:
         if not access_key and not key_password and not (
@@ -409,6 +463,12 @@ def key_detail():
                 "message": "Send access_key, or key_password, or "
                            "telegram_id + key_name.",
             }), 400
+        if ambiguous:
+            return jsonify({
+                "error": "ambiguous_key",
+                "message": "Several keys share this access key — contact "
+                           "support so the right key can be identified.",
+            }), 404
         return jsonify({
             "error": "key_not_found",
             "message": "No key matching that access key was found. "
@@ -417,7 +477,10 @@ def key_detail():
 
     if telegram_id:
         owner = str(entry.get("chat_id") or "").strip()
-        if owner and owner != telegram_id:
+        # A non-empty recorded owner is REQUIRED on this path: entries
+        # with no owner (legacy / synced keys) must not skip the check
+        # and leak another customer's key (audit M9).
+        if not owner or owner != telegram_id:
             return jsonify({
                 "error": "forbidden",
                 "message": "This key belongs to a different Telegram account.",
@@ -625,6 +688,8 @@ from bot_app.services.app_notify import (
 )
 from bot_app.services.billing import get_user_balance, update_user_balance
 from bot_app.services.orders import (
+    load_orders,
+    load_sales_history,
     save_key_mapping,
     save_sale_transaction,
     save_user_purchase_record,
@@ -817,6 +882,88 @@ def app_topups():
     return jsonify({"topups": out})
 
 
+# --- buy-flow guards (audit Bot Update #31) --------------------------------
+_IDEMPOTENCY_TTL_S = 24 * 3600  # cached buy results live one day
+
+
+def _lock_status(lock):
+    """Shared ``redis_set_nx`` outcome for money-moving locks (audit H9).
+
+    Returns ``"ok"`` when the lock is held (``True``) or when there is
+    no KV backend to lock against (dev/tests: ``kv_configured()`` is
+    False, single process, locks degrade to best-effort); ``"busy"``
+    when another request holds it (``False``); ``"unavailable"`` when
+    the lock service itself is down in a KV-configured environment
+    (``None``) — the caller must then fail closed (503) rather than
+    proceed unlocked.
+    """
+    if lock is False:
+        return "busy"
+    if lock is None and kv_configured():
+        return "unavailable"
+    return "ok"
+
+
+def _unique_order_id():
+    """A ``#`` + 6-char order id that collides with no existing order
+    or recorded sale (audit M14). Retries up to 20 times, then falls
+    back to a 12-char random id."""
+    try:
+        taken = set(load_orders().keys())
+    except Exception:
+        taken = set()
+    try:
+        taken |= {str(s.get("order_id")) for s in load_sales_history()}
+    except Exception:
+        pass
+    alphabet = _string.ascii_uppercase + _string.digits
+    for _ in range(20):
+        cand = "#" + "".join(_random.choices(alphabet, k=6))
+        if cand not in taken:
+            return cand
+    return "#" + "".join(_random.choices(alphabet, k=12))
+
+
+def _idem_record(result, plan_code, server_num, amount):
+    """Wrap a buy result for the idempotency cache (audit M11).
+
+    The cached record carries the plan/server/amount it was bought
+    with plus an expiry, so a replay is honoured ONLY for the exact
+    same purchase; the ``_idem_*`` fields are stripped before the
+    record is ever sent back to the client.
+    """
+    record = dict(result)
+    record["_idem_plan_code"] = plan_code
+    record["_idem_server"] = str(server_num)
+    record["_idem_amount"] = amount
+    record["_idem_expires_at"] = int(time.time()) + _IDEMPOTENCY_TTL_S
+    return record
+
+
+def _idem_replay(prior, plan_code, server_num, amount):
+    """The cached result for a replayed idempotency key, or None.
+
+    Returns the stored response (with the ``_idem_*`` bookkeeping
+    stripped) only when the cached purchase is the exact same
+    plan/server/amount and has not expired; anything else is a fresh
+    purchase, never a replay of the old key (audit M11).
+    """
+    if not isinstance(prior, dict) or prior.get("status") != "ok":
+        return None
+    expires_at = prior.get("_idem_expires_at")
+    try:
+        expired = expires_at is None or int(time.time()) > int(expires_at)
+    except (TypeError, ValueError):
+        expired = True
+    if expired:
+        return None
+    if (prior.get("_idem_plan_code") != plan_code
+            or str(prior.get("_idem_server")) != str(server_num)
+            or prior.get("_idem_amount") != amount):
+        return None
+    return {k: v for k, v in prior.items() if not k.startswith("_idem_")}
+
+
 @app_bp.route("/buy", methods=["POST"])
 def app_buy():
     """Buy a plan with the wallet; returns the new key for instant saving."""
@@ -829,6 +976,10 @@ def app_buy():
     plan_code = str(body.get("plan_code") or "").strip().lower()
     server_num = str(body.get("server") or "1").strip()
     renew_key_id = body.get("renew_key_id")
+    if isinstance(renew_key_id, str):
+        renew_key_id = renew_key_id.strip() or None
+    elif not renew_key_id:
+        renew_key_id = None
     idem = str(body.get("idempotency_key") or "").strip()
     if not idem or len(idem) > 64:
         return jsonify({"error": "idempotency_key required"}), 400
@@ -841,26 +992,81 @@ def app_buy():
             "error": "manual_plan",
             "message": "ဤ Plan ကို Admin မှတစ်ဆင့် သီးသန့် ဆောင်ရွက်ပေးပါသည်။ Customer Service သို့ ဆက်သွယ်ပါ။",
         }), 400
+    # C1: renewals exist only for the Ultimate plan — a renew_key_id on
+    # any other plan is rejected before anything else happens.
+    if renew_key_id is not None and plan_code != "ultimate":
+        return jsonify({
+            "error": "invalid_renewal",
+            "message": "Renewal is only available for the Ultimate plan.",
+        }), 400
+    # M6: the server must be one of the configured servers — an
+    # unknown id must never reach provisioning or the sale records.
+    if server_num not in {str(s.get("id"))
+                          for s in get_configured_servers()}:
+        return jsonify({
+            "error": "unknown_server",
+            "message": "The selected server is not available.",
+        }), 400
 
-    # Idempotent replay: a retried request returns the original result.
-    prior = redis_get(f"app_buy:{chat_id}:{idem}")
-    if isinstance(prior, dict) and prior.get("status") == "ok":
-        return jsonify(prior)
+    amount = int(plan["price"])
+    # Idempotent replay: a retried request returns the original result,
+    # but ONLY when it is the exact same purchase (audit M11).
+    replay = _idem_replay(redis_get(f"app_buy:{chat_id}:{idem}"),
+                          plan_code, server_num, amount)
+    if replay is not None:
+        return jsonify(replay)
 
     lock = redis_set_nx(f"app_buy_lock:{chat_id}", 120)
-    if lock is False:
+    lock_status = _lock_status(lock)
+    if lock_status == "busy":
         return jsonify({"error": "purchase_in_progress"}), 409
+    if lock_status == "unavailable":
+        return jsonify({
+            "error": "service_unavailable",
+            "message": "Service is temporarily unavailable — please try again.",
+        }), 503
+    stock_lock = None
     try:
         is_admin = _is_admin(chat_id)
-        amount = int(plan["price"])
+        # Owner rule (2026-12-05): bonus pays for NEW keys only — never
+        # renewals. A renewal is paid from the main wallet alone, so the
+        # balance check uses the main balance, not the bonus-topped total.
+        is_renewal = bool(renew_key_id and str(renew_key_id) != "new")
         balance = get_user_balance(chat_id)
-        if not is_admin and balance < amount:
+        if not is_admin and is_renewal:
+            main_bal, _, _ = get_user_balance_breakdown(chat_id)
+            if main_bal < amount:
+                return jsonify({
+                    "error": "insufficient_balance",
+                    "balance": main_bal,
+                    "required": amount,
+                    "message": "လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။",
+                }), 402
+        elif not is_admin and balance < amount:
             return jsonify({
                 "error": "insufficient_balance",
                 "balance": balance,
                 "required": amount,
                 "message": "လက်ကျန်ငွေ မလုံလောက်ပါ။ ငွေအရင်ဖြည့်ပေးပါ။",
             }), 402
+
+        # H2: per-server stock lock — acquired BEFORE the stock check
+        # and held until AFTER the sale is recorded, so two customers
+        # can never both pass the cap check on the same server.
+        # Admins neither check nor record stock, so they skip it.
+        if not is_admin:
+            stock_lock = redis_set_nx(f"stock_lock:{server_num}", 120)
+            stock_status = _lock_status(stock_lock)
+            if stock_status == "busy":
+                return jsonify({
+                    "error": "server_busy",
+                    "message": "Server is busy — please try again in a moment.",
+                }), 409
+            if stock_status == "unavailable":
+                return jsonify({
+                    "error": "service_unavailable",
+                    "message": "Service is temporarily unavailable — please try again.",
+                }), 503
 
         # Monthly stock cap (Bot Update #25): capped servers refuse the
         # sale before any money moves; admins are exempt.
@@ -871,7 +1077,9 @@ def app_buy():
             }), 400
 
         main_bal, bonus_bal, _total = get_user_balance_breakdown(chat_id)
-        if bonus_bal > 0 and not is_admin and server_num != "1":
+        # Renewals never spend bonus, so the bonus-server restriction
+        # does not apply to them (owner rule 2026-12-05).
+        if bonus_bal > 0 and not is_admin and not is_renewal and server_num != "1":
             return jsonify({
                 "error": "redeem_credit_server",
                 "message": f"Redeem/Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label('1')} မှသာ ဝယ်ယူနိုင်ပါသည်။",
@@ -890,8 +1098,40 @@ def app_buy():
                              for k in existing],
                 })
 
-        order_id = "#" + "".join(_random.choices(_string.ascii_uppercase + _string.digits, k=6))
-        new_bal, used_bonus_days = update_user_balance(chat_id, -amount)
+        # C1: a renewal must name one of the CALLER's own Ultimate keys
+        # on this server — never another customer's key. Verified
+        # before any money moves; an unresolvable owner list fails
+        # closed (no key is renewed).
+        if renew_key_id and str(renew_key_id) != "new":
+            try:
+                owned_keys = get_user_ultimate_keys(chat_id, server_num)
+            except Exception:
+                owned_keys = []
+            if str(renew_key_id) not in [str(k.get("id"))
+                                         for k in owned_keys]:
+                return jsonify({
+                    "error": "renew_key_not_found",
+                    "message": "The key to renew was not found among your "
+                               "Ultimate keys on this server.",
+                }), 404
+
+        order_id = _unique_order_id()
+        try:
+            new_bal, used_bonus_days = update_user_balance(
+                chat_id, -amount, allow_bonus=(is_admin or not is_renewal))
+        except RuntimeError as exc:
+            if str(exc) == "insufficient_main_balance":
+                return jsonify({
+                    "error": "insufficient_balance",
+                    "message": "လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။",
+                }), 402
+            if str(exc) == "wallet_unavailable":
+                return jsonify({
+                    "error": "wallet_unavailable",
+                    "message": "Wallet service is temporarily unavailable — "
+                               "please try again. No money was charged.",
+                }), 503
+            raise
         try:
             profile = get_user_profile(chat_id) or {}
         except Exception:
@@ -910,7 +1150,19 @@ def app_buy():
                 order_id=order_id)
 
         if not vpn_key:
-            update_user_balance(chat_id, amount)  # refund, as the bot does
+            try:
+                update_user_balance(chat_id, amount)  # refund, as the bot does
+            except RuntimeError as exc:
+                if str(exc) == "wallet_unavailable":
+                    # Key was NOT minted, but the refund could not be
+                    # completed either — say so plainly so the owner can
+                    # refund by hand instead of the customer being told
+                    # the money is back when it is not.
+                    return jsonify({
+                        "error": "key_creation_failed",
+                        "message": "ဆာဗာလိုင်းမရသဖြင့် မဆောင်ရွက်နိုင်ပါ။ ငွေပြန်အမ်းခြင်း မအောင်မြင်ပါ — Support သို့ ဆက်သွယ်ပေးပါ။",
+                    }), 502
+                raise
             return jsonify({
                 "error": "key_creation_failed",
                 "message": "ဆာဗာလိုင်းမရသဖြင့် မဆောင်ရွက်နိုင်ပါ။ ငွေအား ပြန်လည်ထည့်သွင်းပေးထားပါသည်။",
@@ -937,7 +1189,8 @@ def app_buy():
             "server": server_num,
             "new_balance": new_bal,
         }
-        redis_set(f"app_buy:{chat_id}:{idem}", result)
+        redis_set(f"app_buy:{chat_id}:{idem}",
+                  _idem_record(result, plan_code, server_num, amount))
         push_app_notification(
             chat_id, "purchase", "ဝယ်ယူမှု အောင်မြင်ပါပြီ 🎉",
             f"{plan['name']} · {order_id} · Expire {expire_date}")
@@ -973,6 +1226,8 @@ def app_buy():
                 pass
         return jsonify(result)
     finally:
+        if stock_lock is True:
+            redis_delete(f"stock_lock:{server_num}")
         if lock is True:
             redis_delete(f"app_buy_lock:{chat_id}")
 
@@ -1017,8 +1272,14 @@ def app_points_redeem():
         pass
 
     lock = redis_set_nx(f"app_redeem_lock:{chat_id}", 120)
-    if lock is False:
+    lock_status = _lock_status(lock)
+    if lock_status == "busy":
         return jsonify({"error": "redeem_in_progress"}), 409
+    if lock_status == "unavailable":
+        return jsonify({
+            "error": "service_unavailable",
+            "message": "Service is temporarily unavailable — please try again.",
+        }), 503
     try:
         res = redeem_starter(chat_id)
         if not res.get("ok"):
@@ -1140,6 +1401,7 @@ def app_key_replace():
     )
     markup = None
     entry = None
+    exp_str = str(matched.get("expire_date") or "")
     parsed_key = parse_ss_key(str(matched.get("vpn_key") or ""))
     if parsed_key:
         entry = _find_key_by_password(parsed_key["password"], parsed_key["host"])
@@ -1178,6 +1440,17 @@ def app_key_replace():
                 "❌ Reject", callback_data=f"replace_reject_{chat_id}_{key_id}"))
         except Exception:
             markup = None
+
+    # H10: the replacement callback carries this expiry verbatim as the
+    # new key's custom_expire_date — if no expiry parses from the old
+    # key, refuse instead of passing a non-date string (e.g. "မသိရှိပါ")
+    # through, which would mint a key the expiry sweep can never delete.
+    if _parse_expiry_from_name(exp_str) is None:
+        return jsonify({
+            "success": False,
+            "error": "unknown_expiry",
+            "message": "Key ၏ သက်တမ်းကုန်ဆုံးရက် မသိရှိပါသဖြင့် လဲလှယ်၍ မရနိုင်ပါ။ Support သို့ ဆက်သွယ်ပေးပါ။",
+        }), 400
 
     for aid in ADMIN_CHAT_IDS:
         try:
@@ -1309,9 +1582,27 @@ def _support_photo_response(file_id):
 
 @app_bp.route("/support/photo", methods=["GET"])
 def app_support_photo():
-    if not _bearer_chat_id():
+    chat_id = _bearer_chat_id()
+    if not chat_id:
         return jsonify({"error": "unauthorized"}), 401
-    return _support_photo_response(request.args.get("file_id"))
+    file_id = (request.args.get("file_id") or "").strip()
+    if not file_id:
+        return jsonify({"error": "not_found"}), 404
+    # M7: a file_id is only servable when it belongs to the CALLER's
+    # own support thread — any linked app user could otherwise fetch
+    # another customer's support screenshots / slip photos by id.
+    from bot_app.services.support_chat import load_thread
+    try:
+        thread = load_thread(chat_id)
+    except Exception:
+        thread = []
+    if not any(isinstance(m, dict) and m.get("file_id") == file_id
+               for m in (thread or [])):
+        return jsonify({
+            "error": "forbidden",
+            "message": "This photo does not belong to your support thread.",
+        }), 403
+    return _support_photo_response(file_id)
 
 
 @app_bp.route("/support/agent/photo", methods=["GET"])

@@ -51,6 +51,20 @@ def _kv_config():
     return url, token
 
 
+def kv_configured():
+    """True when a KV backend is configured (production).
+
+    Locks are only enforceable when KV is configured: in local dev/tests
+    (no KV env vars) the process is single-threaded and lock calls degrade
+    to best-effort, so callers must NOT fail when this is False. When this
+    is True and a ``redis_set_nx`` call returns None, the lock service
+    itself is down and money-moving callers must fail closed (503) rather
+    than proceed unlocked (audit H9, Bot Update #31).
+    """
+    url, token = _kv_config()
+    return bool(url and token)
+
+
 def redis_get(key):
     if not _is_kv_available():
         return None

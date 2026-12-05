@@ -40,7 +40,7 @@ def _claimed_ago(hours: float) -> str:
 
 # ── run_cooldown_reminders: core behaviour ────────────────────────────────────
 def test_ready_user_gets_reminder_and_flag_is_set(isolated_state, mock_bot):
-    _seed({777: {"points": 1200, "last_claim_at": _claimed_ago(5), "reminder_sent": False}})
+    _seed({777: {"points": 1200, "last_claim_at": _claimed_ago(7), "reminder_sent": False}})
 
     result = PR.run_cooldown_reminders(now=NOW)
 
@@ -61,7 +61,7 @@ def test_already_reminded_user_is_skipped(isolated_state, mock_bot):
 
 
 def test_user_still_on_cooldown_is_skipped(isolated_state, mock_bot):
-    # Default cooldown is 4h; claimed 1h ago → not ready.
+    # Default cooldown is 6h; claimed 1h ago → not ready.
     _seed({777: {"last_claim_at": _claimed_ago(1), "reminder_sent": False}})
 
     result = PR.run_cooldown_reminders(now=NOW)
@@ -82,11 +82,11 @@ def test_user_who_never_claimed_is_skipped(isolated_state, mock_bot):
 
 def test_mixed_population_only_notifies_the_ready_ones(isolated_state, mock_bot):
     _seed({
-        1: {"last_claim_at": _claimed_ago(5), "reminder_sent": False},   # ready
+        1: {"last_claim_at": _claimed_ago(7), "reminder_sent": False},   # ready
         2: {"last_claim_at": _claimed_ago(1), "reminder_sent": False},   # cooling
         3: {"last_claim_at": _claimed_ago(9), "reminder_sent": True},    # done
         4: {"last_claim_at": None, "reminder_sent": False},              # never
-        5: {"last_claim_at": _claimed_ago(6), "reminder_sent": False},   # ready
+        5: {"last_claim_at": _claimed_ago(7), "reminder_sent": False},   # ready
     })
 
     result = PR.run_cooldown_reminders(now=NOW)
@@ -125,7 +125,7 @@ def test_reminder_toggle_off_is_a_noop(isolated_state, mock_bot):
 
 # ── Dedup lifecycle: a fresh claim re-arms the reminder ───────────────────────
 def test_claim_resets_reminder_flag(isolated_state, mock_bot):
-    _seed({777: {"points": 500, "last_claim_at": _claimed_ago(5),
+    _seed({777: {"points": 500, "last_claim_at": _claimed_ago(7),
                  "streak_days": 1, "last_streak_day": "2026-09-27",
                  "reminder_sent": True}})
 
@@ -171,7 +171,7 @@ def test_endpoint_rejects_wrong_secret(client, mock_bot, monkeypatch):
 
 def test_endpoint_runs_with_correct_query_secret(client, mock_bot, monkeypatch):
     monkeypatch.setenv("REMINDER_CRON_SECRET", "s3cret")
-    _seed({777: {"last_claim_at": _claimed_ago(5), "reminder_sent": False}})
+    _seed({777: {"last_claim_at": _claimed_ago(7), "reminder_sent": False}})
 
     resp = client.get("/reminder-check?key=s3cret")
 
@@ -184,7 +184,7 @@ def test_endpoint_runs_with_correct_query_secret(client, mock_bot, monkeypatch):
 
 def test_endpoint_runs_with_bearer_header(client, mock_bot, monkeypatch):
     monkeypatch.setenv("REMINDER_CRON_SECRET", "s3cret")
-    _seed({777: {"last_claim_at": _claimed_ago(5), "reminder_sent": False}})
+    _seed({777: {"last_claim_at": _claimed_ago(7), "reminder_sent": False}})
 
     resp = client.get("/reminder-check", headers={"Authorization": "Bearer s3cret"})
 

@@ -93,7 +93,7 @@ def test_extend_key_expiry(client, make_telegram_init_data, monkeypatch):
 
     resp = client.post(
         "/api/admin/keys/99/extend",
-        json={"add_days": 30},
+        json={"add_days": 30, "server_id": "1"},
         headers=headers,
     )
     assert resp.status_code == 200
@@ -157,7 +157,7 @@ def test_extend_key_with_data_topup(client, make_telegram_init_data, monkeypatch
 
     resp = client.post(
         "/api/admin/keys/77/extend",
-        json={"add_days": 30, "add_gb": 50},
+        json={"add_days": 30, "add_gb": 50, "server_id": "1"},
         headers=headers,
     )
     assert resp.status_code == 200
@@ -210,7 +210,7 @@ def test_extend_topup_1tb_bytes(client, make_telegram_init_data, monkeypatch):
 
     resp = client.post(
         "/api/admin/keys/55/extend",
-        json={"add_days": 30, "add_gb": 1000},
+        json={"add_days": 30, "add_gb": 1000, "server_id": "1"},
         headers=headers,
     )
     assert resp.status_code == 200
@@ -221,8 +221,14 @@ def test_extend_topup_1tb_bytes(client, make_telegram_init_data, monkeypatch):
 
 
 def test_extend_topup_failure_still_extends_days(client, make_telegram_init_data, monkeypatch):
-    """An unreachable Outline server must not block the day-extension: the
-    response flags the failed top-up so the admin can retry just the data."""
+    """UPDATED for audit H6 (was: unreachable server still extends days).
+
+    A server that cannot be consulted for the name PUT must now FAIL the
+    extend (502) with the registry untouched — reporting success while the
+    server never saw the new expiry lets the next live re-sync revert it,
+    and the expiry sweep can then delete a paid-for key. The admin retries
+    once the server answers again.
+    """
     init_data = make_telegram_init_data(user_id=ADMIN_ID)
     headers = {"X-Telegram-Init-Data": init_data}
 
@@ -246,18 +252,16 @@ def test_extend_topup_failure_still_extends_days(client, make_telegram_init_data
 
     resp = client.post(
         "/api/admin/keys/88/extend",
-        json={"add_days": 30, "add_gb": 50},
+        json={"add_days": 30, "add_gb": 50, "server_id": "1"},
         headers=headers,
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 502
     body = resp.json
-    assert body["success"] is True
-    assert body["new_expire_date"] == "31/01/2030"
-    assert body["data_topup"]["applied"] is False
-    assert body["data_topup"]["error"]
+    assert body.get("success") is not True
+    assert "error" in body
 
     registry = load_persistent_keys()
-    assert registry["1_88"]["expire_date"] == "31/01/2030"
+    assert registry["1_88"]["expire_date"] == "01.01.2030"
 
 
 def test_list_keys_syncs_live_server_keys(client, make_telegram_init_data, monkeypatch):

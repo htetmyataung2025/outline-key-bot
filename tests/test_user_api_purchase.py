@@ -1,7 +1,26 @@
 """Tests for Customer TMA 1-Click Purchase endpoint (POST /api/user/purchase)."""
 
+import pytest
+
+import bot_app.routes_user as ru
 from bot_app.services.billing import get_user_balance, update_user_balance
 from bot_app.services.orders import get_user_combined_purchase_records
+
+
+@pytest.fixture(autouse=True)
+def _configured_servers(monkeypatch):
+    """M6 (audit fix): buys now require the server to be configured.
+
+    The test env sets no OUTLINE_API_URL_*, so get_configured_servers()
+    would return [] and every buy would 400 — stub the production
+    server list (1-4) here.
+    """
+    monkeypatch.setattr(ru, "get_configured_servers", lambda: [
+        {"id": "1", "name": "Server 1 (SG-1)", "api_url": "https://sandbox.local/s1"},
+        {"id": "2", "name": "Server 2 (SG-2)", "api_url": "https://sandbox.local/s2"},
+        {"id": "3", "name": "Server 3 (JP)", "api_url": "https://sandbox.local/s3"},
+        {"id": "4", "name": "Server 4 (US)", "api_url": "https://sandbox.local/s4"},
+    ])
 
 
 def test_user_api_purchase_insufficient_balance(client, make_telegram_init_data, isolated_state):

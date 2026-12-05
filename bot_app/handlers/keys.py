@@ -8,7 +8,14 @@ from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.helpers.deeplink import get_key_delivery_markup
 from bot_app.services.outline import (_parse_expiry_from_name, create_outline_key,
                                       get_server_label, resolve_server_api_url)
+from bot_app.services.registry import load_persistent_keys
 from bot_app.timeutil import myanmar_now
+from bot_app.utils import extract_chat_id_from_key_name
+
+
+def _reject_replace(call, message):
+    """Alert the approving admin and stop: nothing deleted, nothing created."""
+    bot.answer_callback_query(call.id, message, show_alert=True)
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("replace_"))
@@ -45,13 +52,28 @@ def handle_admin_replace_callback(call):
     old_server_num = parts[2]
     old_key_id = parts[3]
     target_chat_id = parts[4]
-    rem_gb = float(parts[5])
+    # Request-time remaining GB from the callback button. NEVER trusted as
+    # the replacement quota (audit C6) — it is only a fallback for a key
+    # with no data limit at all (unlimited), where there is nothing to
+    # recompute. The approval-time value comes from live metrics below.
+    callback_rem_gb = float(parts[5])
     exp_date = parts[6]
+
+    # Audit H10: the expiry must parse as a real date BEFORE anything is
+    # created. An unparseable value ("မသိရှိပါ", garbage, a hard-coded stale
+    # date) would otherwise mint an immortal key (no expiry the sweep can
+    # read) or a dead-on-arrival one. Reject and create NOTHING.
+    exp_dt = _parse_expiry_from_name(exp_date)
+    if exp_dt is None:
+        _reject_replace(
+            call,
+            "❌ Key သက်တမ်းကုန်ဆုံးရက် ဖတ်မရပါ — လဲလှယ်၍ မရပါ။ Key အသစ် မထုတ်ထားပါ။",
+        )
+        return
 
     # Guard against approving a replacement for an already-expired key: the new
     # key is reissued with this same expiry, so it would arrive dead on arrival.
-    exp_dt = _parse_expiry_from_name(exp_date)
-    if exp_dt is not None and exp_dt.date() < myanmar_now().date():
+    if exp_dt.date() < myanmar_now().date():
         bot.answer_callback_query(
             call.id,
             "⌛ ဤ Key သည် သက်တမ်းကုန်ဆုံးပြီး ဖြစ်၍ လဲလှယ်၍ မရပါ။ Customer အား Plan အသစ် ဝယ်ယူရန် အကြောင်းကြားပေးပါ။",
@@ -59,12 +81,69 @@ def handle_admin_replace_callback(call):
         )
         return
 
+    # Audit C6: verify the OLD key at APPROVAL time, from the live server
+    # AND the registry — owner must be the target customer, and the
+    # remaining GB is recomputed from LIVE metrics now, so data the
+    # customer used between request and approval is NOT re-granted.
+    # Anything unverifiable fails closed: reject, delete nothing, create
+    # nothing. The admin can retry once the server answers again.
     api_url_old = resolve_server_api_url(old_server_num)
     api_url_old = api_url_old.rstrip('/') if api_url_old else ""
-    try:
-        requests.delete(f"{api_url_old}/access-keys/{old_key_id}", verify=False, timeout=8)
-    except:
-        pass
+    registry_entry = load_persistent_keys().get(f"{old_server_num}_{old_key_id}") or {}
+    if registry_entry:
+        reg_chat = str(registry_entry.get("chat_id") or "")
+        if reg_chat and reg_chat != str(target_chat_id):
+            _reject_replace(
+                call,
+                "❌ Key ပိုင်ရှင် မကိုက်ပါ — registry အရ ဤ Key သည် တောင်းဆိုသူ၏ Key မဟုတ်ပါ။",
+            )
+            return
+
+    old_key_live = None
+    if api_url_old:
+        try:
+            keys_resp = requests.get(f"{api_url_old}/access-keys", verify=False, timeout=8)
+            if keys_resp.status_code == 200:
+                for k in keys_resp.json().get("accessKeys", []):
+                    if str(k.get("id")) == str(old_key_id):
+                        old_key_live = k
+                        break
+        except Exception:
+            old_key_live = None
+    if old_key_live is None:
+        _reject_replace(
+            call,
+            "❌ Key အဟောင်းကို server မှာ စစ်ဆေးလို့မရပါ (server မရောက် / Key မရှိ) — လဲလှယ်ခြင်းကို ရပ်ထားသည်။ Key အဟောင်း မထိထားပါ။",
+        )
+        return
+
+    live_owner = extract_chat_id_from_key_name(old_key_live.get("name", ""))
+    if live_owner and str(live_owner) != str(target_chat_id):
+        _reject_replace(
+            call,
+            "❌ Key ပိုင်ရှင် မကိုက်ပါ — server အရ ဤ Key သည် တောင်းဆိုသူ၏ Key မဟုတ်ပါ။",
+        )
+        return
+
+    live_limit = (old_key_live.get("dataLimit") or {}).get("bytes")
+    if live_limit is None:
+        live_limit = registry_entry.get("limit_bytes")
+    if live_limit:
+        try:
+            metrics_resp = requests.get(f"{api_url_old}/metrics/transfer", verify=False, timeout=8)
+            if metrics_resp.status_code != 200:
+                raise RuntimeError(f"HTTP {metrics_resp.status_code}")
+            used_bytes = int(metrics_resp.json().get("bytesTransferredByUserId", {}).get(str(old_key_id), 0))
+        except Exception:
+            _reject_replace(
+                call,
+                "❌ သုံးပြီးသား data ပမာဏကို စစ်ဆေးလို့မရပါ (metrics မရောက်) — လဲလှယ်ခြင်းကို ရပ်ထားသည်။ Key အဟောင်း မထိထားပါ။",
+            )
+            return
+        rem_gb = max(0.0, (int(live_limit) - used_bytes) / (1000 ** 3))
+    else:
+        # No data limit anywhere (unlimited key): nothing to recompute.
+        rem_gb = callback_rem_gb
 
     try:
         chat_info = bot.get_chat(target_chat_id)
@@ -72,32 +151,65 @@ def handle_admin_replace_callback(call):
         user_last = chat_info.last_name if chat_info.last_name else ""
         user_name = f"{user_first} {user_last}".strip() or "HMA Customer"
 
+        # Create the NEW key FIRST; only after it succeeds is the old key
+        # deleted (audit C6). If creation fails, the old key is untouched.
         new_key, _, expire_date = create_outline_key(
             new_server_num, user_name, custom_gb=rem_gb, target_chat_id=target_chat_id, custom_expire_date=exp_date
         )
 
-        if new_key:
-            success_msg = (
-                f"🎉 <b>လူကြီးမင်း၏ VPN Key ကို အဆင်ပြေစွာ အသစ် လဲလှယ်ပေးလိုက်ပါပြီခင်ဗျာ!</b>\n\n"
-                f"👤 <b>အသုံးပြုသူ:</b> {user_name}\n\n"
-                f"📡 <b>Server အသစ်:</b> {get_server_label(new_server_num)}\n\n"
-                f"🧰 <b>ကျန်ရှိသော Data:</b> {rem_gb} GB\n\n"
-                f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}\n\n"
-                f"🔑 <b>VPN Key အသစ်:</b>\n\n"
-                f"<code>{new_key}</code>\n\n"
-                f"☝️ Key ကို တစ်ချက်နှိပ်ရုံဖြင့် Auto Copy ကူးနိုင်သလို၊ အောက်က Button များကို နှိပ်ပြီးလည်း တိုက်ရိုက်ထည့်သွင်း အသုံးပြုနိုင်ပါပြီခင်ဗျာ။"
+        if not new_key:
+            _reject_replace(
+                call,
+                "❌ Key အသစ် ထုတ်မရပါ (server error) — လဲလှယ်မှု မအောင်မြင်ပါ။ Key အဟောင်း မထိထားပါ။",
             )
-            bot.send_message(target_chat_id, success_msg, parse_mode="HTML", reply_markup=get_key_delivery_markup(new_key))
-            try:
-                from bot_app.services.app_notify import push_app_notification
-                push_app_notification(
-                    target_chat_id, "key_replace",
-                    "Key အသစ် လဲလှယ်ပေးပြီးပါပြီ 🎉",
-                    f"{get_server_label(new_server_num)} · Expire {expire_date}\n{new_key}")
-            except Exception:
-                pass
+            return
+
+        # Delete the old key and VERIFY the delete status — never silent.
+        delete_failed = False
+        try:
+            del_resp = requests.delete(f"{api_url_old}/access-keys/{old_key_id}", verify=False, timeout=8)
+            if del_resp.status_code not in (200, 204, 404):
+                delete_failed = True
+        except Exception:
+            delete_failed = True
+
+        if delete_failed:
+            # New key issued, old key still live: say so explicitly to the
+            # admin (and the customer still gets the new key) — the admin
+            # must delete the old key by hand, or the customer keeps
+            # double quota.
+            bot.edit_message_text(
+                call.message.text
+                + f"\n\n⚠️ <b>REPLACED WITH WARNING ({get_server_label(new_server_num)})</b> — Key အသစ် ပို့ပြီးပါပြီ၊ သို့သော် Key အဟောင်း ဖျက်မရပါ။ အဟောင်း Key ကို server မှ ကိုယ်တိုင် ဖျက်ပေးပါ။",
+                chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
+            bot.answer_callback_query(
+                call.id,
+                "⚠️ Key အသစ် ပို့ပြီးပါပြီ၊ သို့သော် Key အဟောင်း ဖျက်မရပါ — အဟောင်းကို ကိုယ်တိုင် ဖျက်ပေးပါ။",
+                show_alert=True,
+            )
+        else:
             bot.edit_message_text(call.message.text + f"\n\n✅ <b>REPLACED ({get_server_label(new_server_num)})</b>", chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
             bot.answer_callback_query(call.id, "✅ Key အသစ် အစားထိုး ပို့ပေးလိုက်ပါပြီခင်ဗျာ။")
+
+        success_msg = (
+            f"🎉 <b>လူကြီးမင်း၏ VPN Key ကို အဆင်ပြေစွာ အသစ် လဲလှယ်ပေးလိုက်ပါပြီခင်ဗျာ!</b>\n\n"
+            f"👤 <b>အသုံးပြုသူ:</b> {user_name}\n\n"
+            f"📡 <b>Server အသစ်:</b> {get_server_label(new_server_num)}\n\n"
+            f"🧰 <b>ကျန်ရှိသော Data:</b> {rem_gb} GB\n\n"
+            f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}\n\n"
+            f"🔑 <b>VPN Key အသစ်:</b>\n\n"
+            f"<code>{new_key}</code>\n\n"
+            f"☝️ Key ကို တစ်ချက်နှိပ်ရုံဖြင့် Auto Copy ကူးနိုင်သလို၊ အောက်က Button များကို နှိပ်ပြီးလည်း တိုက်ရိုက်ထည့်သွင်း အသုံးပြုနိုင်ပါပြီခင်ဗျာ။"
+        )
+        bot.send_message(target_chat_id, success_msg, parse_mode="HTML", reply_markup=get_key_delivery_markup(new_key))
+        try:
+            from bot_app.services.app_notify import push_app_notification
+            push_app_notification(
+                target_chat_id, "key_replace",
+                "Key အသစ် လဲလှယ်ပေးပြီးပါပြီ 🎉",
+                f"{get_server_label(new_server_num)} · Expire {expire_date}\n{new_key}")
+        except Exception:
+            pass
     except Exception as e:
         bot.answer_callback_query(call.id, f"❌ Error: {str(e)}", show_alert=True)
 

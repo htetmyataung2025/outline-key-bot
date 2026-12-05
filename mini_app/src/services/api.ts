@@ -86,8 +86,10 @@ export const api = {
     })
   },
 
-  /** 1-Click VPN Plan purchase using wallet balance */
-  async purchasePlan(planCode: string, serverId: string = '1'): Promise<{
+  /** 1-Click VPN Plan purchase using wallet balance.
+   * M40: serverId is required — there is no default server. Callers must
+   * pass a server id taken from the loaded server list. */
+  async purchasePlan(planCode: string, serverId: string): Promise<{
     success: boolean
     order_id: string
     vpn_key: string

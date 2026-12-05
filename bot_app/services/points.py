@@ -1,4 +1,4 @@
-"""Loyalty points: 4-hour claim + top-up rewards, redeemable for a Starter Plan.
+"""Loyalty points: 6-hour claim + top-up rewards, redeemable for a Starter Plan.
 
 Storage mirrors wallets/slips: Upstash KV first, ``/tmp`` JSON fallback. All
 amounts are integers and all timestamps use ``myanmar_now()``. The pure helpers
@@ -11,16 +11,46 @@ See ``memory/05_POINTS_SYSTEM_PLAN.md`` for the locked economics.
 import json
 import os
 import random
+import time
 from datetime import date, datetime, timedelta
 
 from bot_app.config import points_settings
-from bot_app.storage.kv import redis_delete, redis_get, redis_set, redis_set_nx
+from bot_app.storage.kv import (
+    clear_kv_cache,
+    kv_configured,
+    redis_delete,
+    redis_get,
+    redis_set,
+    redis_set_nx,
+)
 from bot_app.storage.paths import POINTS_FILE
 from bot_app.timeutil import myanmar_now
 
 _TS_FMT = "%Y-%m-%d %H:%M:%S"
 _DAY_FMT = "%Y-%m-%d"
 _LOCK_TTL_S = 10
+# Per-user lock for redeem/credit mutations (audit H8): TTL 30 s, 5 retries.
+_POINTS_LOCK_TTL_S = 30
+_POINTS_LOCK_RETRIES = 5
+_POINTS_LOCK_RETRY_DELAY_S = 0.1
+_POINTS_KV_KEY = "points_data"
+
+
+def _acquire_points_lock(uid):
+    """Acquire ``points_lock:{uid}`` per the shared lock contract.
+
+    Returns True (held), False (still held after retries), or None (no KV
+    configured — dev/test, single process). Callers fail closed on False
+    and on None-when-KV-configured (audit H8/H9).
+    """
+    lock = None
+    for attempt in range(_POINTS_LOCK_RETRIES + 1):
+        lock = redis_set_nx(f"points_lock:{uid}", _POINTS_LOCK_TTL_S)
+        if lock is not False:
+            break
+        if attempt < _POINTS_LOCK_RETRIES:
+            time.sleep(_POINTS_LOCK_RETRY_DELAY_S)
+    return lock
 
 
 def _default_record() -> dict:
@@ -273,37 +303,58 @@ def credit_points(chat_id, amount, source: str = "topup") -> tuple[int, int, int
     """Add points under the cap. Returns ``(granted, discarded, new_balance)``.
 
     A ``source="topup"`` credit also flips ``has_topped_up`` (the redeem gate).
+
+    Audit H8/H9: the read-modify-write runs under the per-user points
+    lock (``points_lock:{uid}``, TTL 30 s); the points KV key is never
+    served from cache across the mutation. Raises
+    ``RuntimeError("points_unavailable")`` when the lock cannot be
+    acquired in a KV-configured environment — both callers (slip
+    approval, admin top-up) treat a points failure as best-effort, so
+    the money credit itself is never blocked.
     """
     amount = int(amount)
     uid = str(chat_id)
-    data = load_all_points()
-    rec = _default_record()
-    if isinstance(data.get(uid), dict):
-        rec.update(data[uid])
+    lock = _acquire_points_lock(uid)
+    if lock is False:
+        raise RuntimeError("points_unavailable")
+    if lock is None and kv_configured():
+        raise RuntimeError("points_unavailable")
+    try:
+        clear_kv_cache(_POINTS_KV_KEY)
+        data = load_all_points()
+        rec = _default_record()
+        if isinstance(data.get(uid), dict):
+            rec.update(data[uid])
 
-    new_bal, granted, discarded = _apply_cap(rec["points"], amount)
-    rec["points"] = new_bal
-    rec["lifetime_earned"] = int(rec["lifetime_earned"]) + granted
-    if source == "topup":
-        rec["has_topped_up"] = True
-    _bump_week(rec, granted)
-    data[uid] = rec
-    save_all_points(data)
+        new_bal, granted, discarded = _apply_cap(rec["points"], amount)
+        rec["points"] = new_bal
+        rec["lifetime_earned"] = int(rec["lifetime_earned"]) + granted
+        if source == "topup":
+            rec["has_topped_up"] = True
+        _bump_week(rec, granted)
+        data[uid] = rec
+        save_all_points(data)
+        clear_kv_cache(_POINTS_KV_KEY)
 
-    action = "POINTS_TOPUP" if source == "topup" else "POINTS_GRANT"
-    _audit(uid, action, {"amount": amount, "granted": granted,
-                         "discarded": discarded, "new_balance": new_bal, "source": source})
-    return granted, discarded, new_bal
+        action = "POINTS_TOPUP" if source == "topup" else "POINTS_GRANT"
+        _audit(uid, action, {"amount": amount, "granted": granted,
+                             "discarded": discarded, "new_balance": new_bal, "source": source})
+        return granted, discarded, new_bal
+    finally:
+        if lock is True:
+            redis_delete(f"points_lock:{uid}")
 
 
 def try_claim(chat_id, now: datetime | None = None,
               rng: random.Random | None = None) -> dict:
-    """Atomic 4-hour claim. On success grants a weighted reward and advances
+    """Atomic 6-hour claim. On success grants a weighted reward and advances
     the streak. Guarded by a short per-user Upstash lock against double-taps.
 
     Returns a dict with ``ok`` plus, on success, ``awarded``/``granted``/
     ``discarded``/``new_balance``/``streak_days``/``is_streak_bonus``/
-    ``next_in_s``; on failure ``error`` is ``"cooldown"`` or ``"claim_in_progress"``.
+    ``next_in_s``; on failure ``error`` is ``"cooldown"``,
+    ``"claim_in_progress"`` or ``"service_unavailable"`` (lock service
+    unreachable while KV is configured — audit H9, fail closed).
     """
     now = now or myanmar_now()
     uid = str(chat_id)
@@ -311,6 +362,8 @@ def try_claim(chat_id, now: datetime | None = None,
     lock = redis_set_nx(lock_key, _LOCK_TTL_S)
     if lock is False:
         return {"ok": False, "error": "claim_in_progress"}
+    if lock is None and kv_configured():
+        return {"ok": False, "error": "service_unavailable"}
     try:
         data = load_all_points()
         rec = _default_record()
@@ -334,7 +387,7 @@ def try_claim(chat_id, now: datetime | None = None,
         rec["streak_days"] = new_streak
         rec["last_streak_day"] = today.strftime(_DAY_FMT)
         # Re-arm the cooldown-ready reminder: a fresh claim starts a new
-        # 4-hour window, so the next scan should be allowed to notify again.
+        # 6-hour window, so the next scan should be allowed to notify again.
         rec["reminder_sent"] = False
         _bump_week(rec, granted, now)
         data[uid] = rec
@@ -374,28 +427,49 @@ def redeem_starter(chat_id) -> dict:
 
     Does NOT provision the VPN key — the handler does that after a successful
     deduction, and calls ``refund_starter`` if provisioning fails.
+
+    Audit H8/H9: the read-modify-write runs under the per-user points
+    lock (``points_lock:{uid}``, TTL 30 s) so an app + bot double-tap
+    cannot spend the same 5,000 points twice; the points KV key is never
+    served from cache across the mutation. On lock contention returns
+    ``{"ok": False, "error": "redeem_in_progress"}``; when KV is
+    configured but the lock service is unreachable returns
+    ``{"ok": False, "error": "service_unavailable"}`` (fail closed).
     """
     uid = str(chat_id)
-    data = load_all_points()
-    rec = _default_record()
-    if isinstance(data.get(uid), dict):
-        rec.update(data[uid])
+    lock = _acquire_points_lock(uid)
+    if lock is False:
+        return {"ok": False, "error": "redeem_in_progress",
+                "points": get_points(chat_id)["points"]}
+    if lock is None and kv_configured():
+        return {"ok": False, "error": "service_unavailable",
+                "points": get_points(chat_id)["points"]}
+    try:
+        clear_kv_cache(_POINTS_KV_KEY)
+        data = load_all_points()
+        rec = _default_record()
+        if isinstance(data.get(uid), dict):
+            rec.update(data[uid])
 
-    ok, reason = can_redeem(rec)
-    if not ok:
-        return {"ok": False, "error": reason, "points": rec["points"]}
+        ok, reason = can_redeem(rec)
+        if not ok:
+            return {"ok": False, "error": reason, "points": rec["points"]}
 
-    cost = int(points_settings()["starter_cost"])
-    rec["points"] = int(rec["points"]) - cost
-    rec["redeemed_count"] = int(rec.get("redeemed_count", 0)) + 1
-    data[uid] = rec
-    save_all_points(data)
+        cost = int(points_settings()["starter_cost"])
+        rec["points"] = int(rec["points"]) - cost
+        rec["redeemed_count"] = int(rec.get("redeemed_count", 0)) + 1
+        data[uid] = rec
+        save_all_points(data)
+        clear_kv_cache(_POINTS_KV_KEY)
 
-    _audit(uid, "POINTS_REDEEM", {"cost": cost,
-                                  "new_balance": rec["points"], "product": "starter",
-                                  "redeemed_count": rec["redeemed_count"]})
-    return {"ok": True, "new_balance": rec["points"], "product": "starter",
-            "redeemed_count": rec["redeemed_count"]}
+        _audit(uid, "POINTS_REDEEM", {"cost": cost,
+                                      "new_balance": rec["points"], "product": "starter",
+                                      "redeemed_count": rec["redeemed_count"]})
+        return {"ok": True, "new_balance": rec["points"], "product": "starter",
+                "redeemed_count": rec["redeemed_count"]}
+    finally:
+        if lock is True:
+            redis_delete(f"points_lock:{uid}")
 
 
 def refund_starter(chat_id) -> dict:

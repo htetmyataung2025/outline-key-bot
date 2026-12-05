@@ -71,6 +71,10 @@ def _get_default_settings() -> dict:
         "ocr_api_key": OCR_API_KEY,
         "plans": default_plans(),
         "points": default_points_settings(),
+        # Monotonic server-id counter (audit M42): the dashboard bumps this on
+        # every add so a deleted server's id is never reused. Defaults to
+        # max(existing env server ids) + 1.
+        "next_server_id": max([s["id"] for s in servers], default=0) + 1,
     }
 
 
@@ -124,6 +128,7 @@ def get_system_settings(force_refresh: bool = False) -> dict:
                 "ocr_api_key": settings_map.get("ocr_api_key", defaults["ocr_api_key"]),
                 "plans": settings_map.get("plans", defaults["plans"]),
                 "points": settings_map.get("points", defaults["points"]),
+                "next_server_id": settings_map.get("next_server_id", defaults["next_server_id"]),
             }
             _SETTINGS_CACHE = merged
             _LAST_CACHE_TIME = now
@@ -158,6 +163,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     ocr_api_key = new_settings.get("ocr_api_key", current.get("ocr_api_key"))
     plans = new_settings.get("plans", current.get("plans"))
     points = new_settings.get("points", current.get("points"))
+    next_server_id = new_settings.get("next_server_id", current.get("next_server_id"))
 
     payload_rows = [
         {"key": "servers", "value": servers, "updated_at": now_str, "updated_by": str(updated_by)},
@@ -166,6 +172,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         {"key": "ocr_api_key", "value": ocr_api_key, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "plans", "value": plans, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "points", "value": points, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "next_server_id", "value": next_server_id, "updated_at": now_str, "updated_by": str(updated_by)},
     ]
 
     global _FALLBACK_SETTINGS
@@ -176,6 +183,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         "ocr_api_key": ocr_api_key,
         "plans": plans,
         "points": points,
+        "next_server_id": next_server_id,
     }
 
     if is_supabase_configured():

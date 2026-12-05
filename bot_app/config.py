@@ -338,7 +338,7 @@ def default_plans() -> dict:
 # 🎁 Loyalty Points / Daily Reward System (see memory/05_POINTS_SYSTEM_PLAN.md)
 # Economics are LOCKED; reward-table weights are tunable after live observation.
 POINTS_BALANCE_CAP = 20000          # hard cap; earnings above this are discarded
-POINTS_CLAIM_COOLDOWN_H = 4         # rolling cooldown between claims (~6/day max)
+POINTS_CLAIM_COOLDOWN_H = 6         # rolling cooldown between claims (~4/day max)
 POINTS_TOPUP_RATE = 100             # 1 point per this many Ks topped up
 POINTS_TOPUP_CAP = 1000             # max points from a single top-up (at 100k Ks)
 POINTS_STARTER_COST = 5000          # points to redeem one Starter Plan

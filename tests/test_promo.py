@@ -186,6 +186,9 @@ def test_promo_reclaim_redelivers_and_repairs(client, store, created,
             "server": "2",
             "order_id": "PROMO-ABC123",
             "expire_date": "25.11.2026",
+            # Real claim entries carry the owner's chat id (create_outline_key
+            # stores target_chat_id); the repair must match it (audit M10).
+            "chat_id": str(CUSTOMER),
         }
     })
     written = []

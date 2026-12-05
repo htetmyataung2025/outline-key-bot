@@ -6,7 +6,7 @@ from bot_app.timeutil import myanmar_now
 
 from bot_app.extensions import bot
 from bot_app.services.billing import update_user_balance
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import kv_configured, redis_delete, redis_get, redis_set, redis_set_nx
 from bot_app.storage.paths import AUDIT_LOGS_FILE, SLIPS_FILE
 
 
@@ -46,8 +46,21 @@ def record_slip(
     ocr_amount: int | None = None,
     selected_amount: int | None = None,
     unverified_photo: bool = False,
+    extracted_tx_ref: str = "",
 ) -> dict:
     slips = load_all_slips()
+    # Audit C2: never overwrite a slip that is already decided. A reused
+    # slip photo (same #<tx-last-6> id) used to wipe the original APPROVED
+    # record and re-queue it as PENDING for a second credit. Return the
+    # existing record UNCHANGED, flagged on the returned dict only, so
+    # the caller can tell the customer the slip was already processed.
+    # A still-PENDING record keeps the old overwrite behaviour (a
+    # resubmission updates the queued slip).
+    existing = slips.get(str(slip_id))
+    if existing is not None and str(existing.get("status", "")).upper() != "PENDING":
+        duplicate = dict(existing)
+        duplicate["duplicate_of_existing"] = True
+        return duplicate
     now = myanmar_now()
     slip_record = {
         "id": str(slip_id),
@@ -57,6 +70,10 @@ def record_slip(
         "image_url": image_url,
         "file_id": file_id,
         "extracted_tx_id": extracted_tx_id,
+        # Audit M5: the FULL transaction reference when OCR read one
+        # (``extracted_tx_id`` holds only the last 6 digits, for display
+        # and slip-id use). Duplicate detection counts by this value.
+        "extracted_tx_ref": extracted_tx_ref or "",
         # Bot Update #20: the amount OCR read off the slip photo and the
         # amount the customer originally selected, kept for audit whenever
         # intake auto-filled the recorded amount from the slip itself.
@@ -115,21 +132,36 @@ def get_slip_by_id(slip_id: str) -> dict | None:
     return slips.get(str(slip_id))
 
 
+def _tx_duplicate_key(slip: dict) -> str:
+    """Key duplicate detection counts by (audit M5).
+
+    The full extracted reference when the slip has one; the last-6 id
+    only for older records (app/Mini App slips) that never stored a
+    full reference.
+    """
+    full = (slip.get("extracted_tx_ref") or "").strip()
+    if full:
+        return full
+    return (slip.get("extracted_tx_id") or "").strip()
+
+
 def pending_slips_for_agent() -> list:
     """PENDING slips enriched for the auto-review agent (Bot Update #19).
 
     ``tx_duplicate`` is computed across ALL recorded slips (any status):
     a transaction reference that appears on more than one slip means a
     re-used slip — the most common top-up fraud — even when the first
-    copy was rejected. Oldest first, so the agent works the queue in
-    arrival order.
+    copy was rejected. Counted by the FULL reference (audit M5), so two
+    different payments that merely share their last six digits are not
+    flagged. Oldest first, so the agent works the queue in arrival
+    order.
     """
     slips = load_all_slips()
     tx_counts: dict = {}
     for s in slips.values():
-        tx = (s.get("extracted_tx_id") or "").strip()
-        if tx:
-            tx_counts[tx] = tx_counts.get(tx, 0) + 1
+        key = _tx_duplicate_key(s)
+        if key:
+            tx_counts[key] = tx_counts.get(key, 0) + 1
     out = []
     for s in reversed(get_slips_list("PENDING")):
         tx = (s.get("extracted_tx_id") or "").strip()
@@ -142,10 +174,11 @@ def pending_slips_for_agent() -> list:
             "file_id": s.get("file_id"),
             "image_url": s.get("image_url"),
             "extracted_tx_id": tx,
+            "extracted_tx_ref": (s.get("extracted_tx_ref") or "").strip(),
             "ocr_amount": s.get("ocr_amount"),
             "selected_amount": s.get("selected_amount"),
             "unverified_photo": bool(s.get("unverified_photo")),
-            "tx_duplicate": bool(tx) and tx_counts.get(tx, 0) > 1,
+            "tx_duplicate": bool(_tx_duplicate_key(s)) and tx_counts.get(_tx_duplicate_key(s), 0) > 1,
             "created_at": s.get("created_at"),
         })
     return out
@@ -218,6 +251,39 @@ def _sync_admin_messages(slip: dict, badge: str):
 
 
 def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", reason: str = "") -> dict:
+    """Review one slip (APPROVE or REJECT) — the single choke point for
+    the dashboard, the Telegram approve button and the auto-review agent.
+
+    Audit C3 / H9: the whole review runs under a per-slip
+    ``slip_review_lock:{slip_id}`` (TTL 60s) so two admins (or two
+    copies of the same admin alert) can never approve the same slip
+    twice. Lock semantics (shared contract): ``False`` → a review is
+    already in progress (409); ``None`` with KV configured → the lock
+    service is down, fail closed (503); ``None`` without KV (dev/tests)
+    → proceed. The lock is released in ``finally`` only when acquired.
+
+    Audit C3: APPROVE credits the wallet FIRST and only marks the slip
+    APPROVED after the credit returns successfully. Crediting used to
+    happen after the APPROVED save (and wallet failures were swallowed),
+    so a Redis outage left a slip permanently APPROVED with the money
+    never arriving and no way to re-approve. If the credit raises
+    ``RuntimeError("wallet_unavailable")`` the slip stays PENDING.
+    """
+    lock_key = f"slip_review_lock:{slip_id}"
+    lock = redis_set_nx(lock_key, 60)
+    if lock is False:
+        return {"success": False, "error": "review_in_progress", "code": 409}
+    if lock is None and kv_configured():
+        return {"success": False, "error": "service_unavailable", "code": 503}
+    acquired = lock is True
+    try:
+        return _review_slip_locked(slip_id, action, reviewed_by, reason)
+    finally:
+        if acquired:
+            redis_delete(lock_key)
+
+
+def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Admin", reason: str = "") -> dict:
     slips = load_all_slips()
     slip = slips.get(str(slip_id))
     if not slip:
@@ -238,19 +304,24 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
     amount = slip.get("amount", 0)
 
     if action_upper == "APPROVE":
+        # 1. Credit the wallet FIRST. On failure the slip stays PENDING
+        # so it can be reviewed again once the wallet is back.
+        try:
+            new_balance, _ = update_user_balance(chat_id, amount)
+        except RuntimeError:
+            return {"success": False, "error": "wallet_unavailable", "code": 503}
+
+        # 2. Only now mark APPROVED and persist it.
         slip["status"] = "APPROVED"
         slip["reviewed_by"] = str(reviewed_by)
         slip["reviewed_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
         slip["review_reason"] = reason or "Payment approved"
         save_all_slips(slips)
 
-        # 0. Reflect the verdict on the admin Telegram notifications
+        # 3. Reflect the verdict on the admin Telegram notifications
         _sync_admin_messages(slip, f"✅ <b>APPROVED (+{amount:,} MMK)</b>")
 
-        # 1. Update user balance
-        new_balance, _ = update_user_balance(chat_id, amount)
-
-        # 1b. Loyalty points: a real customer payment earns points and flips the
+        # 4. Loyalty points: a real customer payment earns points and flips the
         # redeem gate (has_topped_up). Single choke point → covers both the
         # Telegram approve button and the dashboard review. Best-effort: a points
         # failure must never block the money credit or the approval itself.
@@ -270,7 +341,7 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
             f"🎁 ရရှိသော Points: <b>+{pts_granted:,}</b>\n\n" if pts_granted > 0 else ""
         )
 
-        # 2. Send Telegram notification to user
+        # 5. Send Telegram notification to user
         user_noti = (
             f"🎉 <b>ငွေဖြည့်သွင်းမှု အောင်မြင်ပါသည်!</b>\n\n"
             f"🧾 Top-Up ID: <code>{slip_id}</code>\n\n"
@@ -284,7 +355,7 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
         except Exception:
             pass
 
-        # 3. Record audit log
+        # 6. Record audit log
         record_audit_log(
             admin_id=reviewed_by,
             action="SLIP_APPROVE",

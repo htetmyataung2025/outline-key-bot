@@ -23,7 +23,7 @@ def test_user_api_daily_claim_success_and_cooldown(client, make_telegram_init_da
     assert data1["success"] is True
     assert data1["awarded"] > 0
     assert data1["new_balance"] == data1["awarded"]
-    assert data1["cooldown_hours"] == 4
+    assert data1["cooldown_hours"] == 6
     assert "Points ရရှိပါသည်" in data1["message"]
 
     # 2. Second claim immediately fails due to cooldown
@@ -36,7 +36,7 @@ def test_user_api_daily_claim_success_and_cooldown(client, make_telegram_init_da
     assert data2["success"] is False
     assert data2["error"] == "cooldown"
     assert data2["next_in_s"] > 0
-    assert data2["cooldown_hours"] == 4
+    assert data2["cooldown_hours"] == 6
     assert "နောက် Claim ရရှိရန်" in data2["message"]
     assert "နာရီ" in data2["message"] or "မိနစ်" in data2["message"]
 

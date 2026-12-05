@@ -7,12 +7,30 @@ the cap with the shared stock-out message, and completed sales must
 be recorded against the month's counter. Admins are exempt.
 """
 
+import pytest
+
 import bot_app.routes_app as ra
 import bot_app.services.stock as stock
 from bot_app.services.billing import get_user_balance, update_user_balance
 
 STARTER = {"name": "Starter Plan", "data": "25 GB", "bytes": 25 * 1000**3, "price": 1000}
 ULTIMATE = {"name": "Ultimate VIP Plan", "data": "500 GB", "bytes": 500 * 1000**3, "price": 10000}
+
+
+@pytest.fixture(autouse=True)
+def _configured_servers(monkeypatch):
+    """M6 (audit fix): buys now require the server to be configured.
+
+    The test env sets no OUTLINE_API_URL_*, so get_configured_servers()
+    would return [] and every buy would 400 — stub the production
+    server list (1-4) here.
+    """
+    monkeypatch.setattr(ra, "get_configured_servers", lambda: [
+        {"id": "1", "name": "Server 1 (SG-1)", "api_url": "https://sandbox.local/s1"},
+        {"id": "2", "name": "Server 2 (SG-2)", "api_url": "https://sandbox.local/s2"},
+        {"id": "3", "name": "Server 3 (JP)", "api_url": "https://sandbox.local/s3"},
+        {"id": "4", "name": "Server 4 (US)", "api_url": "https://sandbox.local/s4"},
+    ])
 
 
 class _FakeCounter:
@@ -53,13 +71,15 @@ def test_default_caps_cover_servers_3_and_4_only(monkeypatch):
     assert stock.stock_cap_gb("2") is None
 
 
-def test_settings_override_replaces_cap_table(monkeypatch):
+def test_settings_override_merges_over_cap_defaults(monkeypatch):
+    """A partial settings override changes only the servers it lists —
+    the other servers keep their built-in caps (audit M2)."""
     monkeypatch.setattr(
         "bot_app.services.settings.get_system_settings",
         lambda: {"server_stock_gb": {"3": 100}},
     )
     assert stock.stock_cap_gb("3") == 100
-    assert stock.stock_cap_gb("4") is None
+    assert stock.stock_cap_gb("4") == 2500  # default preserved, not dropped
 
 
 # ---------------------------------------------------------------------------

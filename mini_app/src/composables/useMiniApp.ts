@@ -86,7 +86,11 @@ export function createMiniApp() {
         }))
       : defaultPlans.map(p => ({ ...p }))) as Plan[],
     servers: (cachedBootstrap?.servers && Array.isArray(cachedBootstrap.servers)) ? (cachedBootstrap.servers as ServerOption[]) : [] as ServerOption[],
-    selectedServerId: '1',
+    selectedServerId: '',
+    // M40: no server is pre-selected. A purchase must never silently fall
+    // back to server '1' before the server list has loaded; bootstrap sets
+    // this to the first loaded server (see below) and the purchase Confirm
+    // button stays disabled until the id is in the loaded list.
     paymentMethods: (cachedBootstrap?.payment_methods || {
       kbz: { name: 'KBZPay', account_name: 'Htet Myat Aung', phone: '09699970092', type: 'Direct Transfer / QR' },
       wave: { name: 'WavePay', account_name: 'Htet Myat Aung', phone: '09699970092', type: 'Direct Transfer / QR' },
@@ -114,7 +118,7 @@ export function createMiniApp() {
     points: cachedBootstrap?.wallet?.points ?? 0,
     claimedToday: Boolean(cachedBootstrap?.wallet?.claimed_today),
     streakDays: cachedBootstrap?.wallet?.streak_days ?? (cachedBootstrap?.wallet?.claimed_today ? 1 : 0),
-    cooldownHours: cachedBootstrap?.wallet?.cooldown_hours || 4,
+    cooldownHours: cachedBootstrap?.wallet?.cooldown_hours || 6,
     cooldownRemaining: cachedBootstrap?.wallet?.cooldown_remaining || 0,
     starterCost: cachedBootstrap?.wallet?.starter_cost ?? 5000,
     hasToppedUp: Boolean(cachedBootstrap?.wallet?.has_topped_up),
@@ -252,7 +256,7 @@ export function createMiniApp() {
         state.points = data.wallet.points ?? 0
         state.claimedToday = Boolean(data.wallet.claimed_today)
         state.streakDays = data.wallet.streak_days ?? (state.claimedToday ? 1 : 0)
-        state.cooldownHours = data.wallet.cooldown_hours || 4
+        state.cooldownHours = data.wallet.cooldown_hours || 6
         state.cooldownRemaining = data.wallet.cooldown_remaining || 0
         state.starterCost = data.wallet.starter_cost ?? 5000
         state.hasToppedUp = Boolean(data.wallet.has_topped_up)
@@ -269,8 +273,10 @@ export function createMiniApp() {
       }
       if (Array.isArray(data.servers) && data.servers.length > 0) {
         state.servers = data.servers
+        // M40: only select a server once the list has actually loaded —
+        // never fall back to a hardcoded '1'.
         if (!state.servers.some(s => s.id === state.selectedServerId)) {
-          state.selectedServerId = state.servers[0]?.id ?? '1'
+          state.selectedServerId = state.servers[0]?.id ?? ''
         }
       }
       if (data.payment_methods) {
@@ -299,7 +305,8 @@ export function createMiniApp() {
           }
         })
         if (!state.plans.some(p => p.name === state.selectedPlan)) {
-          state.selectedPlan = state.plans.find(p => p.code === 'basic' || p.name.toLowerCase().startsWith('basic'))?.name || state.plans[0]!.name
+          // M41: exact match on code or name only — no startsWith fallback.
+          state.selectedPlan = state.plans.find(p => p.code === 'basic' || p.name.toLowerCase() === 'basic')?.name || state.plans[0]!.name
         }
       }
       saveCache('tma_cache_bootstrap_v1', data)
@@ -387,30 +394,17 @@ export function createMiniApp() {
     window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.('medium')
     state.dialog = { kind: 'claim-reward', status: 'loading' }
 
+    // M43: unauthenticated demo/preview — never mint fake points. The demo
+    // path must not write anything into the real bootstrap cache
+    // (tma_cache_bootstrap_v1) or mutate real points/streak state, or a
+    // simulated award would resurface as a real balance whenever the real
+    // bootstrap fails. Show it as demo-only and leave state untouched.
     if (!api.hasAuth()) {
       await pause(suspenseMs)
-      const awarded = Math.floor(Math.random() * 20) + 10
-      state.claimedToday = true
-      state.streakDays = (state.streakDays || 0) + 1
-      state.cooldownRemaining = state.cooldownHours * 3600
-      state.points += awarded
-      startCountdown()
-      syncBootstrapCache()
-      window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.('success')
       if (state.dialog?.kind === 'claim-reward') {
-        state.dialog = {
-          kind: 'claim-reward',
-          status: 'success',
-          awarded,
-          newBalance: state.points,
-          streakDays: state.streakDays,
-          isStreakBonus: state.streakDays % 7 === 0,
-          cooldownHours: state.cooldownHours,
-          message: `🎉 +${awarded} Points ရရှိပါသည်!`,
-        }
-      } else {
-        showToast(`Daily Claim · +${awarded} Points ရရှိပါပြီ`)
+        state.dialog = null
       }
+      showToast('Demo preview ဖြစ်သောကြောင့် Points Claim လုပ်၍မရသေးပါ', 'info')
       state.isClaiming = false
       return
     }
@@ -456,6 +450,12 @@ export function createMiniApp() {
   async function purchasePlan(planName: PlanName, serverId: string = state.selectedServerId) {
     if (!api.hasAuth()) {
       showToast('Demo preview ဖြစ်သောကြောင့် ဝယ်ယူ၍မရသေးပါ', 'info')
+      return
+    }
+    // M40: refuse to buy without a server chosen from the loaded list —
+    // never silently default to SG-1 ('1').
+    if (!serverId || !state.servers.some(s => s.id === serverId)) {
+      showToast('Server ရွေးချယ်ပေးပါ', 'info')
       return
     }
 

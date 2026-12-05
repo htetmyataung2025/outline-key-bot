@@ -105,7 +105,15 @@ def _plausible_ref(run):
     return not _PHONE_LIKE.match(run) and not _DATE_LIKE.match(run)
 
 
-def extract_transaction_last6(ocr_text):
+def extract_transaction_ref(ocr_text):
+    """Full transaction reference (digit string) from slip OCR text.
+
+    Same search as :func:`extract_transaction_last6` but returns the whole
+    reference — KBZPay ``010…`` refs run 15–23 digits, Wave 10, AYA 12,
+    UAB 15 — so two different payments that merely share their last six
+    digits are never confused (audit M5). Returns None when no plausible
+    reference is found.
+    """
     if not ocr_text:
         return None
 
@@ -121,7 +129,7 @@ def extract_transaction_last6(ocr_text):
     #    အမှတ် label can never win over the real reference.
     kpay_match = re.search(r'(?<!\d)(010\d{12,20})(?!\d)', masked_text.replace(" ", ""))
     if kpay_match:
-        return kpay_match.group(1)[-6:]
+        return kpay_match.group(1)
 
     # 2) Keyword-anchored candidates: digit runs after a tx label on the
     #    same line, or on the line right after a label line — collected on
@@ -137,15 +145,25 @@ def extract_transaction_last6(ocr_text):
             candidates.extend(re.findall(r'\d{6,24}', next_l))
     candidates = [c for c in candidates if _plausible_ref(c)]
     if candidates:
-        return max(candidates, key=len)[-6:]
+        return max(candidates, key=len)
 
     # 3) Last resort: first long digit run that is not a phone or a date.
     for num in re.findall(r'(?<!\d)\d{8,15}(?!\d)', masked_text.replace("-", " ")):
         if _PHONE_LIKE.match(num) or _DATE_LIKE.match(num):
             continue
-        return num[-6:]
+        return num
 
     return None
+
+
+def extract_transaction_last6(ocr_text):
+    """Last six digits of the transaction reference, or None.
+
+    Display / slip-id use only — duplicate detection must use the full
+    reference from :func:`extract_transaction_ref` (audit M5).
+    """
+    ref = extract_transaction_ref(ocr_text)
+    return ref[-6:] if ref else None
 
 
 # ---------------------------------------------------------------------------
@@ -230,8 +248,12 @@ def extract_slip_amount(ocr_text):
                     return vals[0]
 
     # 2) Currency-anchored: numbers sitting next to Ks / MMK / ကျပ်.
+    #    Balance lines are excluded here too (audit M1): a "Balance
+    #    50,000 Ks" line is never the transfer amount.
     anchored = []
     for line in lines:
+        if "balance" in line.lower():
+            continue
         for m in _MONEY_TOKEN_RE.finditer(line):
             window = line[max(0, m.start() - 4): m.end() + 5]
             if _CURRENCY_RE.search(window):
@@ -327,22 +349,25 @@ def slip_photo_is_probable(ocr_text):
 
 
 def extract_slip_facts(file_path=None):
-    """One OCR pass returning ``(order_id, tx_last6, amount, probable)``.
+    """One OCR pass returning ``(order_id, tx_last6, tx_ref, amount, probable)``.
 
     ``amount`` is the transfer amount read off the slip (int Ks) or None
-    when OCR could not read one confidently. ``probable`` is the Bot
+    when OCR could not read one confidently. ``tx_ref`` is the FULL
+    transaction reference (``tx_last6`` is its last six digits, for
+    display and slip-id use only — audit M5). ``probable`` is the Bot
     Update #21 gate verdict: whether the photo looks like a payment
     slip at all.
     """
     ocr_text = parse_slip_ocr(file_path) if file_path else ""
     amount = extract_slip_amount(ocr_text)
-    last6 = extract_transaction_last6(ocr_text)
+    tx_ref = extract_transaction_ref(ocr_text)
+    last6 = tx_ref[-6:] if tx_ref else None
     probable = slip_photo_is_probable(ocr_text)
     if last6 and len(last6) == 6:
-        return f"#{last6}", last6, amount, probable
+        return f"#{last6}", last6, tx_ref, amount, probable
     chars = string.ascii_uppercase + string.digits
     rand_part = ''.join(random.choices(chars, k=6))
-    return f"#{rand_part}", "", amount, probable
+    return f"#{rand_part}", "", tx_ref or "", amount, probable
 
 
 def extract_amount_and_tx_from_bytes(img_bytes):
@@ -360,20 +385,50 @@ def extract_amount_and_tx_from_bytes(img_bytes):
 def resolve_slip_amount(selected, detected):
     """Decide the amount to record for a slip: ``(final_amount, status)``.
 
-    Status ``"ocr"`` — OCR read the slip; its amount wins (this is the
-    auto-fill that stops a wrong customer selection being recorded).
-    Status ``"selected"`` — OCR found nothing trustworthy; keep the
-    customer's amount and let the admin/agent verify from the photo.
-    A detected amount under the 500 Ks minimum top-up is never trusted:
-    an OCR misread must not silently shrink a customer's slip.
+    Status ``"ocr"`` — OCR read the slip and its amount is plausible, so
+    it wins (this is the auto-fill that stops a wrong customer selection
+    being recorded). Status ``"selected"`` — OCR found nothing
+    trustworthy; keep the customer's amount and let the admin/agent
+    verify from the photo (all three intakes flag this case for human
+    review with the "OCR ပမာဏ ဖတ်မရ" note).
+
+    Plausibility (audit M1, Bot Update #31): a detected amount is only
+    trusted when it equals the selected amount, is a known plan/top-up
+    price, or sits within ±10% of the selection. Anything else — e.g. a
+    "Balance 50,000 Ks" line or a "Service Fee 500 Ks" line misread as
+    the transfer — is treated as a misread: the selection stands and
+    the slip is flagged. A detected amount under the 500 Ks minimum
+    top-up is never trusted.
     """
     try:
         selected = int(selected or 0)
     except (TypeError, ValueError):
         selected = 0
-    if detected is not None and detected >= 500:
+    if detected is not None and detected >= 500 and _plausible_slip_amount(selected, detected):
         return detected, "ocr"
     return selected, "selected"
+
+
+# Prices a customer can legitimately pay: the plan prices plus the two
+# larger top-up steps. An OCR amount outside this set (and far from the
+# customer's own selection) is far more likely a balance/fee misread
+# than a real transfer.
+KNOWN_TOPUP_PRICES = frozenset({1000, 2000, 3000, 4000, 5000, 7000, 10000, 20000, 60000})
+
+
+def _plausible_slip_amount(selected, detected):
+    """True when an OCR-detected amount may replace the selection."""
+    try:
+        detected = int(detected)
+    except (TypeError, ValueError):
+        return False
+    if detected == selected:
+        return True
+    if detected in KNOWN_TOPUP_PRICES:
+        return True
+    if selected > 0 and abs(detected - selected) <= selected // 10:
+        return True
+    return False
 
 
 def extract_order_id_and_tx(file_path=None):
@@ -383,7 +438,7 @@ def extract_order_id_and_tx(file_path=None):
     (empty string when the id fell back to random) so the dashboard can
     show and audit what OCR actually read.
     """
-    order_id, tx_last6, _amount, _probable = extract_slip_facts(file_path)
+    order_id, tx_last6, _tx_ref, _amount, _probable = extract_slip_facts(file_path)
     return order_id, tx_last6
 
 

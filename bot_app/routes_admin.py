@@ -384,37 +384,56 @@ def create_key_endpoint():
 
 
 def _persist_expiry_on_server(server_num, key_id, new_dt, entry):
-    """Best-effort: rewrite the key's expiry date in its name on the Outline server
-    so a manual extend survives the live re-sync in list_keys. Silent on failure."""
+    """Rewrite the key's expiry date in its name on the Outline server so a
+    manual extend survives the live re-sync in list_keys.
+
+    Audit H6: the name PUT is status-checked (retried once) and runs BEFORE
+    the caller updates the registry. Returns True when the server name was
+    rewritten, None when there is nothing to persist to (no API URL
+    configured, or the key is not in the server's live list — a
+    registry-only key), and False when the server could not be consulted
+    or the PUT failed. On False the caller must return an error (502) and
+    leave the registry untouched — never report success for an extend the
+    server never saw, or the next sync (and then the expiry sweep) reverts
+    it and can delete a paid-for key.
+    """
     import re
     import requests
     from bot_app.services.outline import get_server_api_url
 
     api_url = get_server_api_url(server_num)
     if not api_url:
-        return
+        return None
 
     dotted = new_dt.strftime("%d.%m.%Y")
     try:
         resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=4)
         if resp.status_code != 200:
-            return
+            return False
         for k in resp.json().get("accessKeys", []):
             if str(k.get("id")) == str(key_id):
                 name = k.get("name", "") or entry.get("name", "")
                 new_name = re.sub(r"\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})", dotted, name)
                 if new_name == name and dotted not in name:
                     new_name = f"{name} {dotted}".strip()
-                requests.put(
-                    f"{api_url}/access-keys/{key_id}/name",
-                    data={"name": new_name},
-                    verify=False,
-                    timeout=6,
-                )
+                put_ok = False
+                for _attempt in range(2):
+                    put_resp = requests.put(
+                        f"{api_url}/access-keys/{key_id}/name",
+                        data={"name": new_name},
+                        verify=False,
+                        timeout=6,
+                    )
+                    if put_resp.status_code in (200, 201, 204):
+                        put_ok = True
+                        break
+                if not put_ok:
+                    return False
                 entry["name"] = new_name
-                break
+                return True
+        return None
     except Exception:
-        pass
+        return False
 
 
 def _apply_data_topup(server_num, key_id, add_gb):
@@ -425,6 +444,11 @@ def _apply_data_topup(server_num, key_id, add_gb):
     carry-over rule the Ultimate renewal flow applies (renew_specific_
     unlimited_key). Returns {"applied": bool, ...}; never raises so a data
     problem can't block the day-extension that already succeeded.
+
+    Audit C8: if the /metrics/transfer fetch fails (non-200 / exception),
+    the top-up FAILS (applied False + error) and no PUT is attempted —
+    computing a new limit from used=0 could set the cap BELOW what the
+    customer already used and break a working key.
     """
     import requests
     from bot_app.services.outline import get_server_api_url
@@ -436,9 +460,10 @@ def _apply_data_topup(server_num, key_id, add_gb):
         return out
     try:
         metrics = requests.get(f"{api_url}/metrics/transfer", verify=False, timeout=6)
-        used = 0
-        if metrics.status_code == 200:
-            used = int(metrics.json().get("bytesTransferredByUserId", {}).get(str(key_id), 0))
+        if metrics.status_code != 200:
+            out["error"] = f"Could not read usage from server {server_num} (HTTP {metrics.status_code}); data top-up not applied"
+            return out
+        used = int(metrics.json().get("bytesTransferredByUserId", {}).get(str(key_id), 0))
         new_limit = used + int(round(add_gb * 1000 ** 3))
         resp = requests.put(
             f"{api_url}/access-keys/{key_id}/data-limit",
@@ -455,9 +480,15 @@ def _apply_data_topup(server_num, key_id, add_gb):
     return out
 
 
-@admin_bp.route("/keys/<key_id>/extend", methods=["POST"])
-def extend_key_endpoint(key_id):
-    data = request.get_json(silent=True) or {}
+def _extend_key(server_id, key_id, data):
+    """Shared implementation for both extend routes (audit H4).
+
+    The key is matched on (server, key_id) — Outline key ids repeat across
+    servers, so matching on key id alone extended the wrong server's key.
+    The server name PUT runs FIRST (see _persist_expiry_on_server); only
+    when it succeeds (or there is nothing to persist to) is the registry
+    updated and success returned.
+    """
     add_days = int(data.get("add_days", 30))
     add_gb = float(data.get("add_gb") or 0)  # optional data top-up
 
@@ -466,10 +497,14 @@ def extend_key_endpoint(key_id):
     matched_key = None
 
     for r_k, r_v in registry.items():
-        if str(r_v.get("key_id")) == str(key_id) or r_k == str(key_id):
+        if (str(r_v.get("key_id")) == str(key_id)
+                and str(r_v.get("server")) == str(server_id)):
             matched_key = r_k
             matched_entry = r_v
             break
+    if not matched_entry and f"{server_id}_{key_id}" in registry:
+        matched_key = f"{server_id}_{key_id}"
+        matched_entry = registry[matched_key]
 
     if not matched_entry:
         return jsonify({"error": "Key not found in registry"}), 404
@@ -494,10 +529,13 @@ def extend_key_endpoint(key_id):
     new_dt = base_date + timedelta(days=add_days)
     new_exp_date = new_dt.strftime("%d/%m/%Y")
 
-    # Write the new expiry onto the Outline server key name so the extend is not
-    # reverted the next time list_keys re-syncs live server data.
-    server_num = str(matched_entry.get("server", "1"))
-    _persist_expiry_on_server(server_num, key_id, new_dt, matched_entry)
+    # Write the new expiry onto the Outline server key name FIRST so the
+    # extend is not reverted the next time list_keys re-syncs live server
+    # data. A failed server write is a 502 with the registry untouched.
+    server_num = str(matched_entry.get("server", server_id))
+    persist_result = _persist_expiry_on_server(server_num, key_id, new_dt, matched_entry)
+    if persist_result is False:
+        return jsonify({"error": f"Could not persist the new expiry on server {server_num}; key not extended"}), 502
 
     matched_entry["expire_date"] = new_exp_date
 
@@ -523,7 +561,8 @@ def extend_key_endpoint(key_id):
         pass
 
     admin_id = current_admin_id()
-    audit_details = {"add_days": add_days, "new_expire_date": new_exp_date}
+    audit_details = {"add_days": add_days, "new_expire_date": new_exp_date,
+                     "server": str(server_num)}
     if add_gb > 0:
         audit_details.update({
             "add_gb": add_gb,
@@ -544,6 +583,35 @@ def extend_key_endpoint(key_id):
         "key": matched_entry,
         "data_topup": data_topup,
     }), 200
+
+
+@admin_bp.route("/keys/<server_id>/<key_id>/extend", methods=["POST"])
+def extend_key_endpoint_scoped(server_id, key_id):
+    """Server-scoped extend (audit H4): POST /api/admin/keys/<server_id>/<key_id>/extend.
+
+    This is the route the Dashboard must call. The key is matched on
+    (server, key_id); a key id that exists on another server is never
+    touched (404 when the pair is not in the registry).
+    """
+    data = request.get_json(silent=True) or {}
+    return _extend_key(server_id, key_id, data)
+
+
+@admin_bp.route("/keys/<key_id>/extend", methods=["POST"])
+def extend_key_endpoint(key_id):
+    """Legacy unscoped extend route — thin wrapper (audit H4).
+
+    Kept only so old Dashboard builds keep working until they move to the
+    server-scoped route above. The server is NEVER guessed: ``server_id``
+    is REQUIRED in the JSON body and a request without it is rejected
+    with 400. Once the Dashboard call site is updated, this route can be
+    removed.
+    """
+    data = request.get_json(silent=True) or {}
+    server_id = data.get("server_id")
+    if not server_id:
+        return jsonify({"error": "server_id is required in the request body"}), 400
+    return _extend_key(str(server_id), key_id, data)
 
 
 @admin_bp.route("/keys/<server_id>/<key_id>", methods=["DELETE"])

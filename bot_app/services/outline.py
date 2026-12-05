@@ -18,7 +18,7 @@ from bot_app.services.orders import load_key_orders, map_key_to_order
 from bot_app.services.registry import (load_persistent_keys, save_persistent_key,
                                  sync_keys_to_persistent_registry,
                                  sync_legacy_redis_data_to_registry)
-from bot_app.utils import bytes_to_gb, clean_ss_url, extract_chat_id_from_key_name
+from bot_app.utils import bytes_to_gb, extract_chat_id_from_key_name
 
 
 def _is_local_sandbox() -> bool:
@@ -265,7 +265,12 @@ def get_usage_by_server(server_ids=None, force=False):
         stamp = time.monotonic()
         with _usage_cache_lock:
             for sid, data in fetched:
-                _usage_cache[sid] = {"ts": stamp, "data": data}
+                # Audit M20: never cache a failed (empty) result — a single
+                # metrics timeout must not blank usage for USAGE_CACHE_TTL.
+                # Only non-empty maps are cached; the empty result is still
+                # returned for this call, and the next call re-probes.
+                if data:
+                    _usage_cache[sid] = {"ts": stamp, "data": data}
                 result[sid] = data
 
     return result
@@ -541,6 +546,9 @@ def get_customer_summary_stats():
 def search_users_by_query(query):
     query_clean = query.strip().lower()
     markup = InlineKeyboardMarkup()
+    # (rank, server_num, key_id, k_name): rank 0 = exact chat-id / exact
+    # order-id match, rank 1 = substring match, rank 2 = registry-only row
+    # not present on any live server that answered (demoted, audit M16).
     found_matches = []
     seen_identifiers = set()
     key_orders_map = load_key_orders()
@@ -550,12 +558,26 @@ def search_users_by_query(query):
     except:
         pass
 
+    # Live (server, key_id) uids per server, plus which servers answered —
+    # a registry row is only "registry-only" when its server answered and
+    # still did not list the key (a failed probe stays fail-open).
+    live_uids = set()
+    live_ok_servers = set()
+
+    def _rank(k_name_lower, assigned_ord, k_cid):
+        if query_clean and (query_clean == k_cid
+                            or query_clean == (extract_chat_id_from_key_name(k_name_lower) or "")
+                            or (assigned_ord and query_clean == assigned_ord)):
+            return 0
+        return 1
+
     for srv in get_configured_servers():
         server_num = str(srv.get("id"))
         api_url = srv.get("api_url", "")
         try:
             res = requests.get(f"{api_url}/access-keys", verify=False, timeout=4)
             if res.status_code == 200:
+                live_ok_servers.add(server_num)
                 keys = res.json().get("accessKeys", [])
                 sync_keys_to_persistent_registry(server_num, keys)
                 for k in keys:
@@ -564,14 +586,16 @@ def search_users_by_query(query):
                     assigned_ord = key_orders_map.get(k_name_lower, "").lower()
                     k_id = str(k.get("id"))
                     uid = f"{server_num}_{k_id}"
+                    live_uids.add(uid)
+                    k_cid = (extract_chat_id_from_key_name(k_name) or "").lower()
 
                     if len(query_clean) == 1:
                         if k_name_lower.startswith(query_clean):
-                            found_matches.append((server_num, k_id, k_name))
+                            found_matches.append((1, server_num, k_id, k_name))
                             seen_identifiers.add(uid)
                     else:
                         if query_clean in k_name_lower or (assigned_ord and query_clean in assigned_ord):
-                            found_matches.append((server_num, k_id, k_name))
+                            found_matches.append((_rank(k_name_lower, assigned_ord, k_cid), server_num, k_id, k_name))
                             seen_identifiers.add(uid)
         except Exception:
             pass
@@ -580,7 +604,12 @@ def search_users_by_query(query):
     for uid, k_data in persistent_registry.items():
         if uid in seen_identifiers:
             continue
-            
+        # Phantom legacy rows (ord_ / "N/A" / server "?") are never a key
+        # lookup result (audit M13).
+        from bot_app.services.registry import is_phantom_registry_entry
+        if is_phantom_registry_entry(k_data):
+            continue
+
         k_name = k_data.get("name", "")
         k_name_lower = k_name.lower()
         k_ord = k_data.get("order_id", "").lower()
@@ -590,19 +619,28 @@ def search_users_by_query(query):
 
         if len(query_clean) == 1:
             if k_name_lower.startswith(query_clean):
-                found_matches.append((srv_num, k_id, k_name))
+                rank = 2 if (str(srv_num) in live_ok_servers and uid not in live_uids) else 1
+                found_matches.append((rank, srv_num, k_id, k_name))
                 seen_identifiers.add(uid)
         else:
             if query_clean in k_name_lower or (k_ord and query_clean in k_ord) or (k_cid and query_clean in k_cid):
-                found_matches.append((srv_num, k_id, k_name))
+                rank = _rank(k_name_lower, k_ord, k_cid)
+                if rank == 1 and str(srv_num) in live_ok_servers and uid not in live_uids:
+                    rank = 2
+                found_matches.append((rank, srv_num, k_id, k_name))
                 seen_identifiers.add(uid)
 
-    for server_num, key_id, k_name in found_matches[:30]:
+    # Exact matches first, then substring, then demoted registry-only rows;
+    # stable order within each rank; the 30-result cap still applies.
+    found_matches.sort(key=lambda item: item[0])
+    ranked = [(server_num, key_id, k_name) for _rank, server_num, key_id, k_name in found_matches[:30]]
+
+    for server_num, key_id, k_name in ranked:
         srv_icon = f"📡 S{server_num}{server_flag(server_num)}" if server_num != "VIP" else "⚡ VIP 🇸🇬"
         btn_text = f"{srv_icon} | {k_name}"
         markup.add(InlineKeyboardButton(btn_text, callback_data=f"viewkey_{server_num}_{key_id}"))
 
-    return found_matches, markup
+    return ranked, markup
 
 # 🔙 Back to Main Menu Callback Handler
 
@@ -611,10 +649,19 @@ def get_user_next_key_number(user_name, target_chat_id=None):
     found_any = False
     clean_user = user_name.strip().lower()
 
+    def _matches(k_name):
+        # Audit M12: when a chat id is known, match ONLY keys whose name
+        # carries the exact "(chat_id)" token. The old name-substring
+        # fallback let one customer's counter bleed into another's
+        # ("Aung" matching "Aung Thiha", a chat id read as a key number).
+        if target_chat_id:
+            return f"({target_chat_id})" in k_name
+        return clean_user in k_name.lower()
+
     persistent_registry = load_persistent_keys()
     for k_data in persistent_registry.values():
         k_name = k_data.get("name", "")
-        if (target_chat_id and f"({target_chat_id})" in k_name) or (clean_user in k_name.lower()):
+        if _matches(k_name):
             found_any = True
             num_match = re.search(r'\((\d+)\)\s*\d{1,2}\.\d{1,2}\.', k_name)
             if not num_match:
@@ -635,7 +682,7 @@ def get_user_next_key_number(user_name, target_chat_id=None):
                 keys = res.json().get("accessKeys", [])
                 for k in keys:
                     k_name = k.get("name", "")
-                    if (target_chat_id and f"({target_chat_id})" in k_name) or (clean_user in k_name.lower()):
+                    if _matches(k_name):
                         found_any = True
                         num_match = re.search(r'\((\d+)\)\s*\d{1,2}\.\d{1,2}\.', k_name)
                         if not num_match:
@@ -712,111 +759,202 @@ def _carry_over_expiry(key_name, today, months_count=1, custom_days=None):
     return (base + relativedelta(months=months_count)).strftime("%d.%m.%Y")
 
 
+def _scaled_add_bytes(base_bytes, custom_days):
+    """Scale a quota by ``custom_days / 30`` (audit M23).
+
+    **BEHAVIOUR CHANGE (owner may want to revert):** a renewal/creation
+    funded by a short bonus grant used to receive the FULL monthly quota
+    (e.g. a 7-day Ultimate renewal got all 500 GB). Now the quota scales
+    with the term: ``base * custom_days / 30``. ``custom_days=None`` is
+    unchanged (full monthly quota).
+    """
+    if custom_days is None:
+        return int(base_bytes)
+    return int(round(float(base_bytes) * float(custom_days) / 30.0))
+
+
+def _outline_put_with_retry(api_url, key_id, suffix, data=None, json_body=None, timeout=8):
+    """PUT one Outline key field, retrying once on failure (audit C7).
+
+    Returns True only on HTTP 200/201/204. A failed name/data-limit PUT
+    must never be silently ignored — an un-capped or mis-named key must
+    not be handed to a paying customer.
+    """
+    url = f"{api_url}/access-keys/{key_id}/{suffix}"
+    for _attempt in range(2):
+        try:
+            resp = requests.put(url, data=data, json=json_body, verify=False, timeout=timeout)
+            if resp.status_code in (200, 201, 204):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _apply_renewal(api_url, key_id, target_key_name, used_bytes, add_bytes, new_expire_date, target_chat_id=None, old_limit_bytes=None):
+    """Apply a renewal's new name + data limit to a live Outline key.
+
+    Returns ``(updated_name, new_fup_limit)`` on success, or ``None`` on
+    failure (audit C7). The name PUT runs first; if the data-limit PUT
+    then fails, the original name is restored best-effort so the old key
+    keeps its old name/limit, untouched.
+
+    Owner rule (2026-12-05): the remaining quota CARRIES OVER — the new
+    cap is ``max(old limit, used) + new quota``, so a customer who used
+    300 of 500 GB and renews for 500 GB ends with Total 1000 GB, Used
+    300 GB, Remaining 700 GB (the data check shows exactly that). A key
+    with no readable limit falls back to ``used`` (old behaviour); a
+    key used past its limit gets ``used + new quota`` fresh.
+    """
+    updated_name = re.sub(r'\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})$', new_expire_date, target_key_name)
+    if updated_name == target_key_name:
+        # No trailing date to replace (audit M18): rebuild the name but
+        # keep the (chat_id) token, exactly like renew_or_create does —
+        # dropping it would orphan the key from every chat-id lookup.
+        cid = target_chat_id or extract_chat_id_from_key_name(target_key_name)
+        base = target_key_name.split('(')[0].strip()
+        updated_name = f"{base} ({cid}) {new_expire_date}" if cid else f"{base} {new_expire_date}"
+
+    base_bytes = old_limit_bytes if old_limit_bytes is not None else used_bytes
+    new_fup_limit = max(base_bytes, used_bytes) + add_bytes
+    if not _outline_put_with_retry(api_url, key_id, "name", data={"name": updated_name}):
+        return None
+    if not _outline_put_with_retry(api_url, key_id, "data-limit", json_body={"limit": {"bytes": new_fup_limit}}):
+        _outline_put_with_retry(api_url, key_id, "name", data={"name": target_key_name})
+        return None
+    return updated_name, new_fup_limit
+
+
 def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days=None, order_id=None):
     api_url = resolve_server_api_url(server_num)
     if not api_url:
         return None, None, None
     today = myanmar_now()
-    add_bytes = (500 * months_count) * 1000**3
-    
+    add_bytes = _scaled_add_bytes((500 * months_count) * 1000**3, custom_days)
+
     try:
         keys_resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=8)
+        if keys_resp.status_code != 200:
+            return None, None, None
+        # Audit C8: a failed metrics fetch must FAIL the renewal — never
+        # compute a new limit from used=0, or the customer silently loses
+        # quota they already paid for. Callers refund on None.
         metrics_resp = requests.get(f"{api_url}/metrics/transfer", verify=False, timeout=8)
-        
-        if keys_resp.status_code == 200:
-            keys_data = keys_resp.json().get("accessKeys", [])
-            bytes_transferred = metrics_resp.json().get("bytesTransferredByUserId", {}) if metrics_resp.status_code == 200 else {}
-            
-            target_key = None
-            for k in keys_data:
-                if str(k.get("id")) == str(key_id):
-                    target_key = k
-                    break
-            
-            if target_key:
-                target_key_name = target_key.get("name", "")
-                used_bytes = bytes_transferred.get(str(key_id), 0)
-                new_fup_limit = used_bytes + add_bytes
-                new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
+        if metrics_resp.status_code != 200:
+            return None, None, None
+        keys_data = keys_resp.json().get("accessKeys", [])
+        bytes_transferred = metrics_resp.json().get("bytesTransferredByUserId", {}) or {}
 
-                updated_name = re.sub(r'\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})$', new_expire_date, target_key_name)
-                if updated_name == target_key_name:
-                    updated_name = f"{target_key_name.split('(')[0].strip()} {new_expire_date}"
-                
-                requests.put(f"{api_url}/access-keys/{key_id}/name", data={"name": updated_name}, verify=False, timeout=8)
-                requests.put(f"{api_url}/access-keys/{key_id}/data-limit", json={"limit": {"bytes": new_fup_limit}}, verify=False, timeout=8)
-                
-                if order_id:
-                    map_key_to_order(updated_name, order_id)
+        target_key = None
+        for k in keys_data:
+            if str(k.get("id")) == str(key_id):
+                target_key = k
+                break
 
-                raw_access_url = target_key.get("accessUrl", "")
-                final_key = f"{raw_access_url}#{updated_name}"
-                save_persistent_key(server_num, key_id, updated_name, final_key, new_fup_limit, order_id)
-                return final_key, updated_name, new_expire_date
+        if target_key:
+            target_key_name = target_key.get("name", "")
+            used_bytes = bytes_transferred.get(str(key_id), 0)
+            new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
+
+            applied = _apply_renewal(api_url, key_id, target_key_name, used_bytes, add_bytes, new_expire_date,
+                                     old_limit_bytes=(target_key.get("dataLimit") or {}).get("bytes"))
+            if applied is None:
+                return None, None, None
+            updated_name, new_fup_limit = applied
+
+            if order_id:
+                map_key_to_order(updated_name, order_id)
+
+            raw_access_url = target_key.get("accessUrl", "")
+            final_key = f"{raw_access_url}#{updated_name}"
+            save_persistent_key(server_num, key_id, updated_name, final_key, new_fup_limit, order_id)
+            return final_key, updated_name, new_expire_date
     except Exception as e:
         print("Specific Unlimited Renewal Error:", e)
     return None, None, None
 
-def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_count=1, custom_days=None, order_id=None):
+def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_count=1, custom_days=None, order_id=None, key_id=None):
+    """Renew the customer's Ultimate key, or mint a new one if they have none.
+
+    Audit H3: the key list is the source of truth, and it must be readable
+    — if the ``/access-keys`` fetch fails (or the metrics fetch fails, C8),
+    return failure (``None, None, None, False``) so the caller refunds;
+    NEVER mint a fresh key on a failed read, or the customer ends up with
+    two keys for one payment. If MULTIPLE keys match the chat id, also fail
+    instead of silently renewing the first one: no caller today can carry
+    an explicit key id into this flow (the bot shop buy has no key picker;
+    the app uses ``renew_specific_unlimited_key`` via its choose list), so
+    the failure tells the caller the user must choose. Pass ``key_id`` to
+    renew one exact key (owner-verified) when a caller can carry it.
+    """
     api_url = resolve_server_api_url(server_num)
     if not api_url:
         return None, None, None, False
     today = myanmar_now()
-    add_bytes = (500 * months_count) * 1000**3
+    add_bytes = _scaled_add_bytes((500 * months_count) * 1000**3, custom_days)
 
     if _is_local_sandbox():
+        # Unscaled base bytes: create_outline_key applies the M23
+        # custom_days/30 scaling itself, so passing the already-scaled
+        # add_bytes here would scale twice.
         vpn_key, key_name, expire_date = create_outline_key(
-            server_num, user_name, plan_info={"bytes": add_bytes},
+            server_num, user_name, plan_info={"bytes": (500 * months_count) * 1000**3},
             target_chat_id=target_chat_id, months_count=months_count,
             custom_days=custom_days, is_giveaway=False, order_id=order_id,
         )
         return vpn_key, key_name, expire_date, False
-    
+
     try:
         keys_resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=8)
+        if keys_resp.status_code != 200:
+            return None, None, None, False
         metrics_resp = requests.get(f"{api_url}/metrics/transfer", verify=False, timeout=8)
-        
-        if keys_resp.status_code == 200:
-            keys_data = keys_resp.json().get("accessKeys", [])
-            bytes_transferred = metrics_resp.json().get("bytesTransferredByUserId", {}) if metrics_resp.status_code == 200 else {}
-            
-            target_key_id = None
-            target_key_name = None
-            target_access_url = None
-            
-            for k in keys_data:
-                k_name = k.get("name", "")
-                extracted_cid = extract_chat_id_from_key_name(k_name)
-                if (extracted_cid and str(extracted_cid) == str(target_chat_id)) or (f"({target_chat_id})" in k_name):
-                    if not "[gw]" in k_name.lower():
-                        target_key_id = k.get("id")
-                        target_key_name = k_name
-                        target_access_url = k.get("accessUrl", "")
-                        break
-            
-            if target_key_id:
-                used_bytes = bytes_transferred.get(str(target_key_id), 0)
-                new_fup_limit = used_bytes + add_bytes
-                new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
+        if metrics_resp.status_code != 200:
+            return None, None, None, False
+        keys_data = keys_resp.json().get("accessKeys", [])
+        bytes_transferred = metrics_resp.json().get("bytesTransferredByUserId", {}) or {}
 
-                updated_name = re.sub(r'\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})$', new_expire_date, target_key_name)
-                if updated_name == target_key_name:
-                    updated_name = f"{target_key_name.split('(')[0].strip()} ({target_chat_id}) {new_expire_date}"
-                
-                requests.put(f"{api_url}/access-keys/{target_key_id}/name", data={"name": updated_name}, verify=False, timeout=8)
-                requests.put(f"{api_url}/access-keys/{target_key_id}/data-limit", json={"limit": {"bytes": new_fup_limit}}, verify=False, timeout=8)
-                
-                if order_id:
-                    map_key_to_order(updated_name, order_id)
+        matches = []
+        for k in keys_data:
+            k_name = k.get("name", "")
+            extracted_cid = extract_chat_id_from_key_name(k_name)
+            if (extracted_cid and str(extracted_cid) == str(target_chat_id)) or (f"({target_chat_id})" in k_name):
+                if not "[gw]" in k_name.lower():
+                    matches.append(k)
 
-                raw_access_url = target_access_url
-                final_key = f"{raw_access_url}#{updated_name}"
-                save_persistent_key(server_num, target_key_id, updated_name, final_key, new_fup_limit, order_id, target_chat_id)
-                return final_key, updated_name, new_expire_date, True
+        if key_id is not None:
+            matches = [k for k in matches if str(k.get("id")) == str(key_id)]
+            if not matches:
+                return None, None, None, False
+
+        if len(matches) > 1:
+            return None, None, None, False
+        if len(matches) == 1:
+            target_key = matches[0]
+            target_key_id = target_key.get("id")
+            target_key_name = target_key.get("name", "")
+            target_access_url = target_key.get("accessUrl", "")
+            used_bytes = bytes_transferred.get(str(target_key_id), 0)
+            new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
+
+            applied = _apply_renewal(api_url, target_key_id, target_key_name, used_bytes, add_bytes, new_expire_date, target_chat_id,
+                                     old_limit_bytes=(target_key.get("dataLimit") or {}).get("bytes"))
+            if applied is None:
+                return None, None, None, False
+            updated_name, new_fup_limit = applied
+
+            if order_id:
+                map_key_to_order(updated_name, order_id)
+
+            raw_access_url = target_access_url
+            final_key = f"{raw_access_url}#{updated_name}"
+            save_persistent_key(server_num, target_key_id, updated_name, final_key, new_fup_limit, order_id, target_chat_id)
+            return final_key, updated_name, new_expire_date, True
     except Exception as e:
         print("Unlimited Renewal Error:", e)
+        return None, None, None, False
 
-    vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info={"bytes": add_bytes}, target_chat_id=target_chat_id, months_count=months_count, custom_days=custom_days, is_giveaway=False, order_id=order_id)
+    vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info={"bytes": (500 * months_count) * 1000**3}, target_chat_id=target_chat_id, months_count=months_count, custom_days=custom_days, is_giveaway=False, order_id=order_id)
     return vpn_key, key_name, expire_date, False
 
 def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, target_chat_id=None, custom_days=None, months_count=1, is_giveaway=False, custom_expire_date=None, order_id=None):
@@ -849,36 +987,52 @@ def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, ta
         if custom_gb:
             limit_bytes = int(custom_gb * 1000**3)
         elif plan_info:
-            limit_bytes = plan_info.get("bytes", 0) * months_count
+            # Audit M23: scale the plan quota by custom_days/30 when a
+            # short bonus-funded term is used (see _scaled_add_bytes).
+            limit_bytes = _scaled_add_bytes(plan_info.get("bytes", 0) * months_count, custom_days)
         if order_id:
             map_key_to_order(key_name, order_id)
         final_key = f"ss://Y2hhY2hhMjA6c2FuZGJveEtleUAxMjcuMC4wLjE6MTA4MA==#{key_name}"
         save_persistent_key(server_num, key_id, key_name, final_key, limit_bytes, order_id, target_chat_id)
         return final_key, key_name, expire_date
-    
+
     try:
         res = requests.post(f"{api_url}/access-keys", verify=False, timeout=10)
         if res.status_code in [200, 201]:
             key_data = res.json()
             key_id = key_data.get("id")
-            
-            requests.put(f"{api_url}/access-keys/{key_id}/name", data={"name": key_name}, verify=False, timeout=8)
-            
+
+            # Audit C7: the name and data-limit PUTs are status-checked
+            # (each retried once). If EITHER fails, delete the just-created
+            # key and return None so the buy flow refunds — a customer must
+            # never receive an unlimited or mis-named key for a paid plan.
+            name_ok = _outline_put_with_retry(api_url, key_id, "name", data={"name": key_name})
+
             limit_bytes = None
             if custom_gb:
                 limit_bytes = int(custom_gb * 1000**3)
             elif plan_info:
-                limit_bytes = plan_info.get("bytes", 0) * months_count
+                # Audit M23: scale the plan quota by custom_days/30 when a
+                # short bonus-funded term is used (see _scaled_add_bytes).
+                limit_bytes = _scaled_add_bytes(plan_info.get("bytes", 0) * months_count, custom_days)
 
+            limit_ok = True
             if limit_bytes and limit_bytes > 0:
-                requests.put(f"{api_url}/access-keys/{key_id}/data-limit", json={"limit": {"bytes": limit_bytes}}, verify=False, timeout=8)
-            
+                limit_ok = _outline_put_with_retry(api_url, key_id, "data-limit", json_body={"limit": {"bytes": limit_bytes}})
+
+            if not (name_ok and limit_ok):
+                try:
+                    requests.delete(f"{api_url}/access-keys/{key_id}", verify=False, timeout=8)
+                except Exception:
+                    pass
+                return None, None, None
+
             if order_id:
                 map_key_to_order(key_name, order_id)
 
             raw_access_url = key_data.get("accessUrl", "")
             final_key = f"{raw_access_url}#{key_name}"
-            
+
             save_persistent_key(server_num, key_id, key_name, final_key, limit_bytes, order_id, target_chat_id)
             return final_key, key_name, expire_date
     except Exception as e:
@@ -962,20 +1116,57 @@ def fetch_key_from_server(api_url, input_value):
     except Exception as e:
         print(f"Fetch Key Error on {api_url}:", e)
         
+    # Registry fallback (live /access-keys fetch failed): audit H5 — it must
+    # use the SAME matching rules as the live branch above, or the #30
+    # wrong-key bug survives here. ss:// input matches by secret only
+    # (never by name, never on an empty input); every name match requires
+    # a non-empty input AND a non-empty key name; phantom legacy rows
+    # (ord_ / "N/A" / server "?") are never a lookup result (audit M13).
+    from bot_app.services.registry import is_phantom_registry_entry
     persistent_registry = load_persistent_keys()
-    input_raw = input_value.strip().lower()
+    input_raw = input_value.strip()
     for uid, k_data in persistent_registry.items():
-        if k_data.get("server") == server_num:
-            k_name = k_data.get("name", "").lower()
-            acc_url = k_data.get("access_url", "").lower()
-            if (input_raw.startswith("ss://") and clean_ss_url(input_raw) in clean_ss_url(acc_url)) or (input_raw in k_name):
-                dummy_key = {
-                    "id": k_data.get("key_id"),
-                    "name": k_data.get("name"),
-                    "accessUrl": k_data.get("access_url", "").split("#")[0],
-                    "dataLimit": {"bytes": k_data.get("limit_bytes")} if k_data.get("limit_bytes") else {}
-                }
-                return dummy_key, {}, server_num
+        if str(k_data.get("server")) != str(server_num):
+            continue
+        if is_phantom_registry_entry(k_data):
+            continue
+        k_name = (k_data.get("name", "") or "").strip()
+        acc_url = (k_data.get("access_url", "") or "").strip()
+        matched = False
+
+        if re.search(r'^\d+$', input_raw):
+            matched = str(k_data.get("key_id")) == input_raw
+        elif input_raw.startswith("ss://"):
+            clean_input = input_raw.replace("ss://", "").split("?")[0].split("#")[0].strip()
+            clean_acc = acc_url.replace("ss://", "").split("?")[0].split("#")[0].strip()
+            if clean_input and clean_acc:
+                if clean_input in clean_acc or clean_acc in clean_input:
+                    matched = True
+                else:
+                    try:
+                        input_secret = clean_input.split("@")[0]
+                        acc_secret = clean_acc.split("@")[0]
+                        if input_secret and input_secret == acc_secret:
+                            matched = True
+                    except Exception:
+                        pass
+        elif "#" in input_raw:
+            raw_hash_name = input_raw.split("#")[-1].strip().lower()
+            k_name_lower = k_name.lower()
+            if raw_hash_name and k_name_lower and (raw_hash_name in k_name_lower or k_name_lower in raw_hash_name):
+                matched = True
+        else:
+            if input_raw and k_name and input_raw.lower() in k_name.lower():
+                matched = True
+
+        if matched:
+            dummy_key = {
+                "id": k_data.get("key_id"),
+                "name": k_data.get("name"),
+                "accessUrl": k_data.get("access_url", "").split("#")[0],
+                "dataLimit": {"bytes": k_data.get("limit_bytes")} if k_data.get("limit_bytes") else {}
+            }
+            return dummy_key, {}, server_num
 
     return None, None, None
 

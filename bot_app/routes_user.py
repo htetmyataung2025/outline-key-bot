@@ -4,6 +4,7 @@ import queue
 import random
 import re
 import string
+import time
 from urllib.parse import unquote
 
 from flask import Blueprint, jsonify, request, g, Response, stream_with_context
@@ -15,6 +16,13 @@ from bot_app.extensions import bot
 from bot_app.helpers.auth import authenticate_user, current_user_id
 from bot_app.helpers.sse import consume_ticket, issue_ticket
 from bot_app.storage import versioning
+from bot_app.storage.kv import (
+    kv_configured,
+    redis_delete,
+    redis_get,
+    redis_set,
+    redis_set_nx,
+)
 from bot_app.storage.versioning import get_data_version
 from bot_app.services.billing import (
     add_expiring_bonus_to_wallet,
@@ -24,7 +32,9 @@ from bot_app.services.billing import (
 from bot_app.services.orders import (
     get_user_combined_purchase_records,
     is_code_expired,
+    load_orders,
     load_redeem_codes,
+    load_sales_history,
     save_key_mapping,
     save_redeem_codes,
     save_sale_transaction,
@@ -37,6 +47,7 @@ from bot_app.services.outline import (
     get_live_keys_by_server,
     get_server_display_name,
     get_usage_by_server,
+    get_user_ultimate_keys,
     probe_live_servers,
     renew_or_create_unlimited_key,
 )
@@ -666,6 +677,88 @@ def claim_daily():
     })
 
 
+# --- buy-flow guards (audit Bot Update #31) --------------------------------
+_IDEMPOTENCY_TTL_S = 24 * 3600  # cached buy results live one day
+
+
+def _lock_status(lock):
+    """Shared ``redis_set_nx`` outcome for money-moving locks (audit H9).
+
+    Returns ``"ok"`` when the lock is held (``True``) or when there is
+    no KV backend to lock against (dev/tests: ``kv_configured()`` is
+    False, single process, locks degrade to best-effort); ``"busy"``
+    when another request holds it (``False``); ``"unavailable"`` when
+    the lock service itself is down in a KV-configured environment
+    (``None``) — the caller must then fail closed (503) rather than
+    proceed unlocked.
+    """
+    if lock is False:
+        return "busy"
+    if lock is None and kv_configured():
+        return "unavailable"
+    return "ok"
+
+
+def _unique_order_id():
+    """A ``#`` + 6-char order id that collides with no existing order
+    or recorded sale (audit M14). Retries up to 20 times, then falls
+    back to a 12-char random id."""
+    try:
+        taken = set(load_orders().keys())
+    except Exception:
+        taken = set()
+    try:
+        taken |= {str(s.get("order_id")) for s in load_sales_history()}
+    except Exception:
+        pass
+    alphabet = string.ascii_uppercase + string.digits
+    for _ in range(20):
+        cand = "#" + "".join(random.choices(alphabet, k=6))
+        if cand not in taken:
+            return cand
+    return "#" + "".join(random.choices(alphabet, k=12))
+
+
+def _idem_record(result, plan_code, server_num, amount):
+    """Wrap a buy result for the idempotency cache (audit M11/H1).
+
+    The cached record carries the plan/server/amount it was bought
+    with plus an expiry, so a replay is honoured ONLY for the exact
+    same purchase; the ``_idem_*`` fields are stripped before the
+    record is ever sent back to the client.
+    """
+    record = dict(result)
+    record["_idem_plan_code"] = plan_code
+    record["_idem_server"] = str(server_num)
+    record["_idem_amount"] = amount
+    record["_idem_expires_at"] = int(time.time()) + _IDEMPOTENCY_TTL_S
+    return record
+
+
+def _idem_replay(prior, plan_code, server_num, amount):
+    """The cached result for a replayed idempotency key, or None.
+
+    Returns the stored response (with the ``_idem_*`` bookkeeping
+    stripped) only when the cached purchase is the exact same
+    plan/server/amount and has not expired; anything else is a fresh
+    purchase, never a replay of the old key.
+    """
+    if not isinstance(prior, dict) or prior.get("success") is not True:
+        return None
+    expires_at = prior.get("_idem_expires_at")
+    try:
+        expired = expires_at is None or int(time.time()) > int(expires_at)
+    except (TypeError, ValueError):
+        expired = True
+    if expired:
+        return None
+    if (prior.get("_idem_plan_code") != plan_code
+            or str(prior.get("_idem_server")) != str(server_num)
+            or prior.get("_idem_amount") != amount):
+        return None
+    return {k: v for k, v in prior.items() if not k.startswith("_idem_")}
+
+
 @user_bp.route("/purchase", methods=["POST"])
 def purchase_plan():
     """1-Click VPN Plan purchase using wallet balance."""
@@ -685,211 +778,338 @@ def purchase_plan():
     if not plan:
         return jsonify({"success": False, "error": "Invalid plan selected"}), 400
 
+    # The idempotency match uses the server the client ASKED for: the
+    # effective server below may be forced to "1" by a bonus balance,
+    # and that balance is spent by the purchase itself, so a retry must
+    # match on the requested server, not the (now different) effective
+    # one — otherwise the replay would miss and charge twice.
+    requested_server = server_num
     amount = plan["price"]
     is_admin_user = str(uid) in [str(aid) for aid in ADMIN_CHAT_IDS]
 
     main_bal, bonus_bal, total_bal = get_user_balance_breakdown(uid)
-    if not is_admin_user and total_bal < amount:
-        return jsonify({
-            "success": False,
-            "error": "insufficient_balance",
-            "message": f"လက်ကျန်ငွေ မလုံလောက်ပါ။ ထပ်ဖြည့်ရန်: {amount - total_bal:,} Ks",
-            "required": amount,
-            "current": total_bal,
-        }), 400
+
+    # Owner rule (2026-12-05): bonus pays for NEW keys only — never
+    # renewals. An Ultimate buy renews when the customer already has an
+    # Ultimate key on the requested server.
+    is_renewal = False
+    if plan_code == "ultimate" and not is_admin_user:
+        try:
+            is_renewal = bool(get_user_ultimate_keys(uid, server_num))
+        except Exception:
+            is_renewal = False
 
     # If customer has expiring redeem credit, force server 1 (SG-1) like bot
     has_redeem_credit = (bonus_bal > 0) and not is_admin_user
-    if has_redeem_credit:
+    if has_redeem_credit and not is_renewal:
         server_num = "1"
 
-    # Monthly stock cap (Bot Update #25): checked before charging, on the
-    # final server; manual plans are fulfilled by hand and skip the cap.
-    if not is_admin_user and not plan.get("manual") and not stock_available(server_num, plan):
+    # M6: the server that will actually be provisioned must be one of
+    # the configured servers — an unknown id must never reach
+    # provisioning or the sale records.
+    if server_num not in {str(s.get("id")) for s in get_configured_servers()}:
         return jsonify({
             "success": False,
-            "error": "server_stock_out",
-            "message": stock_out_message(server_num),
+            "error": "unknown_server",
+            "message": "The selected server is not available.",
         }), 400
 
-    order_id = "#" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    if is_admin_user:
-        # Admins are truly unlimited: the balance check above is skipped and
-        # the wallet is never charged, so an admin can buy at 0 Ks forever.
-        new_bal, used_bonus_days = total_bal, None
-    else:
-        new_bal, used_bonus_days = update_user_balance(uid, -amount)
+    # H1: idempotent replay — a retried request returns the original
+    # result, but ONLY for the exact same purchase. Checked BEFORE the
+    # balance check: a completed purchase has already spent the money,
+    # so a retry must not fail on the (now lower) balance.
+    idem = str(data.get("idempotency_key") or "").strip()
+    if len(idem) > 64:
+        idem = ""
+    if idem:
+        replay = _idem_replay(redis_get(f"miniapp_buy:{uid}:{idem}"),
+                              plan_code, requested_server, amount)
+        if replay is not None:
+            return jsonify(replay)
 
-    user_info = getattr(g, "current_user", {}) or {}
-    user_name = user_info.get("name") or user_info.get("first_name") or "HMA Customer"
+    # A renewal is paid from the main wallet alone — bonus never pays
+    # for renewals (owner rule 2026-12-05) — so the check uses the main
+    # balance, not the bonus-topped total.
+    check_bal = main_bal if is_renewal else total_bal
+    if not is_admin_user and check_bal < amount:
+        return jsonify({
+            "success": False,
+            "error": "insufficient_balance",
+            "message": (f"လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။ ထပ်ဖြည့်ရန်: {amount - check_bal:,} Ks"
+                        if is_renewal else
+                        f"လက်ကျန်ငွေ မလုံလောက်ပါ။ ထပ်ဖြည့်ရန်: {amount - check_bal:,} Ks"),
+            "required": amount,
+            "current": check_bal,
+        }), 400
 
-    apply_days = None if is_admin_user else used_bonus_days
-    disp_gb = plan.get("data", "50 GB")
+    # H1: per-user lock held across balance-check -> debit -> create,
+    # so a double-tap / retry can never charge twice or mint two keys.
+    buy_lock = redis_set_nx(f"miniapp_buy_lock:{uid}", 120)
+    buy_lock_status = _lock_status(buy_lock)
+    if buy_lock_status == "busy":
+        return jsonify({
+            "success": False,
+            "error": "purchase_in_progress",
+            "message": "ဝယ်ယူမှု လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည် — ခဏစောင့်ပြီး ထပ်ကြိုးစားပေးပါ။",
+        }), 409
+    if buy_lock_status == "unavailable":
+        return jsonify({
+            "success": False,
+            "error": "service_unavailable",
+            "message": "Service is temporarily unavailable — please try again.",
+        }), 503
+    stock_lock = None
+    try:
+        # H2: per-server stock lock — acquired BEFORE the stock check
+        # and held until AFTER the sale is recorded. Manual plans and
+        # admins neither check nor record stock, so they skip it.
+        if not is_admin_user and not plan.get("manual"):
+            stock_lock = redis_set_nx(f"stock_lock:{server_num}", 120)
+            stock_status = _lock_status(stock_lock)
+            if stock_status == "busy":
+                return jsonify({
+                    "success": False,
+                    "error": "server_busy",
+                    "message": "Server is busy — please try again in a moment.",
+                }), 409
+            if stock_status == "unavailable":
+                return jsonify({
+                    "success": False,
+                    "error": "service_unavailable",
+                    "message": "Service is temporarily unavailable — please try again.",
+                }), 503
 
-    # Handle manual plan (e.g. 5-device custom plan)
-    if plan.get("manual"):
-        save_sale_transaction("VIP", uid, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id)
-        admin_alert = (
-            f"⚡ <b>စိတ်ကြိုက်သုံး 5 Device Plan အော်ဒါအသစ် (Mini App - ငွေပေးချေပြီး)</b>\n\n"
-            f"🧾 Order ID: <code>{order_id}</code>\n"
-            f"👤 ဝယ်ယူသူ: {user_name}\n"
-            f"🆔 Chat ID: <code>{uid}</code>\n"
-            f"🛍️ Plan: <b>{plan['name']}</b>\n"
-            f"💵 ဖြတ်တောက်ပြီးငွေ: <b>{amount:,} MMK</b>\n\n"
-            f"👇 အောက်ပါခလုတ်ကိုနှိပ်၍ Key အား ပေးပို့ပေးပါခင်ဗျာ:"
-        )
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("🔑 Send Key to Customer", callback_data=f"ask_send_key_{uid}_{order_id}"))
+        # Monthly stock cap (Bot Update #25): checked before charging, on the
+        # final server; manual plans are fulfilled by hand and skip the cap.
+        if not is_admin_user and not plan.get("manual") and not stock_available(server_num, plan):
+            return jsonify({
+                "success": False,
+                "error": "server_stock_out",
+                "message": stock_out_message(server_num),
+            }), 400
 
-        for aid in ADMIN_CHAT_IDS:
+        order_id = _unique_order_id()
+        if is_admin_user:
+            # Admins are truly unlimited: the balance check above is skipped and
+            # the wallet is never charged, so an admin can buy at 0 Ks forever.
+            new_bal, used_bonus_days = total_bal, None
+        else:
             try:
-                bot.send_message(aid, admin_alert, parse_mode="HTML", reply_markup=markup)
+                new_bal, used_bonus_days = update_user_balance(
+                    uid, -amount, allow_bonus=not is_renewal)
+            except RuntimeError as exc:
+                if str(exc) == "insufficient_main_balance":
+                    return jsonify({
+                        "success": False,
+                        "error": "insufficient_balance",
+                        "message": "လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။",
+                    }), 400
+                if str(exc) == "wallet_unavailable":
+                    return jsonify({
+                        "success": False,
+                        "error": "wallet_unavailable",
+                        "message": "Wallet service is temporarily unavailable — "
+                                   "please try again. No money was charged.",
+                    }), 503
+                raise
+
+        user_info = getattr(g, "current_user", {}) or {}
+        user_name = user_info.get("name") or user_info.get("first_name") or "HMA Customer"
+
+        apply_days = None if is_admin_user else used_bonus_days
+        disp_gb = plan.get("data", "50 GB")
+
+        # Handle manual plan (e.g. 5-device custom plan)
+        if plan.get("manual"):
+            save_sale_transaction("VIP", uid, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id)
+            admin_alert = (
+                f"⚡ <b>စိတ်ကြိုက်သုံး 5 Device Plan အော်ဒါအသစ် (Mini App - ငွေပေးချေပြီး)</b>\n\n"
+                f"🧾 Order ID: <code>{order_id}</code>\n"
+                f"👤 ဝယ်ယူသူ: {user_name}\n"
+                f"🆔 Chat ID: <code>{uid}</code>\n"
+                f"🛍️ Plan: <b>{plan['name']}</b>\n"
+                f"💵 ဖြတ်တောက်ပြီးငွေ: <b>{amount:,} MMK</b>\n\n"
+                f"👇 အောက်ပါခလုတ်ကိုနှိပ်၍ Key အား ပေးပို့ပေးပါခင်ဗျာ:"
+            )
+            markup = InlineKeyboardMarkup()
+            markup.add(InlineKeyboardButton("🔑 Send Key to Customer", callback_data=f"ask_send_key_{uid}_{order_id}"))
+
+            for aid in ADMIN_CHAT_IDS:
+                try:
+                    bot.send_message(aid, admin_alert, parse_mode="HTML", reply_markup=markup)
+                except Exception:
+                    pass
+
+            user_disp_bal = "♾️" if is_admin_user else f"{new_bal:,} MMK"
+            user_msg = (
+                f"🎉 <b>အော်ဒါမှာယူမှု အောင်မြင်ပါသည်! (Mini App)</b>\n\n"
+                f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
+                f"🛍️ <b>Plan:</b> {plan['name']}\n"
+                f"💵 <b>ကျသင့်ငွေ:</b> -{amount:,} MMK\n"
+                f"💳 <b>လက်ကျန်ငွေ:</b> {user_disp_bal}\n\n"
+                f"💡 <i>ဤ Plan သည် စိတ်ကြိုက်သုံး 5 Device Plan ဖြစ်သဖြင့် Admin မှ ခေတ္တအတွင်း Key အား ပြင်ဆင်၍ ပို့ပေးပါမည်ခင်ဗျာ။</i>"
+            )
+            try:
+                bot.send_message(uid, user_msg, parse_mode="HTML")
             except Exception:
                 pass
 
-        user_disp_bal = "♾️" if is_admin_user else f"{new_bal:,} MMK"
-        user_msg = (
-            f"🎉 <b>အော်ဒါမှာယူမှု အောင်မြင်ပါသည်! (Mini App)</b>\n\n"
-            f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
-            f"🛍️ <b>Plan:</b> {plan['name']}\n"
-            f"💵 <b>ကျသင့်ငွေ:</b> -{amount:,} MMK\n"
-            f"💳 <b>လက်ကျန်ငွေ:</b> {user_disp_bal}\n\n"
-            f"💡 <i>ဤ Plan သည် စိတ်ကြိုက်သုံး 5 Device Plan ဖြစ်သဖြင့် Admin မှ ခေတ္တအတွင်း Key အား ပြင်ဆင်၍ ပို့ပေးပါမည်ခင်ဗျာ။</i>"
-        )
+            manual_result = {
+                "success": True,
+                "order_id": order_id,
+                "plan_name": plan['name'],
+                "server": "VIP Server",
+                "disp_gb": disp_gb,
+                "expire_date": "Admin မှ ထည့်သွင်းပေးပါမည်",
+                "vpn_key": "",
+                "manual": True,
+                "new_balance": new_bal,
+                "remaining_balance": new_bal,
+                "key_details": None,
+                "message": "အော်ဒါမှာယူမှု အောင်မြင်ပါသည်။ ဤ Plan သည် စိတ်ကြိုက်သုံး 5 Device Plan ဖြစ်သဖြင့် Admin မှ ခေတ္တအတွင်း Key အား ပို့ပေးပါမည်ခင်ဗျာ။",
+            }
+            if idem:
+                redis_set(f"miniapp_buy:{uid}:{idem}",
+                          _idem_record(manual_result, plan_code, requested_server, amount))
+            return jsonify(manual_result)
+
+        # Auto key minting
+        months_count = max(1, int(plan.get("months", 1) or 1))
+        vpn_key = None
+        key_name = None
+        expire_date = None
         try:
-            bot.send_message(uid, user_msg, parse_mode="HTML")
+            if plan_code == "ultimate":
+                vpn_key, key_name, expire_date, _ = renew_or_create_unlimited_key(
+                    server_num, user_name, uid, months_count=months_count, custom_days=apply_days, order_id=order_id
+                )
+            else:
+                vpn_key, key_name, expire_date = create_outline_key(
+                    server_num,
+                    user_name,
+                    plan_info=plan,
+                    target_chat_id=uid,
+                    months_count=months_count,
+                    custom_days=apply_days,
+                    is_giveaway=False,
+                    order_id=order_id,
+                )
+        except Exception:
+            vpn_key = None
+
+        if not vpn_key:
+            # Automatic fail-safe refund (admins were never charged — no refund)
+            if not is_admin_user:
+                try:
+                    update_user_balance(uid, amount)
+                except RuntimeError as exc:
+                    if str(exc) == "wallet_unavailable":
+                        # Key was NOT minted, but the refund could not be
+                        # completed either — say so plainly so the owner
+                        # can refund by hand.
+                        return jsonify({
+                            "success": False,
+                            "error": "server_unavailable",
+                            "message": "ဆာဗာလိုင်း မရရှိသဖြင့် ဝယ်ယူမှု မအောင်မြင်ပါ။ ငွေပြန်အမ်းခြင်း မအောင်မြင်ပါ — Support သို့ ဆက်သွယ်ပေးပါ။",
+                        }), 502
+                    raise
+            return jsonify({
+                "success": False,
+                "error": "server_unavailable",
+                "message": "ဆာဗာလိုင်း မရရှိသဖြင့် ဝယ်ယူမှု မအောင်မြင်ပါ။ ငွေကို အလိုအလျောက် ပြန်လည် ထည့်သွင်းပေးထားပါသည်။",
+            }), 502
+
+        save_sale_transaction(server_num, uid, plan_code, plan['name'], months_count, amount, order_id=order_id)
+        if not is_admin_user:
+            record_stock_sale(server_num, plan)
+        save_user_purchase_record(
+            chat_id=uid,
+            order_id=order_id,
+            plan_name=plan['name'],
+            disp_gb=disp_gb,
+            months_count=months_count,
+            price_str=f"{amount:,} Ks",
+            server_num=server_num,
+            expire_date=expire_date,
+            vpn_key=vpn_key,
+        )
+        save_key_mapping(user_name.strip().lower(), uid)
+
+        key_rec = {
+            "timestamp": myanmar_now().strftime("%d/%m/%Y (%I:%M %p)"),
+            "order_id": order_id,
+            "plan_name": plan['name'],
+            "disp_gb": disp_gb,
+            "months": months_count,
+            "price_str": f"{amount:,} Ks",
+            "server": str(server_num),
+            "expire_date": expire_date,
+            "vpn_key": vpn_key,
+        }
+        key_details = _format_user_key(key_rec, idx=1)
+
+        # Deliver key via Telegram bot chat
+        try:
+            from bot_app.helpers.deeplink import get_key_delivery_markup
+            exp_info_text = f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}"
+            if apply_days:
+                exp_info_text += f" <i>(Redeem Wallet ငွေအလိုက် {apply_days} ရက် သက်တမ်း)</i>"
+            user_disp_bal = "♾️" if is_admin_user else f"{new_bal:,} MMK"
+            success_text = (
+                f"🎉 <b>ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ! (Mini App)</b>\n\n"
+                f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
+                f"🛍️ <b>Plan:</b> {plan['name']} ({disp_gb})\n\n"
+                f"📡 <b>Server:</b> {get_server_display_name(server_num)}\n\n"
+                f"{exp_info_text}\n\n"
+                f"💳 <b>ကျန်ရှိသော လက်ကျန်ငွေ:</b> <code>{user_disp_bal}</code>\n\n"
+                f"🔑 <b>လူကြီးမင်း၏ VPN Key:</b>\n\n"
+                f"<code>{vpn_key}</code>\n\n"
+                f"☝️ Key ကို တစ်ချက်နှိပ်ရုံဖြင့် Auto Copy ကူးနိုင်သလို၊ အောက်က Button များကို နှိပ်ပြီးလည်း တိုက်ရိုက်ထည့်သွင်း အသုံးပြုနိုင်ပါပြီခင်ဗျာ။"
+            )
+            bot.send_message(uid, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
         except Exception:
             pass
 
-        return jsonify({
+        for aid in ADMIN_CHAT_IDS:
+            try:
+                bot.send_message(
+                    aid,
+                    f"🛍️ <b>Mini App မှ ကီးဝယ်ယူမှု:</b>\n\n"
+                    f"🧾 Order ID: <code>{order_id}</code>\n"
+                    f"👤 Customer: {user_name} (ID: <code>{uid}</code>)\n"
+                    f"🛍️ Plan: {plan['name']}\n"
+                    f"📡 Server: {get_server_display_name(server_num)}\n"
+                    f"💵 ရရှိငွေ: {amount:,} MMK\n"
+                    f"⏰ သက်တမ်း: {expire_date} ({f'Redeem ငွေဖြင့် {apply_days} ရက်' if apply_days else f'{months_count} လစာ'})",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+
+        result = {
             "success": True,
             "order_id": order_id,
             "plan_name": plan['name'],
-            "server": "VIP Server",
+            "server": get_server_display_name(server_num),
             "disp_gb": disp_gb,
-            "expire_date": "Admin မှ ထည့်သွင်းပေးပါမည်",
-            "vpn_key": "",
-            "manual": True,
+            "expire_date": expire_date,
+            "vpn_key": vpn_key,
             "new_balance": new_bal,
             "remaining_balance": new_bal,
-            "key_details": None,
-            "message": "အော်ဒါမှာယူမှု အောင်မြင်ပါသည်။ ဤ Plan သည် စိတ်ကြိုက်သုံး 5 Device Plan ဖြစ်သဖြင့် Admin မှ ခေတ္တအတွင်း Key အား ပို့ပေးပါမည်ခင်ဗျာ။",
-        })
+            "key_details": key_details,
+            "message": "ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ!",
+        }
+        if idem:
+            redis_set(f"miniapp_buy:{uid}:{idem}",
+                      _idem_record(result, plan_code, requested_server, amount))
+        return jsonify(result)
 
-    # Auto key minting
-    months_count = max(1, int(plan.get("months", 1) or 1))
-    vpn_key = None
-    key_name = None
-    expire_date = None
-    try:
-        if plan_code == "ultimate":
-            vpn_key, key_name, expire_date, _ = renew_or_create_unlimited_key(
-                server_num, user_name, uid, months_count=months_count, custom_days=apply_days, order_id=order_id
-            )
-        else:
-            vpn_key, key_name, expire_date = create_outline_key(
-                server_num,
-                user_name,
-                plan_info=plan,
-                target_chat_id=uid,
-                months_count=months_count,
-                custom_days=apply_days,
-                is_giveaway=False,
-                order_id=order_id,
-            )
-    except Exception:
-        vpn_key = None
 
-    if not vpn_key:
-        # Automatic fail-safe refund (admins were never charged — no refund)
-        if not is_admin_user:
-            update_user_balance(uid, amount)
-        return jsonify({
-            "success": False,
-            "error": "server_unavailable",
-            "message": "ဆာဗာလိုင်း မရရှိသဖြင့် ဝယ်ယူမှု မအောင်မြင်ပါ။ ငွေကို အလိုအလျောက် ပြန်လည် ထည့်သွင်းပေးထားပါသည်။",
-        }), 502
-
-    save_sale_transaction(server_num, uid, plan_code, plan['name'], months_count, amount, order_id=order_id)
-    if not is_admin_user:
-        record_stock_sale(server_num, plan)
-    save_user_purchase_record(
-        chat_id=uid,
-        order_id=order_id,
-        plan_name=plan['name'],
-        disp_gb=disp_gb,
-        months_count=months_count,
-        price_str=f"{amount:,} Ks",
-        server_num=server_num,
-        expire_date=expire_date,
-        vpn_key=vpn_key,
-    )
-    save_key_mapping(user_name.strip().lower(), uid)
-
-    key_rec = {
-        "timestamp": myanmar_now().strftime("%d/%m/%Y (%I:%M %p)"),
-        "order_id": order_id,
-        "plan_name": plan['name'],
-        "disp_gb": disp_gb,
-        "months": months_count,
-        "price_str": f"{amount:,} Ks",
-        "server": str(server_num),
-        "expire_date": expire_date,
-        "vpn_key": vpn_key,
-    }
-    key_details = _format_user_key(key_rec, idx=1)
-
-    # Deliver key via Telegram bot chat
-    try:
-        from bot_app.helpers.deeplink import get_key_delivery_markup
-        exp_info_text = f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}"
-        if apply_days:
-            exp_info_text += f" <i>(Redeem Wallet ငွေအလိုက် {apply_days} ရက် သက်တမ်း)</i>"
-        user_disp_bal = "♾️" if is_admin_user else f"{new_bal:,} MMK"
-        success_text = (
-            f"🎉 <b>ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ! (Mini App)</b>\n\n"
-            f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
-            f"🛍️ <b>Plan:</b> {plan['name']} ({disp_gb})\n\n"
-            f"📡 <b>Server:</b> {get_server_display_name(server_num)}\n\n"
-            f"{exp_info_text}\n\n"
-            f"💳 <b>ကျန်ရှိသော လက်ကျန်ငွေ:</b> <code>{user_disp_bal}</code>\n\n"
-            f"🔑 <b>လူကြီးမင်း၏ VPN Key:</b>\n\n"
-            f"<code>{vpn_key}</code>\n\n"
-            f"☝️ Key ကို တစ်ချက်နှိပ်ရုံဖြင့် Auto Copy ကူးနိုင်သလို၊ အောက်က Button များကို နှိပ်ပြီးလည်း တိုက်ရိုက်ထည့်သွင်း အသုံးပြုနိုင်ပါပြီခင်ဗျာ။"
-        )
-        bot.send_message(uid, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
-    except Exception:
-        pass
-
-    for aid in ADMIN_CHAT_IDS:
-        try:
-            bot.send_message(
-                aid,
-                f"🛍️ <b>Mini App မှ ကီးဝယ်ယူမှု:</b>\n\n"
-                f"🧾 Order ID: <code>{order_id}</code>\n"
-                f"👤 Customer: {user_name} (ID: <code>{uid}</code>)\n"
-                f"🛍️ Plan: {plan['name']}\n"
-                f"📡 Server: {get_server_display_name(server_num)}\n"
-                f"💵 ရရှိငွေ: {amount:,} MMK\n"
-                f"⏰ သက်တမ်း: {expire_date} ({f'Redeem ငွေဖြင့် {apply_days} ရက်' if apply_days else f'{months_count} လစာ'})",
-                parse_mode="HTML",
-            )
-        except Exception:
-            pass
-
-    return jsonify({
-        "success": True,
-        "order_id": order_id,
-        "plan_name": plan['name'],
-        "server": get_server_display_name(server_num),
-        "disp_gb": disp_gb,
-        "expire_date": expire_date,
-        "vpn_key": vpn_key,
-        "new_balance": new_bal,
-        "remaining_balance": new_bal,
-        "key_details": key_details,
-        "message": "ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ!",
-    })
+    finally:
+        if stock_lock is True:
+            redis_delete(f"stock_lock:{server_num}")
+        if buy_lock is True:
+            redis_delete(f"miniapp_buy_lock:{uid}")
 
 
 @user_bp.route("/topup-slip", methods=["POST"])
@@ -1074,10 +1294,24 @@ def replace_key(key_id):
     key_id = unquote(key_id).strip()
     records = get_user_combined_purchase_records(uid)
     matched_rec = None
+    # Cleaned ss:// comparison only applies to ss:// inputs: an order
+    # id such as "#ABC123" cleans to "" and must never match a record
+    # whose key is empty.
+    key_id_clean = clean_ss_url(key_id) if key_id.startswith("ss://") else ""
     for rec in records:
-        if rec.get("order_id") == key_id or rec.get("vpn_key") == key_id or key_id in str(rec.get("order_id", "")):
+        # M3: exact match ONLY — order id, the raw ss:// URL, or the
+        # cleaned ss:// URL. The old substring clause
+        # (key_id in str(order_id)) matched any record whose order id
+        # merely CONTAINED the requested id, and queued the WRONG
+        # customer's key for replacement.
+        if rec.get("order_id") == key_id or rec.get("vpn_key") == key_id:
             matched_rec = rec
             break
+        if key_id_clean:
+            rec_clean = clean_ss_url(str(rec.get("vpn_key") or ""))
+            if rec_clean and rec_clean == key_id_clean:
+                matched_rec = rec
+                break
 
     if not matched_rec:
         return jsonify({"success": False, "error": "VPN key record not found"}), 404
@@ -1304,42 +1538,63 @@ def redeem_promo_code():
     claimed_users = code_info.get("claimed_users", [])
 
     if mode == "shared":
-        if not is_admin and user_str_id in claimed_users:
+        # M17: per-code lock around the shared pool's read-modify-save
+        # — two simultaneous claims must never both read the same
+        # remaining balance and over-pay the code.
+        redeem_lock = redis_set_nx(f"redeem_code_lock:{matched_code_key}", 60)
+        redeem_lock_status = _lock_status(redeem_lock)
+        if redeem_lock_status == "busy":
             return jsonify({
                 "success": False,
-                "error": "already_claimed",
-                "message": "သင်သည် ဤ Code အား ရယူပြီးဖြစ်ပါသည်ခင်ဗျာ။ (Code တစ်ခုလျှင် လူတစ်ဦး ၁ ကြိမ်သာ ရယူနိုင်ပါသည်)",
-            }), 400
+                "error": "try_again",
+                "message": "Code အား အခြားသူ ရယူနေဆဲ ဖြစ်ပါသည် — ခဏစောင့်ပြီး ထပ်ကြိုးစားပေးပါ။",
+            }), 409
+        if redeem_lock_status == "unavailable":
+            return jsonify({
+                "success": False,
+                "error": "service_unavailable",
+                "message": "Service is temporarily unavailable — please try again.",
+            }), 503
+        try:
+            if not is_admin and user_str_id in claimed_users:
+                return jsonify({
+                    "success": False,
+                    "error": "already_claimed",
+                    "message": "သင်သည် ဤ Code အား ရယူပြီးဖြစ်ပါသည်ခင်ဗျာ။ (Code တစ်ခုလျှင် လူတစ်ဦး ၁ ကြိမ်သာ ရယူနိုင်ပါသည်)",
+                }), 400
 
-        remaining = int(code_info.get("remaining", 0))
-        if remaining < 500:
-            del codes[matched_code_key]
+            remaining = int(code_info.get("remaining", 0))
+            if remaining < 500:
+                del codes[matched_code_key]
+                save_redeem_codes(codes)
+                return jsonify({
+                    "success": False,
+                    "error": "code_exhausted",
+                    "message": "ဤ Code ၏ သတ်မှတ်ထားသော ပမာဏ ပြည့်သွားပါပြီဖြစ်၍ အသုံးပြု၍ မရတော့ပါခင်ဗျာ။",
+                }), 400
+
+            possible_amounts = [1000, 2000, 3000]
+            valid_options = [opt for opt in possible_amounts if opt <= remaining]
+            if not valid_options:
+                awarded_amt = remaining
+            else:
+                weights = [70, 20, 10][:len(valid_options)]
+                awarded_amt = random.choices(valid_options, weights=weights, k=1)[0]
+
+            new_balance, exp_disp = add_expiring_bonus_to_wallet(uid, awarded_amt, validity_days)
+            remaining -= awarded_amt
+            claimed_users.append(user_str_id)
+            code_info["remaining"] = remaining
+            code_info["claimed_users"] = claimed_users
+
+            if remaining < 500:
+                del codes[matched_code_key]
+            else:
+                codes[matched_code_key] = code_info
             save_redeem_codes(codes)
-            return jsonify({
-                "success": False,
-                "error": "code_exhausted",
-                "message": "ဤ Code ၏ သတ်မှတ်ထားသော ပမာဏ ပြည့်သွားပါပြီဖြစ်၍ အသုံးပြု၍ မရတော့ပါခင်ဗျာ။",
-            }), 400
-
-        possible_amounts = [1000, 2000, 3000]
-        valid_options = [opt for opt in possible_amounts if opt <= remaining]
-        if not valid_options:
-            awarded_amt = remaining
-        else:
-            weights = [70, 20, 10][:len(valid_options)]
-            awarded_amt = random.choices(valid_options, weights=weights, k=1)[0]
-
-        new_balance, exp_disp = add_expiring_bonus_to_wallet(uid, awarded_amt, validity_days)
-        remaining -= awarded_amt
-        claimed_users.append(user_str_id)
-        code_info["remaining"] = remaining
-        code_info["claimed_users"] = claimed_users
-
-        if remaining < 500:
-            del codes[matched_code_key]
-        else:
-            codes[matched_code_key] = code_info
-        save_redeem_codes(codes)
+        finally:
+            if redeem_lock is True:
+                redis_delete(f"redeem_code_lock:{matched_code_key}")
     else:
         awarded_amt = int(code_info.get("amount", 1000))
         del codes[matched_code_key]

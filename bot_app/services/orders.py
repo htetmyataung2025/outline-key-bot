@@ -53,7 +53,7 @@ def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_coun
         pass
 
 def get_user_combined_purchase_records(chat_id):
-    from bot_app.services.registry import load_persistent_keys
+    from bot_app.services.registry import is_phantom_registry_entry, load_persistent_keys
     from bot_app.utils import clean_ss_url, bytes_to_gb
     history_data = load_all_user_history()
     records = list(history_data.get(str(chat_id), []))
@@ -63,18 +63,40 @@ def get_user_combined_purchase_records(chat_id):
     sales = load_sales_history()
     user_sales = [s for s in sales if str(s.get("chat_id")) == str(chat_id)]
     persistent_registry = load_persistent_keys()
+    # key_orders map: key name (lower) -> order id, for correlating a
+    # legacy sale row with the registry entry minted for that order.
+    key_orders_map = load_key_orders()
+    order_to_key_name = {str(v): k for k, v in key_orders_map.items() if v}
 
     for s in user_sales:
         s_ord = s.get("order_id", "N/A")
         if s_ord != "N/A" and s_ord in known_orders:
             continue
-            
+
         srv_num = str(s.get("server", "1"))
         matched_key_link = "N/A"
         exp_date_found = "မသိရှိပါ"
-        
+
+        # Audit M4: a legacy sale is linked to a registry key ONLY by
+        # order correlation — the registry entry's own order_id, or the
+        # key_orders map (key name -> order id). NEVER by chat+server
+        # alone: the first registry key for that customer/server is
+        # usually an OLDER key, and linking it makes History open the
+        # wrong key. No correlation -> show the row with NO key link.
         for k_data in persistent_registry.values():
-            if str(k_data.get("chat_id")) == str(chat_id) and str(k_data.get("server")) == srv_num:
+            if str(k_data.get("chat_id")) != str(chat_id):
+                continue
+            if str(k_data.get("server")) != srv_num:
+                continue
+            if is_phantom_registry_entry(k_data):
+                continue
+            entry_ord = str(k_data.get("order_id", "N/A"))
+            name_key = (k_data.get("name", "") or "").strip().lower()
+            correlated = (
+                (s_ord != "N/A" and entry_ord == str(s_ord))
+                or (s_ord != "N/A" and order_to_key_name.get(str(s_ord)) == name_key)
+            )
+            if correlated:
                 matched_key_link = k_data.get("access_url", "N/A")
                 exp_date_found = k_data.get("expire_date", "မသိရှိပါ")
                 break
@@ -104,6 +126,10 @@ def get_user_combined_purchase_records(chat_id):
     # Merge any keys from persistent_registry owned by chat_id not already represented
     for k_data in persistent_registry.values():
         if str(k_data.get("chat_id")) != str(chat_id):
+            continue
+        # Phantom legacy rows (ord_ / "N/A" / server "?") are not keys
+        # and must never surface as a purchase record (audit M13).
+        if is_phantom_registry_entry(k_data):
             continue
         access_url = (k_data.get("access_url") or "").strip()
         if not access_url or access_url == "N/A":

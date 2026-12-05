@@ -45,8 +45,9 @@ def test_cooldown_fresh_record_is_ready():
 def test_cooldown_blocks_then_clears():
     now = datetime(2026, 9, 27, 12, 0, 0)
     rec = {**P._default_record(), "last_claim_at": now.strftime(P._TS_FMT)}
-    assert P.claim_cooldown_remaining(rec, now + timedelta(hours=1)) > 0   # ~3h left
-    assert P.claim_cooldown_remaining(rec, now + timedelta(hours=4)) == 0  # ready
+    assert P.claim_cooldown_remaining(rec, now + timedelta(hours=1)) > 0   # ~5h left
+    assert P.claim_cooldown_remaining(rec, now + timedelta(hours=4)) > 0   # ~2h left
+    assert P.claim_cooldown_remaining(rec, now + timedelta(hours=6)) == 0  # ready
 
 
 # ── weighted reward bounds ────────────────────────────────────────────────────
@@ -134,7 +135,7 @@ def test_try_claim_awards_then_blocks(isolated_state):
     again = P.try_claim(UID, now=now, rng=rng)   # immediate re-claim → cooldown
     assert again["ok"] is False and again["error"] == "cooldown" and again["next_in_s"] > 0
 
-    later = P.try_claim(UID, now=now + timedelta(hours=4), rng=rng)   # cooldown cleared
+    later = P.try_claim(UID, now=now + timedelta(hours=6), rng=rng)   # cooldown cleared
     assert later["ok"] is True
     assert P.get_points(UID)["lifetime_claims"] == 2
 

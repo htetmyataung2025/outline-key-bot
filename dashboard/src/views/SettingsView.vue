@@ -96,6 +96,9 @@ const REWARD_PRESETS: Record<string, number[][]> = {
 
 const form = ref<{
   servers: OutlineServerConfig[]
+  // M42: monotonic server-id counter, persisted with the settings. It only
+  // ever moves forward, so deleting a server never frees its id for reuse.
+  next_server_id: number
   payment_phones: string[]
   required_channel: string
   ocr_api_key: string
@@ -103,6 +106,7 @@ const form = ref<{
   points: PointsConfig
 }>({
   servers: [],
+  next_server_id: 1,
   payment_phones: [],
   required_channel: '',
   ocr_api_key: '',
@@ -181,12 +185,23 @@ function onToggleEnabled(val: boolean) {
   })
 }
 
+// M42: derive the next server id from a saved counter when present,
+// otherwise from max(existing ids) + 1 (first use / legacy settings that
+// predate the counter). The result is always above every id in use, so a
+// deleted server's id is never handed out again.
+function computeNextServerId(servers: OutlineServerConfig[], saved?: unknown): number {
+  const maxExisting = servers.length > 0 ? Math.max(...servers.map((s) => s.id)) : 0
+  const n = typeof saved === 'number' && Number.isFinite(saved) ? Math.floor(saved) : 0
+  return Math.max(n, maxExisting + 1)
+}
+
 async function loadData() {
   loading.value = true
   try {
     const data = await fetchSettings()
     form.value = {
       servers: data.servers || [],
+      next_server_id: computeNextServerId(data.servers || [], data.next_server_id),
       payment_phones: data.payment_phones || [],
       required_channel: data.required_channel || '',
       ocr_api_key: data.ocr_api_key || '',
@@ -207,6 +222,7 @@ async function handleSave() {
   try {
     const res = await updateSettings({
       servers: form.value.servers,
+      next_server_id: form.value.next_server_id,
       payment_phones: form.value.payment_phones.filter((p) => p.trim().length > 0),
       required_channel: form.value.required_channel.trim(),
       ocr_api_key: form.value.ocr_api_key.trim(),
@@ -217,6 +233,7 @@ async function handleSave() {
     if (res.success && res.settings) {
       form.value = {
         servers: res.settings.servers || [],
+        next_server_id: computeNextServerId(res.settings.servers || [], res.settings.next_server_id),
         payment_phones: res.settings.payment_phones || [],
         required_channel: res.settings.required_channel || '',
         ocr_api_key: res.settings.ocr_api_key || '',
@@ -243,15 +260,17 @@ function handleReset() {
 }
 
 // Server management
+// M42: ids come from the persisted monotonic counter, never from
+// max(existing ids) + 1 — deleting a server must not free its id. The
+// counter is bumped on every add and saved with the settings.
 function addServer() {
-  const nextId = form.value.servers.length > 0
-    ? Math.max(...form.value.servers.map((s) => s.id)) + 1
-    : 1
+  const nextId = computeNextServerId(form.value.servers, form.value.next_server_id)
   form.value.servers.push({
     id: nextId,
     name: `Server ${nextId}`,
     api_url: '',
   })
+  form.value.next_server_id = nextId + 1
 }
 
 function removeServer(index: number) {

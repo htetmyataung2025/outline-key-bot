@@ -193,7 +193,7 @@ def _reward_velocity() -> tuple[int, int]:
         return 0, 0
     ev = sum(((int(lo) + int(hi)) / 2) * int(w) for lo, hi, w in table) / total_weight
 
-    cooldown_h = int(cfg.get("claim_cooldown_h", 4)) or 4
+    cooldown_h = int(cfg.get("claim_cooldown_h", 6)) or 6
     claims_per_day = max(1, 24 // cooldown_h)
     per_day = ev * claims_per_day
     starter_cost = int(cfg.get("starter_cost", 5000))

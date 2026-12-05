@@ -33,7 +33,8 @@ from bot_app.services.outline import (
 from bot_app.services.slips import record_audit_log, review_slip
 from bot_app.services.registry import save_persistent_key
 from bot_app.services.reports import get_monthly_revenue_report
-from bot_app.services.profiles import touch_user
+from bot_app.services.profiles import get_user_profile, touch_user
+from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
 from bot_app.services.states import (
     clear_all_states, get_admin_deduct_state, get_admin_reject_state, get_broadcast_state, get_custom_topup_state,
     get_manual_dispatch_state, get_redeem_state, get_replacement_state, get_search_state,
@@ -58,6 +59,166 @@ def handle_admin_support_photo(message):
     caption = (message.caption or "").strip()
     if admin_reply_photo(chat_id, message.reply_to_message.message_id, file_id, caption):
         bot.reply_to(message, "✅ App Support Chat ထဲ ပို့ပြီးပါပြီ။")
+
+
+def _deduct_target_name(target_user_id):
+    """Display name for a deduct target, from the stored profile."""
+    profile = get_user_profile(target_user_id) or {}
+    name = (profile.get("full_name") or "").strip()
+    username = (profile.get("username") or "").strip()
+    if name and username:
+        return f"{name} (@{username})"
+    if name:
+        return name
+    if username:
+        return f"@{username}"
+    return "အမည်မသိ"
+
+
+def _execute_admin_deduct(admin_chat_id, deduct_state):
+    """Run a confirmed admin deduct: funds, audit, customer notice.
+
+    Only ever called from the explicit-confirm callback — never from
+    the amount-entry step (audit H7).
+    """
+    target_user_id = deduct_state.get("target_user_id")
+    amt_to_deduct = int(deduct_state.get("amount") or 0)
+    dtype = deduct_state.get("type", "all")
+    deducted, m_bal, b_bal, final_bal = admin_deduct_specific_funds(
+        target_user_id, amt_to_deduct, deduct_type=dtype
+    )
+    record_audit_log(
+        admin_chat_id,
+        "BALANCE_DEDUCT",
+        "user",
+        target_user_id,
+        {"amount": deducted, "new_balance": final_bal, "requested": amt_to_deduct, "via": "telegram"},
+    )
+    try:
+        bot.send_message(
+            target_user_id,
+            f"⚠️ <b>အသိပေးချက်:</b>\n\nလူကြီးမင်း၏ Wallet ထဲမှ (<b>-{deducted:,} MMK</b>) အား Admin မှ ပြန်လည်နှုတ်ယူလိုက်ပါသည်ခင်ဗျာ။\n\n💳 လက်ရှိ သုံးနိုင်သော စုစုပေါင်း လက်ကျန်ငွေ: <b>{final_bal:,} MMK</b>",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+    return deducted, m_bal, b_bal, final_bal
+
+
+@bot.callback_query_handler(func=lambda call: call.data in ("deduct_confirm", "deduct_cancel"))
+def handle_admin_deduct_confirm(call):
+    """Audit H7: the explicit confirm step for the admin deduct dialog.
+    Nothing is deducted until the admin taps ✅ Confirm."""
+    bot.answer_callback_query(call.id)
+    admin_chat_id = call.message.chat.id
+    if str(admin_chat_id) not in [str(aid) for aid in ADMIN_CHAT_IDS]:
+        return
+    deduct_state = get_admin_deduct_state(admin_chat_id)
+    if not deduct_state or deduct_state.get("step") != "confirm_deduct":
+        bot.edit_message_text(
+            "⚠️ Deduct လုပ်ဖို့ အချက်အလက် သက်တမ်းကုန်သွားပါပြီ — အစမှ ပြန်လုပ်ပေးပါ။",
+            chat_id=admin_chat_id,
+            message_id=call.message.message_id,
+            parse_mode="HTML",
+        )
+        return
+    if call.data == "deduct_cancel":
+        set_admin_deduct_state(admin_chat_id, None)
+        bot.edit_message_text(
+            "❌ ငွေနှုတ်ယူခြင်း ပယ်ဖျက်လိုက်ပါပြီ။",
+            chat_id=admin_chat_id,
+            message_id=call.message.message_id,
+            parse_mode="HTML",
+        )
+        return
+    target_user_id = deduct_state.get("target_user_id")
+    target_name = deduct_state.get("target_name") or "အမည်မသိ"
+    set_admin_deduct_state(admin_chat_id, None)
+    deducted, m_bal, b_bal, final_bal = _execute_admin_deduct(admin_chat_id, deduct_state)
+    bot.edit_message_text(
+        f"✅ <b>ငွေပြန်နှုတ်ခြင်း အောင်မြင်ပါသည်!</b>\n\n"
+        f"👤 Customer: {target_name} (<code>{target_user_id}</code>)\n"
+        f"💵 နှုတ်ယူငွေ: <b>-{deducted:,} MMK</b>\n"
+        f"💳 User ၏ လက်ရှိ ကျန်ငွေ: <b>{final_bal:,} MMK</b> (လက်ကျန်ငွေ ပမာဏ: {m_bal:,} Ks | Redeem: {b_bal:,} Ks)",
+        chat_id=admin_chat_id,
+        message_id=call.message.message_id,
+        parse_mode="HTML",
+    )
+
+
+def _claim_shared_redeem_code(chat_id, message, matched_code_key, is_admin, validity_days, user_str_id):
+    """Claim one award from a shared-mode redeem code.
+
+    Runs under the caller's ``redeem_code_lock:{code}`` (audit M17) and
+    re-reads the code store fresh inside the lock, so two simultaneous
+    claims cannot both spend the same remaining balance.
+    """
+    codes = load_redeem_codes()
+    code_info = codes.get(matched_code_key)
+    if not code_info:
+        bot.send_message(chat_id, "❌ <b>ဤ Code ၏ သတ်မှတ်ထားသော ပမာဏ ပြည့်သွားပါပြီဖြစ်၍ အသုံးပြု၍ မရတော့ပါခင်ဗျာ။</b>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+        return
+    if is_code_expired(code_info):
+        bot.send_message(chat_id, f"❌ <b>ဤ Code ၏ သက်တမ်း ကုန်ဆုံးသွားပါပြီ။</b>\n\n🎟️ <code>{matched_code_key}</code> (ကုန်ဆုံးရက်: {code_info.get('expires_at')})", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+        return
+    claimed_users = code_info.get("claimed_users", [])
+    if not is_admin and user_str_id in claimed_users:
+        bot.send_message(chat_id, "⚠️ <b>သင်သည် ဤ Code အား ရယူပြီးဖြစ်ပါသည်ခင်ဗျာ။</b>\n<i>(Code တစ်ခုလျှင် လူတစ်ဦး ၁ ကြိမ်သာ ရယူနိုင်ပါသည်)</i>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+        return
+
+    remaining = int(code_info.get("remaining", 0))
+    if remaining < 500:
+        del codes[matched_code_key]
+        save_redeem_codes(codes)
+        bot.send_message(chat_id, "❌ <b>ဤ Code ၏ သတ်မှတ်ထားသော ပမာဏ ပြည့်သွားပါပြီဖြစ်၍ အသုံးပြု၍ မရတော့ပါခင်ဗျာ။</b>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+        return
+
+    possible_amounts = [1000, 2000, 3000]
+    valid_options = [opt for opt in possible_amounts if opt <= remaining]
+
+    if not valid_options:
+        awarded_amt = remaining
+    else:
+        weights = [70, 20, 10][:len(valid_options)]
+        awarded_amt = random.choices(valid_options, weights=weights, k=1)[0]
+
+    new_balance, exp_disp = add_expiring_bonus_to_wallet(chat_id, awarded_amt, validity_days)
+    remaining -= awarded_amt
+    claimed_users.append(user_str_id)
+    code_info["remaining"] = remaining
+    code_info["claimed_users"] = claimed_users
+
+    if remaining < 500:
+        del codes[matched_code_key]
+    else:
+        codes[matched_code_key] = code_info
+
+    save_redeem_codes(codes)
+
+    user_name = message.from_user.first_name if message.from_user.first_name else "Winner"
+    crown_icon = " 👑" if is_admin else ""
+    disp_total_bal = "♾️" if is_admin else f"{new_balance:,} MMK"
+
+    success_msg = (
+        f"🎉 <b>ဂုဏ်ယူပါတယ်ခင်ဗျာ! Redeem Code အောင်မြင်စွာ အသုံးပြုပြီးပါပြီ။</b>\n\n"
+        f"👤 <b>အသုံးပြုသူ:</b> {user_name}{crown_icon}\n"
+        f"🎟️ <b>Code:</b> <code>{matched_code_key}</code>\n"
+        f"💵 <b>ရရှိသော Wallet ငွေ:</b> <b>+{awarded_amt:,} MMK</b>\n"
+        f"⏰ <b>ငွေသက်တမ်း:</b> <b>{validity_days} ရက် (ကုန်ဆုံးရက်: {exp_disp})</b>\n\n"
+        f"💳 <b>လက်ရှိ သုံးနိုင်သော စုစုပေါင်းငွေ:</b> <b>{disp_total_bal}</b>\n\n"
+        f"💡 <i>ဤငွေဖြင့် ဝယ်ယူသော Key ၏ သက်တမ်းသည်လည်း {validity_days} ရက် ဖြစ်ပါမည်ခင်ဗျာ။</i>"
+    )
+    bot.send_message(chat_id, success_msg, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+
+    for aid in ADMIN_CHAT_IDS:
+        try:
+            bot.send_message(
+                aid,
+                f"🎟️ <b>Shared Redeem Code Claimed:</b>\n\nCustomer: {user_name}{crown_icon} (ID: <code>{chat_id}</code>) သည် Code <code>{matched_code_key}</code> မှ <b>{awarded_amt:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီ။\n(လက်ကျန် ပမာဏ: {remaining:,} MMK)",
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
 
 
 @bot.message_handler(func=lambda message: message.content_type == "text", content_types=["text"])
@@ -143,13 +304,14 @@ def handle_all_messages(message):
                     bot.reply_to(message, "❌ Customer ၏ Telegram Chat ID ကို ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါခင်ဗျာ:")
                     return
                 deduct_state["target_user_id"] = target_user_id
+                deduct_state["target_name"] = _deduct_target_name(target_user_id)
                 deduct_state["step"] = "ask_amount"
                 set_admin_deduct_state(chat_id, deduct_state)
 
                 m_b, b_b, t_b = get_user_balance_breakdown(target_user_id)
                 bot.reply_to(
                     message,
-                    f"👤 <b>Customer ID:</b> <code>{target_user_id}</code>\n"
+                    f"👤 <b>Customer:</b> {deduct_state['target_name']} (<code>{target_user_id}</code>)\n"
                     f"💵 လက်ကျန်ငွေ ပမာဏ: <b>{m_b:,} Ks</b>\n"
                     f"🎁 Redeem Bonus: <b>{b_b:,} Ks</b>\n"
                     f"💎 စုစုပေါင်းလက်ကျန်: <b>{t_b:,} Ks</b>\n\n"
@@ -158,44 +320,44 @@ def handle_all_messages(message):
                 )
                 return
 
-            # Step 2: ငွေပမာဏ လက်ခံပြီး အမှန်တကယ် နှုတ်ယူခြင်း
+            # Step 2: ငွေပမာဏ လက်ခံခြင်း — Audit H7: ဒီအဆင့်မှာ ဘာမှ
+            # မနှုတ်သေးပါ။ ပမာဏကို သိမ်းပြီး Confirm/Cancel ခလုတ် ပြကာ
+            # admin က အတည်ပြုမှသာ နှုတ်ယူပါသည်။
             elif step == "ask_amount":
                 clean_amt = re.sub(r'[^\d]', '', input_value)
                 if not clean_amt.isdigit() or int(clean_amt) <= 0:
                     bot.reply_to(message, "❌ မှန်ကန်သော ငွေပမာဏကို ဂဏန်းသီးသန့် ရိုက်ထည့်ပါခင်ဗျာ:")
                     return
 
+                deduct_state["amount"] = int(clean_amt)
+                deduct_state["step"] = "confirm_deduct"
+                set_admin_deduct_state(chat_id, deduct_state)
                 target_user_id = deduct_state.get("target_user_id")
-                amt_to_deduct = int(clean_amt)
-                set_admin_deduct_state(chat_id, None)
-
-                deducted, m_bal, b_bal, final_bal = admin_deduct_specific_funds(target_user_id, amt_to_deduct, deduct_type=dtype)
-
-                record_audit_log(
-                    message.from_user.id,
-                    "BALANCE_DEDUCT",
-                    "user",
-                    target_user_id,
-                    {"amount": deducted, "new_balance": final_bal, "requested": amt_to_deduct, "via": "telegram"},
-                )
-
+                target_name = deduct_state.get("target_name") or "အမည်မသိ"
+                confirm_markup = InlineKeyboardMarkup()
+                confirm_markup.add(InlineKeyboardButton("✅ အတည်ပြု — နှုတ်ယူမည်", callback_data="deduct_confirm"))
+                confirm_markup.add(InlineKeyboardButton("❌ ပယ်ဖျက်မည်", callback_data="deduct_cancel"))
                 bot.reply_to(
                     message,
-                    f"✅ <b>ငွေပြန်နှုတ်ခြင်း အောင်မြင်ပါသည်!</b>\n\n"
-                    f"👤 Customer ID: <code>{target_user_id}</code>\n"
-                    f"💵 နှုတ်ယူငွေ: <b>-{deducted:,} MMK</b>\n"
-                    f"💳 User ၏ လက်ရှိ ကျန်ငွေ: <b>{final_bal:,} MMK</b> (လက်ကျန်ငွေ ပမာဏ: {m_bal:,} Ks | Redeem: {b_bal:,} Ks)",
-                    parse_mode="HTML"
+                    f"⚠️ <b>ငွေနှုတ်ယူခြင်း အတည်ပြုရန်:</b>\n\n"
+                    f"👤 Customer: {target_name} (<code>{target_user_id}</code>)\n"
+                    f"💵 နှုတ်ယူမည့် ပမာဏ: <b>-{int(clean_amt):,} MMK</b>\n"
+                    f"💸 အမျိုးအစား: <b>{dtype}</b>\n\n"
+                    f"👇 သေချာပါက အောက်က ခလုတ်ဖြင့် အတည်ပြုပေးပါ။",
+                    parse_mode="HTML",
+                    reply_markup=confirm_markup,
                 )
+                return
 
-                try:
-                    bot.send_message(
-                        target_user_id,
-                        f"⚠️ <b>အသိပေးချက်:</b>\n\nလူကြီးမင်း၏ Wallet ထဲမှ (<b>-{deducted:,} MMK</b>) အား Admin မှ ပြန်လည်နှုတ်ယူလိုက်ပါသည်ခင်ဗျာ။\n\n💳 လက်ရှိ သုံးနိုင်သော စုစုပေါင်း လက်ကျန်ငွေ: <b>{final_bal:,} MMK</b>",
-                        parse_mode="HTML"
-                    )
-                except:
-                    pass
+            # Step 3: Confirm/Cancel ကို callback handler
+            # (handle_admin_deduct_confirm) က ကိုင်တွယ်သည် — စာရိုက်ပြီး
+            # ဒီအဆင့်ကို ရောက်လာလျှင် ခလုတ်ကို နှိပ်ဖို့ ပြန်သတိပေးသည်။
+            elif step == "confirm_deduct":
+                bot.reply_to(
+                    message,
+                    "⚠️ နှုတ်ယူခြင်း အတည်ပြုဖို့ အပေါ်က ✅ အတည်ပြု / ❌ ပယ်ဖျက်မည် ခလုတ်ကို နှိပ်ပေးပါ။",
+                    parse_mode="HTML",
+                )
                 return
 
     # 🔑 Admin Manual Dispatch State Handler
@@ -477,65 +639,25 @@ def handle_all_messages(message):
             user_str_id = str(chat_id)
             claimed_users = code_info.get("claimed_users", [])
 
-            # လူအများခွဲသုံးစနစ်
+            # လူအများခွဲသုံးစနစ် — Audit M17: load–modify–save ကို
+            # per-code lock ဖြင့် ကာထားသည်။ Lock ရနေလျှင် "ထပ်ကြိုးစားပါ"
+            # ဟု ပြန်သည်; KV ပြင်ဆင်ထားပြီး lock ဝန်ဆောင်မှု မရလျှင်
+            # fail closed (H9) — lock မရှိဘဲ ဘယ်တော့မှ ဆက်မသွားပါ။
             if mode == "shared":
-                if not is_admin and user_str_id in claimed_users:
-                    bot.send_message(chat_id, "⚠️ <b>သင်သည် ဤ Code အား ရယူပြီးဖြစ်ပါသည်ခင်ဗျာ။</b>\n<i>(Code တစ်ခုလျှင် လူတစ်ဦး ၁ ကြိမ်သာ ရယူနိုင်ပါသည်)</i>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+                lock_key = f"redeem_code_lock:{matched_code_key}"
+                lock = redis_set_nx(lock_key, 60)
+                if lock is False:
+                    bot.send_message(chat_id, "⚠️ <b>Code ကို တစ်ပြိုင်နက် သုံးနေပါတယ် — ခဏနေမှ ထပ်ကြိုးစားပေးပါ။</b>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
                     return
-                
-                remaining = int(code_info.get("remaining", 0))
-                if remaining < 500:
-                    del codes[matched_code_key]
-                    save_redeem_codes(codes)
-                    bot.send_message(chat_id, "❌ <b>ဤ Code ၏ သတ်မှတ်ထားသော ပမာဏ ပြည့်သွားပါပြီဖြစ်၍ အသုံးပြု၍ မရတော့ပါခင်ဗျာ။</b>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+                if lock is None and kv_configured():
+                    bot.send_message(chat_id, "⚠️ <b>စနစ် ခဏ မရနိုင်ပါ — ခဏနေမှ ထပ်ကြိုးစားပေးပါ။</b>", parse_mode="HTML", reply_markup=get_back_inline_keyboard())
                     return
-
-                possible_amounts = [1000, 2000, 3000]
-                valid_options = [opt for opt in possible_amounts if opt <= remaining]
-
-                if not valid_options:
-                    awarded_amt = remaining
-                else:
-                    weights = [70, 20, 10][:len(valid_options)]
-                    awarded_amt = random.choices(valid_options, weights=weights, k=1)[0]
-                
-                new_balance, exp_disp = add_expiring_bonus_to_wallet(chat_id, awarded_amt, validity_days)
-                remaining -= awarded_amt
-                claimed_users.append(user_str_id)
-                code_info["remaining"] = remaining
-                code_info["claimed_users"] = claimed_users
-                
-                if remaining < 500:
-                    del codes[matched_code_key]
-                else:
-                    codes[matched_code_key] = code_info
-                    
-                save_redeem_codes(codes)
-
-                user_name = message.from_user.first_name if message.from_user.first_name else "Winner"
-                crown_icon = " 👑" if is_admin else ""
-                disp_total_bal = "♾️" if is_admin else f"{new_balance:,} MMK"
-
-                success_msg = (
-                    f"🎉 <b>ဂုဏ်ယူပါတယ်ခင်ဗျာ! Redeem Code အောင်မြင်စွာ အသုံးပြုပြီးပါပြီ။</b>\n\n"
-                    f"👤 <b>အသုံးပြုသူ:</b> {user_name}{crown_icon}\n"
-                    f"🎟️ <b>Code:</b> <code>{matched_code_key}</code>\n"
-                    f"💵 <b>ရရှိသော Wallet ငွေ:</b> <b>+{awarded_amt:,} MMK</b>\n"
-                    f"⏰ <b>ငွေသက်တမ်း:</b> <b>{validity_days} ရက် (ကုန်ဆုံးရက်: {exp_disp})</b>\n\n"
-                    f"💳 <b>လက်ရှိ သုံးနိုင်သော စုစုပေါင်းငွေ:</b> <b>{disp_total_bal}</b>\n\n"
-                    f"💡 <i>ဤငွေဖြင့် ဝယ်ယူသော Key ၏ သက်တမ်းသည်လည်း {validity_days} ရက် ဖြစ်ပါမည်ခင်ဗျာ။</i>"
-                )
-                bot.send_message(chat_id, success_msg, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
-
-                for aid in ADMIN_CHAT_IDS:
-                    try:
-                        bot.send_message(
-                            aid, 
-                            f"🎟️ <b>Shared Redeem Code Claimed:</b>\n\nCustomer: {user_name}{crown_icon} (ID: <code>{chat_id}</code>) သည် Code <code>{matched_code_key}</code> မှ <b>{awarded_amt:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီ။\n(လက်ကျန် ပမာဏ: {remaining:,} MMK)",
-                            parse_mode="HTML"
-                        )
-                    except:
-                        pass
+                lock_acquired = lock is True
+                try:
+                    _claim_shared_redeem_code(chat_id, message, matched_code_key, is_admin, validity_days, user_str_id)
+                finally:
+                    if lock_acquired:
+                        redis_delete(lock_key)
                 return
 
             # တစ်ဦးတည်းသုံးစနစ်
@@ -657,25 +779,40 @@ def handle_all_messages(message):
             full_name = target_key.get("name", "HMA User")
             key_id = str(target_key.get("id"))
             date_match = re.search(r'\d{1,2}\.\d{1,2}\.(\d{4}|\d{2})', full_name)
-            exp_date = date_match.group(0) if date_match else "30.09.2026"
+            if not date_match:
+                # Audit H10: the old key's name carries no parseable
+                # expiry date — never invent one. The old hard-coded
+                # "30.09.2026" fallback was already past, so the nightly
+                # sweep deleted the replacement at once (and any non-date
+                # fallback would make it immortal instead). Stop here and
+                # send the customer to support / a new purchase.
+                bot.send_message(
+                    chat_id,
+                    "⚠️ <b>လူကြီးမင်း၏ VPN Key ၏ သက်တမ်းကုန်ဆုံးရက်ကို ဖတ်မရပါ။</b>\n\n"
+                    "Key အဟောင်းရဲ့ သက်တမ်းကို အတည်မပြုနိုင်သဖြင့် Key လဲလှယ်၍ မရနိုင်ပါခင်ဗျာ။\n\n"
+                    "👉 ကျေးဇူးပြု၍ Admin (Support) သို့ ဆက်သွယ်ပေးပါ — သို့မဟုတ် <b>Plan အသစ် ဝယ်ယူ</b> ဖြင့် ဆက်လက်အသုံးပြုနိုင်ပါသည်ခင်ဗျာ။",
+                    parse_mode="HTML",
+                    reply_markup=get_back_inline_keyboard(),
+                )
+                return
+            exp_date = date_match.group(0)
 
             # Block replacing an already-expired key: a replacement reissues the
             # SAME remaining validity, so an expired key would come back still
             # expired and unusable. Tell the customer to renew/buy instead.
-            if date_match:
-                exp_dt = _parse_expiry_from_name(exp_date)
-                if exp_dt is not None and exp_dt.date() < myanmar_now().date():
-                    bot.send_message(
-                        chat_id,
-                        "⌛ <b>လူကြီးမင်း၏ VPN Key သည် သက်တမ်းကုန်ဆုံးသွားပြီ ဖြစ်ပါသည်ခင်ဗျာ။</b>\n\n"
-                        f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {exp_date}\n\n"
-                        "♻️ Key လဲလှယ်ခြင်းသည် ကျန်ရှိသက်တမ်းအတိုင်းသာ ပြန်ထုတ်ပေးခြင်းဖြစ်သဖြင့် "
-                        "သက်တမ်းကုန်သွားသော Key အား လဲလှယ်၍ မရနိုင်ပါ။\n\n"
-                        "👉 ကျေးဇူးပြု၍ <b>Plan အသစ် ဝယ်ယူ</b> ဖြင့် သက်တမ်းသစ်ဖြင့် ဆက်လက်အသုံးပြုနိုင်ပါသည်ခင်ဗျာ။",
-                        parse_mode="HTML",
-                        reply_markup=get_back_inline_keyboard(),
-                    )
-                    return
+            exp_dt = _parse_expiry_from_name(exp_date)
+            if exp_dt is not None and exp_dt.date() < myanmar_now().date():
+                bot.send_message(
+                    chat_id,
+                    "⌛ <b>လူကြီးမင်း၏ VPN Key သည် သက်တမ်းကုန်ဆုံးသွားပြီ ဖြစ်ပါသည်ခင်ဗျာ။</b>\n\n"
+                    f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {exp_date}\n\n"
+                    "♻️ Key လဲလှယ်ခြင်းသည် ကျန်ရှိသက်တမ်းအတိုင်းသာ ပြန်ထုတ်ပေးခြင်းဖြစ်သဖြင့် "
+                    "သက်တမ်းကုန်သွားသော Key အား လဲလှယ်၍ မရနိုင်ပါ။\n\n"
+                    "👉 ကျေးဇူးပြု၍ <b>Plan အသစ် ဝယ်ယူ</b> ဖြင့် သက်တမ်းသစ်ဖြင့် ဆက်လက်အသုံးပြုနိုင်ပါသည်ခင်ဗျာ။",
+                    parse_mode="HTML",
+                    reply_markup=get_back_inline_keyboard(),
+                )
+                return
 
             limit_bytes = target_key.get("dataLimit", {}).get("bytes", 0)
             usage_bytes = bytes_transferred.get(key_id, 0)

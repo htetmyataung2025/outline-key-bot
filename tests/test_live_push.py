@@ -56,7 +56,11 @@ def test_unsubscribed_queue_receives_nothing(isolated_state):
 
 
 # ── Change-only registry sync (refresh-loop root cause) ──────────────────
-def _sample_keys(name="user (12345) 01.10.2026"):
+# NOTE (audit M13): the parenthesised owner id must be a realistic 8-12
+# digit Telegram chat id. The old sample used "(12345)", which the new
+# owner parser deliberately does NOT treat as a chat id (a short number in
+# parens is a key counter, e.g. "Aung (2) ...", not an owner).
+def _sample_keys(name="user (123456789) 01.10.2026"):
     return [{
         "id": "42",
         "name": name,
@@ -80,7 +84,7 @@ def test_real_change_bumps_version(isolated_state):
     sync_keys_to_persistent_registry("1", _sample_keys())
     after_first = versioning.get_data_version()
 
-    sync_keys_to_persistent_registry("1", _sample_keys(name="user (12345) 08.10.2026"))
+    sync_keys_to_persistent_registry("1", _sample_keys(name="user (123456789) 08.10.2026"))
     assert versioning.get_data_version() == after_first + 1
 
 
@@ -89,8 +93,8 @@ def test_resync_preserves_registry_content(isolated_state):
     sync_keys_to_persistent_registry("1", _sample_keys())
     from bot_app.services.registry import load_persistent_keys
     registry = load_persistent_keys()
-    assert registry["1_42"]["name"] == "user (12345) 01.10.2026"
-    assert registry["1_42"]["chat_id"] == "12345"
+    assert registry["1_42"]["name"] == "user (123456789) 01.10.2026"
+    assert registry["1_42"]["chat_id"] == "123456789"
 
 
 # ── One-time stream tickets ──────────────────────────────────────────────

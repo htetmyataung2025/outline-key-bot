@@ -1,5 +1,8 @@
 """Topup amount selection, slip upload, admin approval."""
 
+import random
+import string
+
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
@@ -8,11 +11,10 @@ from bot_app.handlers.common import send_force_join_message
 from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.helpers.payment_text import get_payment_instruction_text
 from bot_app.keyboards import get_topup_amounts_keyboard
-from bot_app.services.billing import update_user_balance
 from bot_app.services.ocr import NOT_A_SLIP_NOTICE_BOT, extract_slip_facts, resolve_slip_amount
 from bot_app.services.orders import load_all_users, save_user_id
 from bot_app.services.profiles import touch_user
-from bot_app.services.slips import get_slip_by_id, record_audit_log, record_slip, review_slip
+from bot_app.services.slips import get_slip_by_id, load_all_slips, record_slip, review_slip
 from bot_app.services.states import (
     get_broadcast_state, get_slip_gate_state,
     get_topup_state, set_admin_reject_state, set_broadcast_state, set_custom_topup_state, set_slip_gate_state, set_topup_state,
@@ -80,31 +82,22 @@ def handle_approve_topup(call):
 
     # Single source of truth: mark the queue slip APPROVED (which also
     # credits the wallet, notifies the user and audit-logs) so the admin
-    # dashboard reflects a Telegram-side approval live. Only if the slip is
-    # not in the queue (legacy orders) do we credit directly.
+    # dashboard reflects a Telegram-side approval live. Audit C3: if the
+    # slip is not in the queue there is NOTHING to approve — the old
+    # 404 fallback credited the button's amount straight from callback
+    # data with no slip, no tx check and no verification, and it could
+    # be tapped again and again. Fail closed: reply an error to the
+    # admin and credit nothing.
     result = review_slip(topup_id, "APPROVE", reviewed_by=call.from_user.id)
-    if not result.get("success") and result.get("code") == 404:
-        new_balance, _ = update_user_balance(target_chat_id, amount)
-        # Legacy slip (predates the review queue): the credit above must
-        # still leave the same audit trail as a queue approve.
-        record_audit_log(
-            call.from_user.id,
-            "SLIP_APPROVE",
-            "slip",
-            topup_id,
-            {"chat_id": target_chat_id, "amount": amount, "legacy": True},
+    if not result.get("success"):
+        bot.send_message(
+            call.message.chat.id,
+            f"⚠️ <b>Top-Up ID: <code>{topup_id}</code> ကို approve မရပါ</b> — "
+            f"{result.get('error', 'unknown error')}။ ငွေထည့်မပေးပါ။ "
+            f"Dashboard ကနေ slip ကို စစ်ပြီးမှ ပြန်လုပ်ပေးပါ။",
+            parse_mode="HTML",
         )
-        user_noti = (
-            f"🎉 <b>ငွေဖြည့်သွင်းမှု အောင်မြင်ပါသည်!</b>\n\n"
-            f"🧾 Top-Up ID: <code>{topup_id}</code>\n\n"
-            f"💵 ဖြည့်သွင်းငွေ: <b>+{amount:,} MMK</b>\n\n"
-            f"💳 လက်ရှိ Wallet လက်ကျန်ငွေ: <b>{new_balance:,} MMK</b>\n\n"
-            f"'🛍️ Plan များဝယ်ရန်' Menu မှတစ်ဆင့် VPN Key များကို အချိန်မရွေး စိတ်ကြိုက် ချက်ချင်း ဝယ်ယူနိုင်ပါပြီခင်ဗျာ!"
-        )
-        try:
-            bot.send_message(target_chat_id, user_noti, parse_mode="HTML")
-        except:
-            pass
+        return
 
     updated_caption = call.message.caption + f"\n\n✅ <b>APPROVED (+{amount:,} MMK)</b>"
     try:
@@ -182,7 +175,7 @@ def handle_photo_messages(message):
     set_custom_topup_state(chat_id, False)
 
     photo_file = bot.get_file(message.photo[-1].file_id)
-    topup_id, tx_ref, ocr_amount, probable = extract_slip_facts(photo_file.file_path)
+    topup_id, tx_ref, tx_ref_full, ocr_amount, probable = extract_slip_facts(photo_file.file_path)
 
     # Bot Update #21: a photo with NO sign of a payment slip (an app
     # screenshot, a random picture) never enters the review queue. The
@@ -193,6 +186,7 @@ def handle_photo_messages(message):
             "file_id": message.photo[-1].file_id,
             "topup_id": topup_id,
             "tx_ref": tx_ref,
+            "tx_ref_full": tx_ref_full,
             "selected_amt": selected_amt,
             "user_name": user_name,
             "username": username,
@@ -207,13 +201,30 @@ def handle_photo_messages(message):
 
     _finalize_topup_slip(
         chat_id, user_name, username, selected_amt,
-        topup_id, tx_ref, ocr_amount, message.photo[-1].file_id,
+        topup_id, tx_ref, tx_ref_full, ocr_amount, message.photo[-1].file_id,
         reply_message=message,
     )
 
 
+def _unique_slip_id(candidate):
+    """Resolve a Telegram slip id the same way the app / Mini App intakes
+    do (Bot Update #20.1): prefer the ``#<tx-last-6>`` id so the admin
+    can match the alert to the receipt at a glance, but fall back to a
+    random 8-character id when that id is already taken — a record is
+    never overwritten (audit C2).
+    """
+    if candidate and str(candidate) not in load_all_slips():
+        return str(candidate)
+    chars = string.ascii_uppercase + string.digits
+    slips = load_all_slips()
+    while True:
+        new_id = "".join(random.choices(chars, k=8))
+        if new_id not in slips:
+            return new_id
+
+
 def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
-                         topup_id, tx_ref, ocr_amount, photo_file_id,
+                         topup_id, tx_ref, tx_ref_full, ocr_amount, photo_file_id,
                          unverified=False, reply_message=None):
     """Record a slip, alert the admins and confirm to the customer.
 
@@ -221,8 +232,13 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
     hatch (``unverified=True`` — the customer vouched for a photo OCR
     could not verify, so the admin alert says a human must check it).
     """
+    # Audit C2: the tx-derived id may already belong to another slip —
+    # resolve it to a unique id BEFORE anything is recorded or alerted.
+    topup_id = _unique_slip_id(topup_id)
     # Bot Update #20: the amount printed on the slip wins over the amount
     # the customer selected — a wrong selection must not be recorded.
+    # Audit M1: only a plausible OCR amount wins; an implausible read
+    # keeps the selection and is flagged for human review below.
     topup_amt, amount_status = resolve_slip_amount(selected_amt, ocr_amount)
     amount_note = ""
     if unverified:
@@ -234,6 +250,15 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         amount_note = (
             f"\n\n🤖 <b>OCR ပြင်ထည့်ထားသည်:</b> Customer ရွေးခဲ့သော {selected_amt:,} MMK → "
             f"ပြေစာပါ ပမာဏ <b>{topup_amt:,} MMK</b>"
+        )
+    elif amount_status == "selected" and ocr_amount is not None:
+        # Audit M1: OCR did read an amount, but it is not plausible next
+        # to the selection (e.g. a balance/fee line) — the selection
+        # stands; the admin must verify from the photo.
+        amount_note = (
+            f"\n\n⚠️ <i>OCR ဖတ်မိသော ပမာဏ ({ocr_amount:,} MMK) သည် ရွေးထားသော ပမာဏ "
+            f"({selected_amt:,} MMK) နှင့် မကိုက်ညီပါ — ရွေးထားသော ပမာဏဖြင့် မှတ်ထားသည်။ "
+            f"ပုံကို သေချာ စစ်ပေးပါ။</i>"
         )
     elif amount_status == "selected":
         amount_note = (
@@ -264,19 +289,34 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         except:
             pass
 
-    record_slip(
+    recorded = record_slip(
         slip_id=topup_id,
         chat_id=chat_id,
         amount=topup_amt,
         username=username,
         file_id=photo_file_id,
         extracted_tx_id=tx_ref,
+        extracted_tx_ref=tx_ref_full,
         admin_messages=admin_messages,
         admin_caption=admin_alert_text,
         ocr_amount=ocr_amount,
         selected_amount=selected_amt,
         unverified_photo=unverified,
     )
+    if recorded.get("duplicate_of_existing"):
+        # Audit C2 backstop (a race with another intake between the
+        # unique-id check and this record): the slip was already
+        # processed — do NOT create a new pending slip for it.
+        already_msg = (
+            "⚠️ <b>ဒီပြေစာကို အရင် စစ်ဆေးပြီးသား ဖြစ်ပါတယ်ခင်ဗျာ။</b>\n\n"
+            f"🧾 <b>Top-Up ID:</b> <code>{topup_id}</code>\n\n"
+            "ငွေဖြည့်ပြီးသား ဖြစ်ပါက Wallet ထဲ စစ်ကြည့်ပေးပါ။ မရောက်သေးပါက Admin ကို ဆက်သွယ်ပေးပါ။"
+        )
+        if reply_message is not None:
+            bot.reply_to(reply_message, already_msg, parse_mode="HTML")
+        else:
+            bot.send_message(chat_id, already_msg, parse_mode="HTML")
+        return
 
     correct_note = ""
     if amount_status == "ocr" and ocr_amount != selected_amt:
@@ -320,6 +360,7 @@ def handle_slip_gate_send(call):
         state.get("selected_amt") or 1000,
         state.get("topup_id") or "#GATE",
         state.get("tx_ref") or "",
+        state.get("tx_ref_full") or "",
         None,
         state.get("file_id") or "",
         unverified=True,

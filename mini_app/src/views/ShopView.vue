@@ -77,10 +77,10 @@ watch(() => activePlans.value.length, len => {
 
 const selectedPlanObj = computed(() => {
   const target = state.selectedPlan
+  // M41: exact match on name or code only — no startsWith fallback.
   return activePlans.value.find(p =>
     p.name === target ||
-    (p.code && p.code.toLowerCase() === target.toLowerCase()) ||
-    p.name.toLowerCase().startsWith(target.toLowerCase())
+    (p.code && p.code.toLowerCase() === target.toLowerCase())
   )
 })
 

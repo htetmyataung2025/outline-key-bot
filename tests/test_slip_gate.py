@@ -80,7 +80,7 @@ def test_bot_bounces_non_slip_photo(mock_bot, isolated_state, monkeypatch):
     from bot_app.services.states import get_slip_gate_state, set_topup_state
 
     monkeypatch.setattr(topup, "extract_slip_facts",
-                        lambda file_path=None: ("#RAND42", "", None, False))
+                        lambda file_path=None: ("#RAND42", "", "", None, False))
     set_topup_state(CUSTOMER_ID, 2000)
 
     topup.handle_photo_messages(_photo_message())

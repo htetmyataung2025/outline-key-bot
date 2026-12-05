@@ -277,7 +277,7 @@ async function loadKeys(opts?: { silent?: boolean }) {
 async function handleExtend(row: any): Promise<boolean> {
   triggerHaptic('medium')
   try {
-    const res = await extendKey(row.key_id, 30, extendAddGb.value)
+    const res = await extendKey(row.server, row.key_id, 30, extendAddGb.value)
     if (res.success) {
       triggerHapticNotification('success')
       if (res.data_topup?.applied) {
