@@ -511,6 +511,10 @@ _APP_TOKEN_MAX_AGE_S = 180 * 24 * 3600  # 180 days
 
 
 def _app_secret() -> str:
+    # Issuing secret: APP_API_SECRET once it is set in Vercel, else the
+    # Telegram token (historic fallback). Verification accepts BOTH —
+    # see _verify_app_token — so already-linked apps keep working while
+    # the new secret rolls out (Bot Update #32, M8 migration).
     return _os.environ.get("APP_API_SECRET") or TELEGRAM_TOKEN or ""
 
 
@@ -522,17 +526,38 @@ def _make_app_token(chat_id) -> str:
 
 
 def _verify_app_token(token):
-    """chat_id for a valid app token, else None."""
-    if not token or not _app_secret():
+    """chat_id for a valid app token, else None.
+
+    M8 migration (Bot Update #32, 2026-12-05): tokens were historically
+    signed with the Telegram bot token, because APP_API_SECRET was never
+    set in Vercel and ``_app_secret()`` fell back to TELEGRAM_TOKEN.
+    New tokens are issued with APP_API_SECRET once it is set, but
+    already-linked apps hold Telegram-signed tokens for up to 180 days
+    — so verification accepts EITHER secret until the old tokens have
+    all expired, at which point the Telegram fallback can be removed.
+    """
+    if not token:
         return None
     parts = token.split(".")
     if len(parts) != 3:
         return None
     chat_id, issued, sig = parts
     payload = f"{chat_id}.{issued}"
-    expect = _hmac.new(_app_secret().encode("utf-8"), payload.encode("utf-8"),
-                       hashlib.sha256).hexdigest()
-    if not _hmac.compare_digest(expect, sig):
+    secrets = []
+    for candidate in (_os.environ.get("APP_API_SECRET") or "",
+                      TELEGRAM_TOKEN or ""):
+        if candidate and candidate not in secrets:
+            secrets.append(candidate)
+    if not secrets:
+        return None
+    ok = False
+    for secret in secrets:
+        expect = _hmac.new(secret.encode("utf-8"), payload.encode("utf-8"),
+                           hashlib.sha256).hexdigest()
+        if _hmac.compare_digest(expect, sig):
+            ok = True
+            break
+    if not ok:
         return None
     try:
         issued_i = int(issued)
