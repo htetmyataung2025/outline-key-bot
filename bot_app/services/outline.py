@@ -918,14 +918,14 @@ def fetch_key_from_server(api_url, input_value):
                         target_key = key
                         break
 
-            if not target_key and "#" in input_raw:
-                raw_hash_name = input_raw.split("#")[-1].strip().lower()
-                for key in keys_data:
-                    k_name = key.get("name", "").strip().lower()
-                    if raw_hash_name and (raw_hash_name in k_name or k_name in raw_hash_name):
-                        target_key = key
-                        break
-
+            # An ss:// URL identifies a key by its secret (unique per key) —
+            # match it precisely and never by name. The "#" name-fragment
+            # branch used to run first for ss:// input and matched ANY key
+            # whose name appears in the URL fragment — even an empty name
+            # ("" is a substring of everything) — so a pasted US key could
+            # return a wrong-server key, with that key's usage, plan and
+            # expiry shown as the customer's own (bot update #30, 2026-12-05:
+            # Hsu's US key showed as JP, 0.57 GB, expiry unknown).
             if not target_key and input_raw.startswith("ss://"):
                 clean_input = input_raw.replace("ss://", "").split("?")[0].split("#")[0].strip()
                 for key in keys_data:
@@ -936,16 +936,24 @@ def fetch_key_from_server(api_url, input_value):
                     try:
                         input_secret = clean_input.split("@")[0]
                         server_secret = server_url.split("@")[0]
-                        if input_secret == server_secret:
+                        if input_secret and input_secret == server_secret:
                             target_key = key
                             break
                     except:
                         pass
 
-            if not target_key:
+            if not target_key and "#" in input_raw and not input_raw.startswith("ss://"):
+                raw_hash_name = input_raw.split("#")[-1].strip().lower()
                 for key in keys_data:
                     k_name = key.get("name", "").strip().lower()
-                    if input_raw.lower() in k_name:
+                    if raw_hash_name and k_name and (raw_hash_name in k_name or k_name in raw_hash_name):
+                        target_key = key
+                        break
+
+            if not target_key and not input_raw.startswith("ss://"):
+                for key in keys_data:
+                    k_name = key.get("name", "").strip().lower()
+                    if input_raw and k_name and input_raw.lower() in k_name:
                         target_key = key
                         break
 
