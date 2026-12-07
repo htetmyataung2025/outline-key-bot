@@ -5,6 +5,16 @@ from bot_app.services.orders import save_user_purchase_record
 
 
 def test_user_api_bootstrap_new_user(client, make_telegram_init_data, isolated_state):
+    # Seed one configured server: the test env strips OUTLINE_API_URL_*,
+    # so the settings fallback has no servers and bootstrap would return [].
+    from bot_app.services import settings as settings_svc
+
+    settings_svc.invalidate_settings_cache(reset_fallback=True)
+    settings_svc.save_system_settings(
+        {"servers": [{"id": 1, "name": "Server 1 (SG-1)", "api_url": "https://s1.example.com/key"}]},
+        updated_by="Admin",
+    )
+
     init_data = make_telegram_init_data(user_id=888111222, username="newbie_user")
 
     resp = client.get(
@@ -46,6 +56,14 @@ def test_user_api_bootstrap_existing_user_with_keys(client, make_telegram_init_d
     # Seed balance
     update_user_balance(user_id, 7500)
 
+    # Expiry relative to today: the old hardcoded 25.11.2026 is past, so
+    # the key read "expired" instead of "active".
+    from datetime import timedelta
+
+    from bot_app.timeutil import myanmar_now
+
+    expire_date = (myanmar_now() + timedelta(days=30)).strftime("%d.%m.%Y")
+
     # Seed purchase record
     save_user_purchase_record(
         chat_id=user_id,
@@ -55,7 +73,7 @@ def test_user_api_bootstrap_existing_user_with_keys(client, make_telegram_init_d
         months_count=1,
         price_str="5,000 Ks",
         server_num="1",
-        expire_date="25.11.2026",
+        expire_date=expire_date,
         vpn_key="ss://Y2hhY2hhMjA6ZHVtbXlLZXlAMTI3LjAuMC4xOjEwODk=#TestKey"
     )
 
