@@ -4,6 +4,20 @@ from bot_app.services.billing import update_user_balance
 from bot_app.services.orders import save_user_purchase_record
 
 
+def _future_date(days=30):
+    """Expiry-date string relative to today, so fixtures never go stale.
+
+    Real keys embed their expiry in the name ("Name (chat_id) DD.MM.YYYY")
+    and the bot derives status from it, so a hardcoded date flips a fixture
+    from active to expired once it passes. Always use this instead.
+    """
+    from datetime import timedelta
+
+    from bot_app.timeutil import myanmar_now
+
+    return (myanmar_now() + timedelta(days=days)).strftime("%d.%m.%Y")
+
+
 def test_user_api_bootstrap_new_user(client, make_telegram_init_data, isolated_state):
     # Seed one configured server: the test env strips OUTLINE_API_URL_*,
     # so the settings fallback has no servers and bootstrap would return [].
@@ -109,7 +123,7 @@ def test_user_api_bootstrap_keys_from_persistent_registry_and_usage(client, make
     save_persistent_key(
         server_num="1",
         key_id="101",
-        name="Old User (777888111) 25.12.2026",
+        name=f"Old User (777888111) {_future_date()}",
         access_url="ss://cmVzdG9yZWRfa2V5QDEyNy4wLjAuMToxMDgw#OldKey",
         limit_bytes=50 * 1000**3,
         order_id="k_101",
@@ -225,7 +239,7 @@ def test_user_api_bootstrap_server_locations_follow_settings_not_hardcoded_ids(
         months_count=1,
         price_str="2,000 Ks",
         server_num="2",
-        expire_date="25.12.2026",
+        expire_date=_future_date(),
         vpn_key="ss://Y2hhY2hhMjA6c2cyQDEyNy4wLjAuMToxMDgw#SG2",
     )
     save_user_purchase_record(
@@ -236,7 +250,7 @@ def test_user_api_bootstrap_server_locations_follow_settings_not_hardcoded_ids(
         months_count=1,
         price_str="5,000 Ks",
         server_num="4",
-        expire_date="25.12.2026",
+        expire_date=_future_date(),
         vpn_key="ss://Y2hhY2hhMjA6anA0QDEyNy4wLjAuMToxMDgw#JP4",
     )
 
@@ -319,7 +333,7 @@ def test_format_user_key_handles_ultimate_and_unlimited():
         "plan_name": "Ultimate VIP Plan",
         "disp_gb": "500 GB",
         "server": "1",
-        "expire_date": "25.12.2026",
+        "expire_date": _future_date(),
         "vpn_key": "ss://test#ult",
     })
     assert ult["plan"] == "Ultimate"
@@ -330,7 +344,7 @@ def test_format_user_key_handles_ultimate_and_unlimited():
         "plan_name": "၁ လ စိတ်ကြိုက်သုံး (5 Device)",
         "disp_gb": "Unlimited Data",
         "server": "VIP",
-        "expire_date": "25.12.2026",
+        "expire_date": _future_date(),
         "vpn_key": "ss://test#unl",
     })
     assert unlim["quota"] == 0.0
@@ -475,7 +489,7 @@ def _seed_two_registry_keys(user_id):
     save_persistent_key(
         server_num="1",
         key_id="101",
-        name="Live Key 25.12.2026",
+        name=f"Live Key {_future_date()}",
         access_url="ss://bGl2ZWtleQ@127.0.0.1:1080",
         limit_bytes=50 * 1000**3,
         order_id="k_101",
@@ -484,7 +498,7 @@ def _seed_two_registry_keys(user_id):
     save_persistent_key(
         server_num="1",
         key_id="102",
-        name="Dead Key 25.12.2026",
+        name=f"Dead Key {_future_date()}",
         access_url="ss://ZGVhZGtleQ@127.0.0.1:1081",
         limit_bytes=50 * 1000**3,
         order_id="k_102",
@@ -560,7 +574,7 @@ def test_user_api_bootstrap_hides_deleted_key_without_registry_entry(client, mak
         months_count=1,
         price_str="2,000 Ks",
         server_num="1",
-        expire_date="25.12.2026",
+        expire_date=_future_date(),
         vpn_key="ss://ZGVhZA@203.0.113.5:9999",
     )
     # Live key: stored URL drifted (different userinfo, query suffix) but its
@@ -573,7 +587,7 @@ def test_user_api_bootstrap_hides_deleted_key_without_registry_entry(client, mak
         months_count=1,
         price_str="2,000 Ks",
         server_num="1",
-        expire_date="25.12.2026",
+        expire_date=_future_date(),
         vpn_key="ss://YWxpdmU@203.0.113.5:8888?outline=1",
     )
 
@@ -606,6 +620,13 @@ def test_user_api_bootstrap_recycled_port_does_not_save_deleted_key(client, make
     user_id = 555444336
     init_data = make_telegram_init_data(user_id=user_id, username="recycled_port_user")
 
+    # Distinct future dates per key, computed once so each record's name date
+    # always matches its expire_date field (the bot reads expiry from both).
+    d_deleted = _future_date(30)
+    d_live = _future_date(31)
+    d_server_live = _future_date(32)
+    d_other = _future_date(33)
+
     # Deleted key: port 8888 is live again, but under another user's key.
     save_user_purchase_record(
         chat_id=user_id,
@@ -615,8 +636,8 @@ def test_user_api_bootstrap_recycled_port_does_not_save_deleted_key(client, make
         months_count=1,
         price_str="2,000 Ks",
         server_num="1",
-        expire_date="19.12.2026",
-        vpn_key="ss://cmVjeWNsZWQ@203.0.113.5:8888#Htet (555444336) 19.12.2026",
+        expire_date=d_deleted,
+        vpn_key=f"ss://cmVjeWNsZWQ@203.0.113.5:8888#Htet (555444336) {d_deleted}",
     )
     # Live key: stored port/URL drifted, but its name (sans date) is live.
     save_user_purchase_record(
@@ -627,8 +648,8 @@ def test_user_api_bootstrap_recycled_port_does_not_save_deleted_key(client, make
         months_count=1,
         price_str="2,000 Ks",
         server_num="1",
-        expire_date="20.12.2026",
-        vpn_key="ss://bmFtZWQ@203.0.113.5:7777#Htet (555444336) (2) 20.12.2026",
+        expire_date=d_live,
+        vpn_key=f"ss://bmFtZWQ@203.0.113.5:7777#Htet (555444336) (2) {d_live}",
     )
 
     monkeypatch.setattr(
@@ -640,9 +661,9 @@ def test_user_api_bootstrap_recycled_port_does_not_save_deleted_key(client, make
         lambda servers, force=False: {
             "1": [
                 {"id": "55", "accessUrl": "ss://b2s@203.0.113.5:8888",
-                 "name": "Other User (111) 01.01.2027"},
+                 "name": f"Other User (111) {d_other}"},
                 {"id": "56", "accessUrl": "ss://eA@203.0.113.5:6666",
-                 "name": "Htet (555444336) (2) 25.12.2026"},
+                 "name": f"Htet (555444336) (2) {d_server_live}"},
             ]
         }
     )
