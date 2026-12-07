@@ -45,7 +45,6 @@ exactly like the Redis client did: reads return None, writes return
 False, locks return None — and callers fall back to the /tmp JSON files.
 """
 
-import json
 import time
 from datetime import datetime, timezone
 
