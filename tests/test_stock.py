@@ -103,7 +103,7 @@ def test_stock_available_uncapped_server_always_true(monkeypatch):
 
 
 def test_record_stock_sale_counts_only_capped_servers(monkeypatch):
-    fake = _use_fake_counter(monkeypatch)
+    _use_fake_counter(monkeypatch)
     assert stock.record_stock_sale("3", STARTER) == 25
     assert stock.record_stock_sale("3", STARTER) == 50
     assert stock.record_stock_sale("1", STARTER) is None  # uncapped: no write

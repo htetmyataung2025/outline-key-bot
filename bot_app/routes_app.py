@@ -43,7 +43,6 @@ from bot_app.config import PLANS, TELEGRAM_TOKEN
 from bot_app.helpers.rate_limit import client_ip_from_headers
 from bot_app.services.outline import (
     _parse_expiry_from_name,
-    get_server_display_name,
     get_server_label,
     get_usage_by_server,
 )

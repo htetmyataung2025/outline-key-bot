@@ -27,7 +27,7 @@ from bot_app.services.orders import (
 )
 from bot_app.services.outline import (
     _parse_expiry_from_name, fetch_key_from_server, get_configured_servers,
-    get_customer_summary_stats, get_server_display_name, get_server_label, get_servers_total_usage,
+    get_customer_summary_stats, get_server_label, get_servers_total_usage,
     search_users_by_query,
 )
 from bot_app.services.slips import record_audit_log, review_slip
@@ -637,7 +637,6 @@ def handle_all_messages(message):
             validity_days = int(code_info.get("validity_days", 1))
             mode = code_info.get("mode", "single")
             user_str_id = str(chat_id)
-            claimed_users = code_info.get("claimed_users", [])
 
             # လူအများခွဲသုံးစနစ် — Audit M17: load–modify–save ကို
             # per-code lock ဖြင့် ကာထားသည်။ Lock ရနေလျှင် "ထပ်ကြိုးစားပါ"

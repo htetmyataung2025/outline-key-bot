@@ -20,7 +20,7 @@ from bot_app.services.orders import (
     save_key_mapping, save_sale_transaction, save_user_purchase_record,
 )
 from bot_app.services.outline import (
-    create_outline_key, get_configured_servers, get_server_display_name, get_server_label,
+    create_outline_key, get_configured_servers, get_server_label,
     get_user_ultimate_keys, renew_or_create_unlimited_key, renew_specific_unlimited_key,
 )
 from bot_app.services.profiles import touch_user

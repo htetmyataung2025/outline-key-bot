@@ -12,7 +12,7 @@ from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.helpers.payment_text import get_payment_instruction_text
 from bot_app.keyboards import get_topup_amounts_keyboard
 from bot_app.services.ocr import NOT_A_SLIP_NOTICE_BOT, extract_slip_facts, resolve_slip_amount
-from bot_app.services.orders import load_all_users, save_user_id
+from bot_app.services.orders import save_user_id
 from bot_app.services.profiles import touch_user
 from bot_app.services.slips import get_slip_by_id, load_all_slips, record_slip, review_slip
 from bot_app.services.states import (
@@ -76,7 +76,6 @@ def handle_approve_topup(call):
         return
 
     parts = call.data.split("_")
-    target_chat_id = parts[2]
     amount = int(parts[3])
     topup_id = parts[4]
 

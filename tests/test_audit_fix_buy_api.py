@@ -18,7 +18,6 @@ import bot_app.routes_user as ru
 from bot_app.services import support_chat as sc
 from bot_app.services.billing import get_user_balance, update_user_balance
 from bot_app.services.orders import (
-    get_user_combined_purchase_records,
     save_redeem_codes,
     save_user_purchase_record,
 )
