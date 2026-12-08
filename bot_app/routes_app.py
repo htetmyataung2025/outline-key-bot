@@ -43,6 +43,7 @@ from bot_app.config import PLANS, TELEGRAM_TOKEN
 from bot_app.helpers.rate_limit import client_ip_from_headers
 from bot_app.services.outline import (
     _parse_expiry_from_name,
+    get_configured_servers,
     get_server_label,
     get_usage_by_server,
 )
@@ -386,7 +387,22 @@ def list_plans():
             "manual": bool(p.get("manual", False)),
         })
     plans.sort(key=lambda item: item["price_ks"])
-    return jsonify({"currency": "Ks", "plans": plans}), 200
+
+    # Bot Update #26: serve the configured servers so the Android app
+    # can offer them without an app update — the app reads "servers"
+    # (id + label) and falls back to its built-in list when the array
+    # is empty. Best-effort: a settings failure must never break the
+    # plans response.
+    servers = []
+    try:
+        for srv in get_configured_servers():
+            sid = str(srv.get("id") or "").strip()
+            if sid:
+                servers.append({"id": sid, "label": get_server_label(sid)})
+    except Exception:
+        servers = []
+
+    return jsonify({"currency": "Ks", "plans": plans, "servers": servers}), 200
 
 
 @app_bp.route("/key-detail", methods=["POST"])
