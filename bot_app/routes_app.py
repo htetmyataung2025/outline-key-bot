@@ -736,7 +736,6 @@ from bot_app.services.orders import (
 )
 from bot_app.services.outline import (
     create_outline_key,
-    get_configured_servers,
     get_user_ultimate_keys,
     renew_specific_unlimited_key,
 )
