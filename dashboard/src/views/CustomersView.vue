@@ -617,7 +617,6 @@ defineExpose({ loadData: loadCustomers })
   gap: 8px;
   padding: 9px 14px;
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 10px;
   color: var(--text-2);
@@ -643,7 +642,6 @@ defineExpose({ loadData: loadCustomers })
 .stat-chip--readonly:hover {
   border-color: var(--border);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
 
 .chip-icon {
@@ -754,7 +752,6 @@ defineExpose({ loadData: loadCustomers })
 /* ── Table shell ────────────────────────────────────────────────── */
 .table-wrap {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
@@ -885,7 +882,7 @@ defineExpose({ loadData: loadCustomers })
 }
 
 .spent-val {
-  color: #dc2626;
+  color: #f87171;
   font-weight: 600;
   font-size: 13.5px;
 }
@@ -904,7 +901,7 @@ defineExpose({ loadData: loadCustomers })
 }
 
 .points-chip {
-  color: #d97706;
+  color: #f59e0b;
   font-weight: 700;
   font-size: 13px;
 }
@@ -1009,7 +1006,7 @@ defineExpose({ loadData: loadCustomers })
 .deduct-warning {
   margin: -4px 0 12px 120px;
   font-size: 12.5px;
-  color: #dc2626;
+  color: #f87171;
 }
 /* ── Medium column: drop the secondary columns ──────────────────── */
 @container cust (max-width: 980px) {
@@ -1056,7 +1053,6 @@ defineExpose({ loadData: loadCustomers })
     padding: 14px;
     min-height: 0;
     background: var(--surface);
-  box-shadow: var(--shadow-card);
     border: 1px solid var(--border);
     border-radius: 10px;
   }

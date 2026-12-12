@@ -930,7 +930,6 @@ onMounted(() => {
 
 .server-card {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 10px;
 }
@@ -945,7 +944,7 @@ onMounted(() => {
 .server-num-badge {
   font-size: 11px;
   font-weight: 700;
-  background: rgba(124, 58, 237, 0.15);
+  background: rgba(16, 185, 129, 0.15);
   color: var(--accent);
   padding: 2px 6px;
   border-radius: 4px;
@@ -975,7 +974,7 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   padding-top: 8px;
-  border-top: 1px solid rgba(76, 29, 149, 0.06);
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
 }
 
 .test-result {
@@ -1038,7 +1037,6 @@ onMounted(() => {
 /* Settings Card */
 .settings-card {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 10px;
   max-width: 640px;
@@ -1078,7 +1076,6 @@ onMounted(() => {
 
 .plan-card {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 10px;
 }
@@ -1113,7 +1110,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   padding-top: 8px;
-  border-top: 1px solid rgba(76, 29, 149, 0.06);
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
 }
 
 .switch-toggle-wrap {

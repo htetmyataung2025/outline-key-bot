@@ -389,7 +389,6 @@ defineExpose({ loadData: loadPurchases })
 
 .summary-card {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 14px 16px;
@@ -456,7 +455,7 @@ defineExpose({ loadData: loadPurchases })
 .window-chip.active {
   border-color: var(--accent);
   color: var(--accent);
-  background: rgba(124, 58, 237, 0.12);
+  background: rgba(16, 185, 129, 0.12);
   font-weight: 600;
 }
 
@@ -473,7 +472,6 @@ defineExpose({ loadData: loadPurchases })
 /* ── Purchases table ────────────────────────────────────────────── */
 .purchases-table {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
@@ -765,7 +763,6 @@ defineExpose({ loadData: loadPurchases })
     gap: 4px 10px;
     padding: 12px;
     background: var(--surface);
-  box-shadow: var(--shadow-card);
     border: 1px solid var(--border);
     border-radius: 10px;
   }

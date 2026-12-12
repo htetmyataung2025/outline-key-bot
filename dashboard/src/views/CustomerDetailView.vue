@@ -614,7 +614,6 @@ defineExpose({ loadData: loadDetail })
 /* ── Left: account info ─────────────────────────────────────────── */
 .info-panel {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 24px 20px;
@@ -790,7 +789,6 @@ defineExpose({ loadData: loadDetail })
 /* ── Right: records ─────────────────────────────────────────────── */
 .records-panel {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 8px 20px 20px;
@@ -941,12 +939,12 @@ defineExpose({ loadData: loadDetail })
 }
 
 .text-amber {
-  color: #d97706;
+  color: #f59e0b;
   font-weight: 600;
 }
 
 .text-red {
-  color: #dc2626;
+  color: #f87171;
   font-weight: 600;
 }
 
@@ -984,7 +982,7 @@ defineExpose({ loadData: loadDetail })
 .deduct-warning {
   margin: -4px 0 12px 120px;
   font-size: 12.5px;
-  color: #dc2626;
+  color: #f87171;
 }
 
 /* ── Mobile: stack panels, trim padding ─────────────────────────── */

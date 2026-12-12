@@ -2,7 +2,7 @@
 // available, so we derive a stable initial + gradient from the chat_id/name).
 
 const GRADIENTS = [
-  ['#7c3aed', '#5b21b6'],
+  ['#10b981', '#059669'],
   ['#3b82f6', '#2563eb'],
   ['#8b5cf6', '#6d28d9'],
   ['#f59e0b', '#d97706'],

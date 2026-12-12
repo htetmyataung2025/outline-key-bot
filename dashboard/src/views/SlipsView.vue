@@ -377,7 +377,6 @@ defineExpose({ loadData: loadSlips })
 /* ── Compact slips table ────────────────────────────────────────── */
 .slips-table {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
@@ -698,7 +697,6 @@ defineExpose({ loadData: loadSlips })
     gap: 6px 10px;
     padding: 12px;
     background: var(--surface);
-  box-shadow: var(--shadow-card);
     border: 1px solid var(--border);
     border-radius: 10px;
   }
