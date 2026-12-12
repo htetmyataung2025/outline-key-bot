@@ -67,7 +67,9 @@ from bot_app.services.leaderboard import build_leaderboard
 from bot_app.services.points import load_all_points
 from bot_app.services.profiles import load_all_profiles
 from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_amount_and_tx_from_bytes, resolve_slip_amount
-from bot_app.services.slips import load_all_slips, record_slip
+from bot_app.services.slips import (
+    DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
+)
 from bot_app.timeutil import myanmar_now
 
 user_bp = Blueprint("user_bp", __name__, url_prefix="/api/user")
@@ -1164,6 +1166,19 @@ def upload_topup_slip():
     unverified = bool(file_bytes and not probable and force_slip)
     selected_amount = amount
     amount, amount_status = resolve_slip_amount(amount, ocr_amount)
+    # Bot Update #33: the same receipt (or the same amount within 15
+    # minutes) re-submitted while the first slip is still PENDING gets
+    # no new record and no second admin alert.
+    pending_dup = find_pending_duplicate(uid, amount, tx_ref=tx_ref)
+    if pending_dup is not None:
+        return jsonify({
+            "success": False,
+            "error": "duplicate_pending",
+            "message": DUPLICATE_PENDING_MESSAGE,
+            "slip_id": pending_dup.get("id"),
+            "status": "PENDING",
+            "amount": pending_dup.get("amount"),
+        }), 400
     amount_note = ""
     if unverified:
         amount_note = (
@@ -1255,6 +1270,18 @@ def upload_topup_slip():
         selected_amount=selected_amount,
         unverified_photo=unverified,
     )
+
+    if slip_record.get("duplicate_pending"):
+        # Bot Update #33 race backstop: another intake recorded the
+        # same customer's slip between the guard check and this record.
+        return jsonify({
+            "success": False,
+            "error": "duplicate_pending",
+            "message": DUPLICATE_PENDING_MESSAGE,
+            "slip_id": slip_record.get("id"),
+            "status": "PENDING",
+            "amount": slip_record.get("amount"),
+        }), 400
 
     # Notify customer in Telegram chat so they have a receipt ID record even after closing Mini App
     correct_note = ""

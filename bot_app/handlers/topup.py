@@ -14,7 +14,9 @@ from bot_app.keyboards import get_topup_amounts_keyboard
 from bot_app.services.ocr import NOT_A_SLIP_NOTICE_BOT, extract_slip_facts, resolve_slip_amount
 from bot_app.services.orders import save_user_id
 from bot_app.services.profiles import touch_user
-from bot_app.services.slips import get_slip_by_id, load_all_slips, record_slip, review_slip
+from bot_app.services.slips import (
+    find_pending_duplicate, get_slip_by_id, load_all_slips, record_slip, review_slip,
+)
 from bot_app.services.states import (
     get_broadcast_state, get_slip_gate_state,
     get_topup_state, set_admin_reject_state, set_broadcast_state, set_custom_topup_state, set_slip_gate_state, set_topup_state,
@@ -222,6 +224,18 @@ def _unique_slip_id(candidate):
             return new_id
 
 
+def _duplicate_pending_reply(slip):
+    """Bot Update #33: the customer re-sent a slip that is already in
+    the review queue — point at the original instead of queueing (and
+    alerting) a second copy."""
+    return (
+        "⏳ <b>တင်ပြီးသား စလစ် စစ်ဆေးနေဆဲပါ ခင်ဗျာ</b>\n\n"
+        f"🧾 <b>Top-Up ID:</b> <code>{slip.get('id')}</code>\n\n"
+        f"💵 <b>ငွေပမာဏ:</b> {int(slip.get('amount', 0) or 0):,} MMK\n\n"
+        "ထပ်တင်စရာမလိုပါ — စစ်ဆေးပြီးတာနဲ့ Wallet ထဲ ထည့်ပေးပါမယ် ခင်ဗျာ။"
+    )
+
+
 def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
                          topup_id, tx_ref, tx_ref_full, ocr_amount, photo_file_id,
                          unverified=False, reply_message=None):
@@ -239,6 +253,20 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
     # Audit M1: only a plausible OCR amount wins; an implausible read
     # keeps the selection and is flagged for human review below.
     topup_amt, amount_status = resolve_slip_amount(selected_amt, ocr_amount)
+    # Bot Update #33: the same receipt (or the same amount within 15
+    # minutes) re-submitted while the first slip is still PENDING gets
+    # no new record and no second admin alert — the customer is told
+    # the original is being checked.
+    pending_dup = find_pending_duplicate(
+        chat_id, topup_amt, tx_ref_full=tx_ref_full, tx_ref=tx_ref
+    )
+    if pending_dup is not None:
+        dup_msg = _duplicate_pending_reply(pending_dup)
+        if reply_message is not None:
+            bot.reply_to(reply_message, dup_msg, parse_mode="HTML")
+        else:
+            bot.send_message(chat_id, dup_msg, parse_mode="HTML")
+        return
     amount_note = ""
     if unverified:
         amount_note = (
@@ -302,6 +330,15 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         selected_amount=selected_amt,
         unverified_photo=unverified,
     )
+    if recorded.get("duplicate_pending"):
+        # Bot Update #33 race backstop: another intake recorded the
+        # same customer's slip between the guard check and this record.
+        dup_msg = _duplicate_pending_reply(recorded)
+        if reply_message is not None:
+            bot.reply_to(reply_message, dup_msg, parse_mode="HTML")
+        else:
+            bot.send_message(chat_id, dup_msg, parse_mode="HTML")
+        return
     if recorded.get("duplicate_of_existing"):
         # Audit C2 backstop (a race with another intake between the
         # unique-id check and this record): the slip was already

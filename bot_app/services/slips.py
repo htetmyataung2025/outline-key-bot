@@ -2,6 +2,8 @@
 
 import json
 import os
+from datetime import datetime, timedelta
+
 from bot_app.timeutil import myanmar_now
 
 from bot_app.extensions import bot
@@ -30,6 +32,81 @@ def save_all_slips(slips: dict):
             json.dump(slips, f, indent=2)
     except Exception:
         pass
+
+
+# Bot Update #33: duplicate-slip guard. A customer re-submitting the
+# same receipt while the first copy is still PENDING used to create a
+# brand-new pending slip (and a fresh admin alert) every time —
+# duplicate detection only ran at agent-review time (2026-12-12: one
+# 3,000 Ks KBZ slip submitted four times, four pending records).
+# Intakes now ask find_pending_duplicate() BEFORE alerting admins, and
+# record_slip() itself refuses a second pending record as a race
+# backstop. The customer is told immediately that the slip they
+# already sent is being checked.
+DUPLICATE_PENDING_MESSAGE = (
+    "တင်ပြီးသား စလစ် စစ်ဆေးနေဆဲပါ ခင်ဗျာ၊ ထပ်တင်စရာမလိုပါ။ "
+    "စစ်ဆေးပြီးတာနဲ့ Wallet ထဲ ထည့်ပေးပါမယ် ခင်ဗျာ။"
+)
+DUPLICATE_AMOUNT_WINDOW_MINUTES = 15
+
+
+def _same_transaction(tx_ref_full: str, tx_ref: str, slip: dict) -> bool:
+    """True when the incoming OCR reference is the stored slip's payment.
+
+    Full references decide when both sides have one (audit M5: two
+    different payments can share their last six digits). Otherwise the
+    last-6 decides — app / Mini App slips never store a full reference,
+    and this check only ever compares against the SAME customer's
+    pending slip, so a last-6 match means the same receipt sent again.
+    """
+    stored_full = (slip.get("extracted_tx_ref") or "").strip()
+    if tx_ref_full and stored_full:
+        return tx_ref_full == stored_full
+    stored_last6 = (slip.get("extracted_tx_id") or "").strip()
+    return bool(tx_ref) and tx_ref == stored_last6
+
+
+def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="") -> dict | None:
+    """Bot Update #33: the customer's still-PENDING slip that makes a
+    new submission a duplicate, or ``None``.
+
+    A submission is a duplicate when the same customer already has a
+    PENDING slip that is either the same payment (same transaction
+    reference, any age — it is still being checked) or the same amount
+    submitted within the last ``DUPLICATE_AMOUNT_WINDOW_MINUTES``
+    minutes (the re-tap / re-send case OCR read no reference from).
+    Once that slip is approved or rejected, new submissions flow
+    normally again, so a genuine second payment is only ever delayed
+    until the first one is reviewed. Admins are exempt so the owner
+    can test freely.
+    """
+    from bot_app.config import ADMIN_CHAT_IDS
+
+    if str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]:
+        return None
+    tx_ref_full = (tx_ref_full or "").strip()
+    tx_ref = (tx_ref or "").strip()
+    now = myanmar_now()
+    for slip in load_all_slips().values():
+        if str(slip.get("chat_id")) != str(chat_id):
+            continue
+        if str(slip.get("status", "")).upper() != "PENDING":
+            continue
+        if _same_transaction(tx_ref_full, tx_ref, slip):
+            return slip
+        if int(slip.get("amount", 0) or 0) != int(amount or 0):
+            continue
+        try:
+            created = datetime.strptime(
+                str(slip.get("created_at") or ""), "%Y-%m-%d %H:%M:%S"
+            )
+        except ValueError:
+            # Age unreadable, but the slip IS pending — still being
+            # checked, so the duplicate reply stays truthful.
+            return slip
+        if now - created <= timedelta(minutes=DUPLICATE_AMOUNT_WINDOW_MINUTES):
+            return slip
+    return None
 
 
 def record_slip(
@@ -61,6 +138,22 @@ def record_slip(
         duplicate = dict(existing)
         duplicate["duplicate_of_existing"] = True
         return duplicate
+    # Bot Update #33 backstop: a NEW slip id that duplicates the same
+    # customer's still-PENDING slip is not recorded — the intakes check
+    # first and reply before alerting admins; this catches intake
+    # races (double-tap, bot + app at once). A still-PENDING record
+    # under the SAME id keeps the overwrite behaviour above, so it is
+    # excluded here. The existing pending record is returned unchanged,
+    # flagged on the returned dict only.
+    if existing is None:
+        pending_dup = find_pending_duplicate(
+            chat_id, amount,
+            tx_ref_full=extracted_tx_ref, tx_ref=extracted_tx_id,
+        )
+        if pending_dup is not None:
+            duplicate = dict(pending_dup)
+            duplicate["duplicate_pending"] = True
+            return duplicate
     now = myanmar_now()
     slip_record = {
         "id": str(slip_id),

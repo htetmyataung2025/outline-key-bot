@@ -279,7 +279,10 @@ def test_m5_extract_transaction_ref_returns_full_reference():
 def test_m5_same_last6_different_refs_are_not_duplicates(isolated_state):
     record_slip(slip_id="M5-A", chat_id=CUSTOMER_ID, amount=5000,
                 extracted_tx_id="123456", extracted_tx_ref="99123456")
-    record_slip(slip_id="M5-B", chat_id=CUSTOMER_ID, amount=5000,
+    # Bot Update #33: a second same-amount pending slip from the same
+    # customer is refused at intake, so the reachable same-customer
+    # case carries a different amount.
+    record_slip(slip_id="M5-B", chat_id=CUSTOMER_ID, amount=7000,
                 extracted_tx_id="123456", extracted_tx_ref="88123456")
     pending = {s["id"]: s for s in pending_slips_for_agent()}
     assert pending["M5-A"]["tx_duplicate"] is False

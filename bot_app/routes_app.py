@@ -746,7 +746,9 @@ from bot_app.services.points import (
     try_claim,
 )
 from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_amount_and_tx_from_bytes, resolve_slip_amount
-from bot_app.services.slips import load_all_slips, record_slip
+from bot_app.services.slips import (
+    DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
+)
 from bot_app.timeutil import myanmar_now as _mm_now
 
 
@@ -808,6 +810,19 @@ def app_topup():
     unverified = bool(file_bytes and not probable and force_slip)
     selected_amount = amount
     amount, amount_status = resolve_slip_amount(amount, ocr_amount)
+    # Bot Update #33: the same receipt (or the same amount within 15
+    # minutes) re-submitted while the first slip is still PENDING gets
+    # no new record and no second admin alert.
+    pending_dup = find_pending_duplicate(chat_id, amount, tx_ref=tx_ref)
+    if pending_dup is not None:
+        return jsonify({
+            "success": False,
+            "error": "duplicate_pending",
+            "message": DUPLICATE_PENDING_MESSAGE,
+            "slip_id": pending_dup.get("id"),
+            "status": "PENDING",
+            "amount": pending_dup.get("amount"),
+        }), 400
     amount_note = ""
     if unverified:
         amount_note = (
@@ -870,7 +885,7 @@ def app_topup():
             if not captured_file_id and getattr(sent, "photo", None):
                 captured_file_id = sent.photo[-1].file_id
 
-    record_slip(
+    recorded = record_slip(
         slip_id=slip_id,
         chat_id=chat_id,
         amount=amount,
@@ -885,6 +900,17 @@ def app_topup():
         selected_amount=selected_amount,
         unverified_photo=unverified,
     )
+    if recorded.get("duplicate_pending"):
+        # Bot Update #33 race backstop: another intake recorded the
+        # same customer's slip between the guard check and this record.
+        return jsonify({
+            "success": False,
+            "error": "duplicate_pending",
+            "message": DUPLICATE_PENDING_MESSAGE,
+            "slip_id": recorded.get("id"),
+            "status": "PENDING",
+            "amount": recorded.get("amount"),
+        }), 400
     return jsonify({
         "success": True,
         "slip_id": slip_id,

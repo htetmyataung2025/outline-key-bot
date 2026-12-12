@@ -11,7 +11,9 @@ import pytest
 
 from bot_app.services import support_chat as sc
 from bot_app.services.billing import get_user_balance
-from bot_app.services.slips import get_slip_by_id, record_slip
+from bot_app.services.slips import (
+    get_slip_by_id, load_all_slips, record_slip, save_all_slips,
+)
 
 UID = 555000333
 SECRET = {"X-Support-Agent-Secret": "test-secret"}
@@ -37,7 +39,13 @@ def test_pending_lists_slips_with_duplicate_flag(client, isolated_state,
                                                  monkeypatch):
     monkeypatch.setenv("SUPPORT_AGENT_SECRET", "test-secret")
     record_slip("S1", UID, 5000, file_id="f1", extracted_tx_id="111222")
-    record_slip("S2", UID, 5000, file_id="f2", extracted_tx_id="111222")
+    # Bot Update #33 refuses a second same-customer duplicate at
+    # intake; seed S2 straight into the store to stand for a record
+    # queued before the guard existed — the agent flag must still
+    # catch it.
+    slips = load_all_slips()
+    slips["S2"] = dict(slips["S1"], id="S2", file_id="f2")
+    save_all_slips(slips)
     record_slip("S3", UID, 3000, file_id="f3", extracted_tx_id="999888")
     resp = client.get(PENDING, headers=SECRET)
     assert resp.status_code == 200
