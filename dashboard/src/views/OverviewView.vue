@@ -452,7 +452,7 @@ defineExpose({
   justify-content: space-between;
   align-items: flex-end;
   margin-bottom: 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(76, 29, 149, 0.09);
   padding-bottom: 12px;
 }
 
@@ -511,8 +511,8 @@ defineExpose({
   align-items: center;
   gap: 5px;
   padding: 6px 11px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.06);
+  border: 1px solid rgba(76, 29, 149, 0.12);
   border-radius: 7px;
   color: var(--text-2);
   font-size: 12px;
@@ -522,7 +522,7 @@ defineExpose({
 }
 
 .btn-secondary:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.12);
   color: var(--text-1);
 }
 
@@ -599,6 +599,7 @@ defineExpose({
 
 .kpi-card {
   background: var(--surface);
+  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px 18px;
@@ -619,7 +620,7 @@ defineExpose({
 
 .kpi-card:hover {
   background: var(--surface-hover);
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(76, 29, 149, 0.19);
 }
 
 .kpi-alert {
@@ -740,8 +741,8 @@ defineExpose({
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-3);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.06);
+  border: 1px solid rgba(76, 29, 149, 0.12);
   padding: 1px 6px;
   border-radius: 6px;
 }
@@ -760,6 +761,7 @@ defineExpose({
 
 .node-row-card {
   background: var(--surface);
+  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 15px 16px;
@@ -777,7 +779,7 @@ defineExpose({
 
 .node-row-card:hover {
   background: var(--surface-hover);
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(76, 29, 149, 0.17);
 }
 
 .node-row-card.offline {
@@ -798,8 +800,8 @@ defineExpose({
 }
 
 .flag-badge {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.06);
+  border: 1px solid rgba(76, 29, 149, 0.12);
   font-size: 11px;
   font-weight: 700;
   padding: 2px 5px;
@@ -839,9 +841,9 @@ defineExpose({
 }
 
 .node-status-tag.online {
-  background: rgba(16, 185, 129, 0.1);
-  color: var(--accent);
-  border: 1px solid rgba(16, 185, 129, 0.25);
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
 .node-status-tag.offline {
@@ -863,7 +865,7 @@ defineExpose({
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   background: rgba(0, 0, 0, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(76, 29, 149, 0.06);
   border-radius: 7px;
   padding: 6px 10px;
 }
@@ -947,6 +949,7 @@ defineExpose({
 
 .panel-card {
   background: var(--surface);
+  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
@@ -994,8 +997,8 @@ defineExpose({
   justify-content: space-between;
   width: 100%;
   padding: 7px 9px;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(76, 29, 149, 0.03);
+  border: 1px solid rgba(76, 29, 149, 0.09);
   border-radius: 7px;
   color: var(--text-2);
   font-size: 11.5px;
@@ -1005,9 +1008,9 @@ defineExpose({
 }
 
 .quick-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(76, 29, 149, 0.09);
   color: var(--text-1);
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(76, 29, 149, 0.17);
 }
 
 .quick-btn-left {

@@ -567,7 +567,7 @@ defineExpose({
                 :height="6"
                 :border-radius="3"
                 :color="usageColor(k)"
-                rail-color="rgba(255, 255, 255, 0.06)"
+                rail-color="rgba(76, 29, 149, 0.09)"
               />
               <span class="usage-text font-mono" :class="usageClass(k)">
                 {{ usageText(k) }}
@@ -786,7 +786,7 @@ defineExpose({
             type="circle"
             :percentage="usagePercent(detailKey)"
             :color="usageColor(detailKey)"
-            rail-color="rgba(255, 255, 255, 0.08)"
+            rail-color="rgba(76, 29, 149, 0.12)"
             :stroke-width="8"
             :offset-degree="0"
           >
@@ -802,7 +802,7 @@ defineExpose({
             type="circle"
             :percentage="0"
             color="#10b981"
-            rail-color="rgba(255, 255, 255, 0.08)"
+            rail-color="rgba(76, 29, 149, 0.12)"
             :stroke-width="8"
           >
             <div class="kd-gauge-inner">
@@ -949,6 +949,7 @@ defineExpose({
 
 .key-card {
   background: var(--surface);
+  box-shadow: var(--shadow-card);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 16px;
@@ -1246,8 +1247,8 @@ defineExpose({
   margin-top: 12px;
   padding: 10px 12px;
   text-align: left;
-  background: rgba(16, 185, 129, 0.06);
-  border: 1px solid rgba(16, 185, 129, 0.22);
+  background: rgba(124, 58, 237, 0.06);
+  border: 1px solid rgba(124, 58, 237, 0.22);
   border-radius: 10px;
 }
 
@@ -1279,7 +1280,7 @@ defineExpose({
 .topup-chip.active {
   border-color: var(--accent);
   color: var(--accent);
-  background: rgba(16, 185, 129, 0.12);
+  background: rgba(124, 58, 237, 0.12);
   font-weight: 600;
 }
 

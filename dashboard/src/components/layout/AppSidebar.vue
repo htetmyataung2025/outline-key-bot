@@ -113,8 +113,8 @@ function navigate(path: string) {
 <style scoped>
 .app-sidebar {
   width: 250px;
-  background: rgba(13, 19, 34, 0.95);
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.72);
+  border-right: 1px solid rgba(76, 29, 149, 0.12);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -186,16 +186,16 @@ function navigate(path: string) {
 }
 
 .nav-item:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(76, 29, 149, 0.06);
   color: var(--text-1);
-  border-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(76, 29, 149, 0.09);
 }
 
 .nav-item.active {
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(16, 185, 129, 0.04) 100%);
+  background: linear-gradient(90deg, rgba(124, 58, 237, 0.16) 0%, rgba(124, 58, 237, 0.04) 100%);
   color: var(--accent);
-  border: 1px solid rgba(16, 185, 129, 0.25);
-  box-shadow: 0 0 16px rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(124, 58, 237, 0.25);
+  box-shadow: 0 0 16px rgba(124, 58, 237, 0.08);
 }
 
 .nav-icon-wrap {
@@ -305,12 +305,12 @@ function navigate(path: string) {
   flex-direction: column;
   gap: 10px;
   padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid rgba(76, 29, 149, 0.09);
 }
 
 .footer-card {
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(76, 29, 149, 0.03);
+  border: 1px solid rgba(76, 29, 149, 0.09);
   border-radius: 9px;
   padding: 10px 12px;
   display: flex;
@@ -365,8 +365,8 @@ function navigate(path: string) {
   justify-content: center;
   gap: 8px;
   padding: 8px;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(76, 29, 149, 0.03);
+  border: 1px solid rgba(76, 29, 149, 0.09);
   border-radius: 8px;
   color: var(--text-4);
   font-size: 11px;
@@ -377,9 +377,9 @@ function navigate(path: string) {
 }
 
 .collapse-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(76, 29, 149, 0.09);
   color: var(--text-2);
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(76, 29, 149, 0.17);
 }
 
 .collapsed .collapse-toggle-btn {

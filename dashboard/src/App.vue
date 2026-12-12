@@ -8,7 +8,6 @@ import {
   NCard,
   NInput,
   NButton,
-  darkTheme,
 } from 'naive-ui'
 import { KeyOutline, LockClosedOutline, PersonOutline } from '@vicons/ionicons5'
 import { themeOverrides } from '@/theme'
@@ -229,7 +228,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <NConfigProvider :theme="darkTheme" :theme-overrides="themeOverrides">
+  <NConfigProvider :theme-overrides="themeOverrides">
     <NMessageProvider>
       <NDialogProvider>
         <div class="app-layout">
@@ -359,11 +358,11 @@ body {
   background: var(--bg);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(76, 29, 149, 0.17);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(76, 29, 149, 0.26);
 }
 </style>
 
@@ -374,8 +373,8 @@ body {
   flex-direction: column;
   background-color: var(--bg);
   background-image:
-    radial-gradient(at 15% 15%, rgba(16, 185, 129, 0.04) 0px, transparent 45%),
-    radial-gradient(at 85% 85%, rgba(14, 165, 233, 0.04) 0px, transparent 45%);
+    radial-gradient(at 15% 15%, rgba(124, 58, 237, 0.08) 0px, transparent 45%),
+    radial-gradient(at 85% 85%, rgba(167, 139, 250, 0.12) 0px, transparent 45%);
 }
 
 .layout-main {

@@ -67,10 +67,10 @@ function navigate(path: string) {
   left: 0;
   right: 0;
   height: 56px;
-  background: rgba(13, 19, 31, 0.95);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid rgba(76, 29, 149, 0.12);
   display: flex;
   align-items: center;
   justify-content: space-around;

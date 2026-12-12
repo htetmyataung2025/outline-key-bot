@@ -152,10 +152,10 @@ onUnmounted(() => {
 <style scoped>
 .app-header {
   height: 60px;
-  background: rgba(13, 19, 34, 0.92);
+  background: rgba(255, 255, 255, 0.85);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(76, 29, 149, 0.12);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -171,7 +171,7 @@ onUnmounted(() => {
     padding: 0 12px;
     /* Solid background: the translucent + blurred header lets scrolling
        cards bleed through, which reads as a hazy navbar on mobile. */
-    background: #0d1322;
+    background: #fbfafe;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -188,8 +188,8 @@ onUnmounted(() => {
   width: 34px;
   height: 34px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(76, 29, 149, 0.12);
+  background: rgba(76, 29, 149, 0.045);
   color: var(--text-3);
   display: flex;
   align-items: center;
@@ -199,9 +199,9 @@ onUnmounted(() => {
 }
 
 .sidebar-toggle-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.12);
   color: var(--text-1);
-  border-color: rgba(255, 255, 255, 0.15);
+  border-color: rgba(76, 29, 149, 0.21);
 }
 
 .toggle-icon {
@@ -218,8 +218,8 @@ onUnmounted(() => {
 .logo-badge {
   width: 32px;
   height: 32px;
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.25) 0%, rgba(6, 182, 212, 0.15) 100%);
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.25) 0%, rgba(167, 139, 250, 0.15) 100%);
+  border: 1px solid rgba(124, 58, 237, 0.35);
   border-radius: 8px;
   display: flex;
   align-items: center;
@@ -256,8 +256,8 @@ onUnmounted(() => {
   font-size: 11px;
   font-weight: 700;
   color: var(--accent);
-  background: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.25);
+  background: rgba(124, 58, 237, 0.12);
+  border: 1px solid rgba(124, 58, 237, 0.25);
   padding: 1px 4px;
   border-radius: 4px;
 }
@@ -279,8 +279,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(16, 185, 129, 0.08);
-  border: 1px solid rgba(16, 185, 129, 0.25);
+  background: rgba(124, 58, 237, 0.08);
+  border: 1px solid rgba(124, 58, 237, 0.25);
   padding: 3px 8px;
   border-radius: 16px;
   transition: border-color 0.2s ease, background 0.2s ease;
@@ -315,9 +315,9 @@ onUnmounted(() => {
 }
 
 @keyframes pulse {
-  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
-  70% { transform: scale(1); box-shadow: 0 0 0 4px rgba(16, 185, 129, 0); }
-  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(124, 58, 237, 0.7); }
+  70% { transform: scale(1); box-shadow: 0 0 0 4px rgba(124, 58, 237, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(124, 58, 237, 0); }
 }
 
 .status-label {
@@ -331,8 +331,8 @@ onUnmounted(() => {
   display: none;
   align-items: center;
   gap: 6px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.045);
+  border: 1px solid rgba(76, 29, 149, 0.12);
   padding: 4px 8px;
   border-radius: 7px;
   font-size: 11.5px;
@@ -362,8 +362,8 @@ onUnmounted(() => {
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(76, 29, 149, 0.12);
+  background: rgba(76, 29, 149, 0.045);
   color: var(--text-3);
   display: flex;
   align-items: center;
@@ -373,9 +373,9 @@ onUnmounted(() => {
 }
 
 .action-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(76, 29, 149, 0.12);
   color: var(--text-1);
-  border-color: rgba(255, 255, 255, 0.15);
+  border-color: rgba(76, 29, 149, 0.21);
 }
 
 .action-icon-btn.danger:hover {
