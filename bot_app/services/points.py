@@ -71,30 +71,27 @@ def _default_record() -> dict:
 
 # ── Storage ─────────────────────────────────────────────────────────────────
 def load_all_points() -> dict:
-    data = redis_get("points_data")
-    local_data = {}
+    """KV (Supabase) is the single source of truth in production.
+
+    Bot Update #34: the old higher-balance-wins merge with the per-instance
+    /tmp file resurrected spent points — after a redeem deducted 5,000 in
+    KV, another warm instance whose local file still held the old balance
+    merged it back and re-saved it, refunding the redemption. The local
+    file is now only a dev/test fallback when no KV is configured; when KV
+    is configured but unreachable we return {} rather than stale balances.
+    """
+    if kv_configured():
+        data = redis_get("points_data")
+        return data if isinstance(data, dict) else {}
+
     if os.path.exists(POINTS_FILE):
         try:
             with open(POINTS_FILE, "r") as f:
                 local_data = json.load(f)
+            if isinstance(local_data, dict):
+                return local_data
         except Exception:
             pass
-
-    if data is not None and isinstance(data, dict):
-        if local_data:
-            merged = False
-            for k, v in local_data.items():
-                if k not in data or (v.get("points", 0) > data[k].get("points", 0)):
-                    data[k] = {**data.get(k, {}), **v}
-                    merged = True
-            if merged:
-                save_all_points(data)
-        return data
-
-    if local_data:
-        save_all_points(local_data)
-        return local_data
-
     return {}
 
 

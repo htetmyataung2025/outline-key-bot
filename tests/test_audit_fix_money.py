@@ -401,7 +401,11 @@ def test_redeem_lock_busy_returns_error(isolated_state, monkeypatch):
 def test_redeem_lock_unreachable_fails_closed(isolated_state, monkeypatch):
     P.credit_points(UID, 10000, "topup")
     monkeypatch.setattr(P, "redis_set_nx", lambda *a, **k: None)
+    # Bot Update #34: KV is authoritative when configured, so the seeded
+    # balance must be served from KV, not the local file.
+    seeded = P.load_all_points()
     monkeypatch.setattr(P, "kv_configured", lambda: True)
+    monkeypatch.setattr(P, "redis_get", lambda key: seeded)
     res = P.redeem_starter(UID)
     assert res["ok"] is False and res["error"] == "service_unavailable"
     assert P.get_points(UID)["points"] == 10000
