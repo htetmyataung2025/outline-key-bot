@@ -120,8 +120,9 @@ class _Resp:
 
 
 def test_extend_key_with_data_topup(client, make_telegram_init_data, monkeypatch):
-    """add_gb > 0 raises the Outline lifetime cap to (used + add_gb) — the same
-    carry-over rule as the Ultimate renewal — and persists the new limit."""
+    """add_gb > 0 raises the Outline lifetime cap to max(old limit, used) +
+    add_gb (Bot Update #35) — leftover quota carries over, the same rule as
+    the Ultimate renewal — and persists the new limit."""
     init_data = make_telegram_init_data(user_id=ADMIN_ID)
     headers = {"X-Telegram-Init-Data": init_data}
 
@@ -144,7 +145,8 @@ def test_extend_key_with_data_topup(client, make_telegram_init_data, monkeypatch
             return _Resp(200, {"bytesTransferredByUserId": {"77": 30 * GB}})
         if "/access-keys" in url:
             return _Resp(200, {"accessKeys": [
-                {"id": "77", "name": "capped_user 01.01.2030", "accessUrl": "ss://conf77"},
+                {"id": "77", "name": "capped_user 01.01.2030", "accessUrl": "ss://conf77",
+                 "dataLimit": {"bytes": 100 * GB}},
             ]})
         return _Resp(404, {})
 
@@ -164,14 +166,14 @@ def test_extend_key_with_data_topup(client, make_telegram_init_data, monkeypatch
     body = resp.json
     assert body["success"] is True
     assert body["data_topup"]["applied"] is True
-    assert body["data_topup"]["new_limit_bytes"] == 80 * GB   # 30 used + 50 fresh
+    assert body["data_topup"]["new_limit_bytes"] == 150 * GB  # 100 old limit + 50, leftover kept
 
     limit_puts = [(u, kw) for u, kw in puts if "/data-limit" in u]
     assert len(limit_puts) == 1
-    assert limit_puts[0][1]["json"] == {"limit": {"bytes": 80 * GB}}
+    assert limit_puts[0][1]["json"] == {"limit": {"bytes": 150 * GB}}
 
     registry = load_persistent_keys()
-    assert registry["1_77"]["limit_bytes"] == 80 * GB
+    assert registry["1_77"]["limit_bytes"] == 150 * GB
     assert registry["1_77"]["expire_date"] == "31/01/2030"
 
 

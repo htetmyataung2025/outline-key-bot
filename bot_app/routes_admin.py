@@ -437,13 +437,16 @@ def _persist_expiry_on_server(server_num, key_id, new_dt, entry):
 
 
 def _apply_data_topup(server_num, key_id, add_gb):
-    """Raise a key's Outline data limit to (current usage + add_gb).
+    """Raise a key's Outline data limit by add_gb, keeping leftover quota.
 
     Outline enforces a lifetime byte cap per key and its usage counters never
-    reset, so "add N GB" must mean new_limit = used + N GB — the same
-    carry-over rule the Ultimate renewal flow applies (renew_specific_
-    unlimited_key). Returns {"applied": bool, ...}; never raises so a data
-    problem can't block the day-extension that already succeeded.
+    reset, so "add N GB" must mean new_limit = max(old limit, used) + N GB —
+    the carry-over rule the Ultimate renewal flow applies (Bot Update #35;
+    the old used + N formula silently deleted the customer's remaining
+    quota, e.g. 46.4/100 GB extended by 100 GB became 146 GB total instead
+    of 200 GB). A key with no readable limit falls back to used.
+    Returns {"applied": bool, ...}; never raises so a data problem can't
+    block the day-extension that already succeeded.
 
     Audit C8: if the /metrics/transfer fetch fails (non-200 / exception),
     the top-up FAILS (applied False + error) and no PUT is attempted —
@@ -464,7 +467,15 @@ def _apply_data_topup(server_num, key_id, add_gb):
             out["error"] = f"Could not read usage from server {server_num} (HTTP {metrics.status_code}); data top-up not applied"
             return out
         used = int(metrics.json().get("bytesTransferredByUserId", {}).get(str(key_id), 0))
-        new_limit = used + int(round(add_gb * 1000 ** 3))
+        old_limit = None
+        keys_resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=6)
+        if keys_resp.status_code == 200:
+            for k in keys_resp.json().get("accessKeys", []):
+                if str(k.get("id")) == str(key_id):
+                    old_limit = (k.get("dataLimit") or {}).get("bytes")
+                    break
+        base = old_limit if old_limit is not None else used
+        new_limit = max(int(base), used) + int(round(add_gb * 1000 ** 3))
         resp = requests.put(
             f"{api_url}/access-keys/{key_id}/data-limit",
             json={"limit": {"bytes": new_limit}},
