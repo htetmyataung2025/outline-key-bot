@@ -268,7 +268,7 @@ def test_c7_renew_limit_put_failure_restores_name(settings_stub, monkeypatch, is
     assert result == (None, None, None)
     name_puts = [name for url, name in puts if url.endswith("/name")]
     # New name attempted, then the ORIGINAL name restored on limit failure.
-    assert name_puts == ["Htet (12345) 30.11.2026", "Htet (12345) 30.10.2026"]
+    assert name_puts == ["Htet (12345) 29.11.2026", "Htet (12345) 30.10.2026"]
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +356,7 @@ def test_h3_single_match_still_renews(settings_stub, monkeypatch, isolated_state
     _key, _name, exp, renewed = outline.renew_or_create_unlimited_key("1", "Aung", "999", months_count=1)
 
     assert renewed is True
-    assert exp == "20.11.2026"
+    assert exp == "19.11.2026"
 
 
 # ---------------------------------------------------------------------------
@@ -702,8 +702,8 @@ def test_m18_renew_specific_fallback_keeps_chat_id(settings_stub, monkeypatch, i
 
     _key, updated_name, _exp = outline.renew_specific_unlimited_key("1", "k1", months_count=1)
 
-    assert updated_name == "Hsu (12345678901) 02.11.2026"
-    assert names == ["Hsu (12345678901) 02.11.2026"]
+    assert updated_name == "Hsu (12345678901) 01.11.2026"
+    assert names == ["Hsu (12345678901) 01.11.2026"]
 
 
 # ---------------------------------------------------------------------------

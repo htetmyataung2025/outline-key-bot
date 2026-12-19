@@ -8,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import requests
-from dateutil.relativedelta import relativedelta
 from bot_app.timeutil import myanmar_now
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -756,7 +755,7 @@ def _carry_over_expiry(key_name, today, months_count=1, custom_days=None):
         base = today
     if custom_days:
         return (base + timedelta(days=custom_days)).strftime("%d.%m.%Y")
-    return (base + relativedelta(months=months_count)).strftime("%d.%m.%Y")
+    return (base + timedelta(days=30 * months_count)).strftime("%d.%m.%Y")
 
 
 def _scaled_add_bytes(base_bytes, custom_days):
@@ -964,7 +963,7 @@ def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, ta
     elif custom_days:
         expire_date = (today + timedelta(days=custom_days)).strftime("%d.%m.%Y")
     else:
-        expire_date = (today + relativedelta(months=months_count)).strftime("%d.%m.%Y")
+        expire_date = (today + timedelta(days=30 * months_count)).strftime("%d.%m.%Y")
     
     curr_max, next_number = get_user_next_key_number(user_name, target_chat_id)
     id_str = f" ({target_chat_id})" if target_chat_id else ""

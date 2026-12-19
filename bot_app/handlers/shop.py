@@ -4,7 +4,6 @@ import random
 import string
 from datetime import timedelta
 
-from dateutil.relativedelta import relativedelta
 from bot_app.timeutil import myanmar_now
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -333,7 +332,7 @@ def _renew_choice_impl(call):
             if apply_days:
                 expire_date = (today + timedelta(days=apply_days)).strftime("%d.%m.%Y")
             else:
-                expire_date = (today + relativedelta(months=1)).strftime("%d.%m.%Y")
+                expire_date = (today + timedelta(days=30)).strftime("%d.%m.%Y")
         
             vpn_key, key_name, expire_date = renew_specific_unlimited_key(server_num, choice_val, months_count=1, custom_days=apply_days, order_id=order_id)
 

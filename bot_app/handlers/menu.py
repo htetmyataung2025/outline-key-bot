@@ -1,9 +1,9 @@
+from datetime import timedelta
 """Main menu dispatcher: reply-keyboard text router + state dialogs."""
 
 import random
 import re
 
-from dateutil.relativedelta import relativedelta
 from bot_app.timeutil import myanmar_now
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -372,7 +372,7 @@ def handle_all_messages(message):
             months_count = manual_state.get("months", 1)
 
             today = myanmar_now()
-            expire_date = (today + relativedelta(months=months_count)).strftime("%d.%m.%Y")
+            expire_date = (today + timedelta(days=30 * months_count)).strftime("%d.%m.%Y")
 
             save_user_purchase_record(
                 chat_id=target_user_id,

@@ -55,12 +55,12 @@ def test_parse_expiry_reads_trailing_date():
 def test_carry_over_adds_term_onto_future_expiry():
     today = datetime(2026, 10, 2)
     # 28 days still remaining -> +1 month lands on the OLD expiry + 1 month.
-    assert outline._carry_over_expiry("H (1) 30.10.2026", today, months_count=1) == "30.11.2026"
+    assert outline._carry_over_expiry("H (1) 30.10.2026", today, months_count=1) == "29.11.2026"
 
 
 def test_carry_over_starts_from_today_when_lapsed():
     today = datetime(2026, 10, 2)
-    assert outline._carry_over_expiry("H (1) 01.09.2026", today, months_count=1) == "02.11.2026"
+    assert outline._carry_over_expiry("H (1) 01.09.2026", today, months_count=1) == "01.11.2026"
 
 
 def test_carry_over_starts_from_today_when_no_date():
@@ -99,10 +99,10 @@ def test_renew_specific_carries_over_remaining_days(settings_stub, monkeypatch, 
 
     final_key, updated_name, new_expire = outline.renew_specific_unlimited_key("1", "k1", months_count=1)
 
-    # Expiry carried over from 30.10.2026, NOT reset to 02.11.2026.
-    assert new_expire == "30.11.2026"
-    assert updated_name == "Htet (12345) 30.11.2026"
-    assert final_key == "ss://old#Htet (12345) 30.11.2026"
+    # Expiry carried over from 30.10.2026 + 30 days, NOT reset to 01.11.2026.
+    assert new_expire == "29.11.2026"
+    assert updated_name == "Htet (12345) 29.11.2026"
+    assert final_key == "ss://old#Htet (12345) 29.11.2026"
     # Data limit = used + 500 GB (carry-over on the lifetime cap).
     assert puts["limit"] == used_bytes + 500 * 1000 ** 3
 
@@ -134,5 +134,5 @@ def test_renew_or_create_carries_over_for_existing_user(settings_stub, monkeypat
     )
 
     assert renewed is True
-    assert new_expire == "20.11.2026"
-    assert captured["name"] == "Aung (999) 20.11.2026"
+    assert new_expire == "19.11.2026"
+    assert captured["name"] == "Aung (999) 19.11.2026"
