@@ -375,8 +375,25 @@ def slip_photo_is_probable(ocr_text):
 _MYANMAR_RE = re.compile(r"[\u1000-\u109F]")
 
 
+def _gemini_api_keys():
+    """All configured Gemini keys, in order.
+
+    GEMINI_API_KEY may hold several keys separated by commas (owner:
+    up to ~5) so when one hits its quota limit the next one takes
+    over. GEMINI_API_KEY_2..5 are also accepted.
+    """
+    keys = []
+    raw = GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "")
+    keys.extend(k.strip() for k in str(raw).split(",") if k.strip())
+    for i in range(2, 6):
+        k = os.environ.get(f"GEMINI_API_KEY_{i}", "").strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
 def _gemini_needed(ocr_text, amount):
-    if not (GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY")):
+    if not _gemini_api_keys():
         return False
     if ocr_text and _MYANMAR_RE.search(ocr_text):
         return True
@@ -392,8 +409,8 @@ def gemini_read_slip(img_bytes):
     method (str or None). Any failure returns None — the caller keeps
     the OCR result, so a Gemini outage never blocks a top-up.
     """
-    api_key = GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "")
-    if not api_key or not img_bytes:
+    api_keys = _gemini_api_keys()
+    if not api_keys or not img_bytes:
         return None
     prompt = (
         "This is a Myanmar mobile-money payment receipt (KBZ Pay, Wave Pay, "
@@ -403,7 +420,8 @@ def gemini_read_slip(img_bytes):
         'balance>, "tx_ref": "<transaction reference digits or null>", '
         '"method": "<KBZ Pay|Wave Pay|AYA Pay|UAB Pay|CB Pay|null>"}'
     )
-    try:
+    for api_key in api_keys:
+      try:
         res = requests.post(
             "https://generativelanguage.googleapis.com/v1beta/models/"
             "gemini-2.0-flash:generateContent",
@@ -415,6 +433,8 @@ def gemini_read_slip(img_bytes):
             ]}]},
             timeout=25,
         )
+        if res.status_code in (400, 403, 429):
+            continue  # bad key / quota limit -> try the next key
         if res.status_code != 200:
             return None
         text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -423,9 +443,10 @@ def gemini_read_slip(img_bytes):
         amount = int(amount) if amount and 100 <= int(amount) <= 1_000_000 else None
         tx_ref = re.sub(r"\D", "", str(data.get("tx_ref") or "")) or None
         return {"amount": amount, "tx_ref": tx_ref, "method": data.get("method")}
-    except Exception as e:
+      except Exception as e:
         print("Gemini slip read error:", e)
-        return None
+        continue
+    return None
 
 
 def _apply_gemini(img_bytes, ocr_text, amount, tx_ref):

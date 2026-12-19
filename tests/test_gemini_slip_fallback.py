@@ -39,3 +39,17 @@ def test_gemini_corrects_wave_amount(monkeypatch):
     amount, tx = ocr._apply_gemini(b"img", "Wave 9,000 Ks", 9000, None)
     assert amount == 8000
     assert tx == "3451384641"
+
+
+def test_multiple_keys_rotate_on_limit(monkeypatch):
+    monkeypatch.setattr(ocr, "GEMINI_API_KEY", "key1,key2,key3")
+    calls = []
+    def fake_post(*a, **kw):
+        calls.append(kw["headers"]["x-goog-api-key"])
+        if kw["headers"]["x-goog-api-key"] == "key1":
+            r = FakeResp({}); r.status_code = 429; return r
+        return _gemini_resp()
+    monkeypatch.setattr(ocr.requests, "post", fake_post)
+    got = ocr.gemini_read_slip(b"img")
+    assert calls == ["key1", "key2"]
+    assert got["amount"] == 8000
