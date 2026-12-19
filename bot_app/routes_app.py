@@ -1039,7 +1039,7 @@ def app_buy():
         return jsonify({"error": "unauthorized"}), 401
     body = request.get_json(silent=True) or {}
     plan_code = str(body.get("plan_code") or "").strip().lower()
-    server_num = str(body.get("server") or "1").strip()
+    server_num = str(body.get("server") or body.get("server_id") or "1").strip()
     renew_key_id = body.get("renew_key_id")
     if isinstance(renew_key_id, str):
         renew_key_id = renew_key_id.strip() or None
