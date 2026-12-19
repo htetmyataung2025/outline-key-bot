@@ -796,7 +796,7 @@ def app_topup():
     ocr_amount = None
     probable = True
     if file_bytes:
-        tx_ref, ocr_amount, probable = extract_amount_and_tx_from_bytes(file_bytes)
+        tx_ref, ocr_amount, probable = extract_amount_and_tx_from_bytes(file_bytes, method)
     # Bot Update #21: a photo with NO sign of a payment slip is bounced
     # before it reaches the review queue, unless the caller explicitly
     # vouches for it (force_slip) — then it is recorded flagged.

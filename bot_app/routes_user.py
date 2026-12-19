@@ -1149,7 +1149,8 @@ def upload_topup_slip():
     ocr_amount = None
     probable = True
     if file_bytes:
-        tx_ref, ocr_amount, probable = extract_amount_and_tx_from_bytes(file_bytes)
+        _m = (request.form.get("method") or (request.get_json(silent=True) or {}).get("method") or "kbz")
+        tx_ref, ocr_amount, probable = extract_amount_and_tx_from_bytes(file_bytes, _m)
     # Bot Update #21: bounce a photo with NO sign of a payment slip before
     # it reaches the review queue, unless the caller vouches for it
     # (force_slip) — then it is recorded flagged as unverified.

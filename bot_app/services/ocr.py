@@ -392,7 +392,7 @@ def _gemini_api_keys():
     return keys
 
 
-def _gemini_needed(ocr_text, amount):
+def _gemini_needed(ocr_text, amount, method=None):
     if not _gemini_api_keys():
         return False
     # Owner rule: OCR always first; Gemini ONLY for Myanmar receipts.
@@ -406,6 +406,8 @@ def _gemini_needed(ocr_text, amount):
     # read them at all, so a Wave receipt ALWAYS goes to Gemini
     # (owner rule), whatever amount OCR guessed.
     if ocr_text and "wave" in ocr_text.lower():
+        return True
+    if method and "wave" in str(method).lower():
         return True
     return amount is not None and amount not in KNOWN_TOPUP_PRICES
 
@@ -457,9 +459,9 @@ def gemini_read_slip(img_bytes):
     return None
 
 
-def _apply_gemini(img_bytes, ocr_text, amount, tx_ref):
+def _apply_gemini(img_bytes, ocr_text, amount, tx_ref, method=None):
     """(amount, tx_ref) possibly corrected by Gemini, per owner rule."""
-    if not _gemini_needed(ocr_text, amount):
+    if not _gemini_needed(ocr_text, amount, method):
         return amount, tx_ref
     got = gemini_read_slip(img_bytes)
     if not got:
@@ -496,12 +498,12 @@ def extract_slip_facts(file_path=None):
     return f"#{rand_part}", "", tx_ref or "", amount, probable
 
 
-def extract_amount_and_tx_from_bytes(img_bytes):
+def extract_amount_and_tx_from_bytes(img_bytes, method=None):
     """``(tx_last6, amount, probable)`` for flows that receive raw bytes."""
     ocr_text = parse_slip_ocr_bytes(img_bytes)
     amount = extract_slip_amount(ocr_text)
     tx_ref = extract_transaction_ref(ocr_text)
-    amount, tx_ref = _apply_gemini(img_bytes, ocr_text, amount, tx_ref)
+    amount, tx_ref = _apply_gemini(img_bytes, ocr_text, amount, tx_ref, method)
     if not ocr_text and amount is None:
         return "", None, False
     return (
