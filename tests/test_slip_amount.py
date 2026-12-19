@@ -123,7 +123,7 @@ _PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMC
 
 
 def _app_topup(client, user_id, amount, monkeypatch, ocr_result):
-    monkeypatch.setattr(ra, "extract_amount_and_tx_from_bytes", lambda b, *a, **k: ocr_result)
+    monkeypatch.setattr(ra, "extract_amount_and_tx_from_bytes", lambda b: ocr_result)
     token = ra._make_app_token(user_id)
     return client.post(
         "/api/app/topup",
@@ -184,7 +184,7 @@ def test_app_topup_keeps_selection_when_ocr_reads_nothing(client, isolated_state
 # --- Mini App intake: POST /api/user/topup-slip ------------------------------
 
 def test_miniapp_topup_autofills_amount_from_slip(client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data):
-    monkeypatch.setattr(ru, "extract_amount_and_tx_from_bytes", lambda b, *a, **k: ("778899", 5000, True))
+    monkeypatch.setattr(ru, "extract_amount_and_tx_from_bytes", lambda b: ("778899", 5000, True))
     user_id = 555000444
     init_data = make_telegram_init_data(user_id=user_id)
     resp = client.post(

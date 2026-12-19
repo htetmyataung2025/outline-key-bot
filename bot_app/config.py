@@ -161,7 +161,6 @@ ADMIN_CHAT_IDS = _AdminIdList()
 
 
 OCR_API_KEY = os.environ.get("OCR_API_KEY", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 
 def env_payment_phones():

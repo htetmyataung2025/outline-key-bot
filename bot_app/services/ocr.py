@@ -1,33 +1,21 @@
 """Payment-slip OCR via OCR.space + transaction-id extraction."""
 
 import base64
-import json
-import os
 import random
 import re
 import string
 
 import requests
 
-from bot_app.config import GEMINI_API_KEY, MY_PAYMENT_PHONES, OCR_API_KEY, TELEGRAM_TOKEN
+from bot_app.config import MY_PAYMENT_PHONES, OCR_API_KEY, TELEGRAM_TOKEN
 
 
-def fetch_telegram_file_bytes(file_path):
+def parse_slip_ocr(file_path):
     try:
         file_url = f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}"
         img_resp = requests.get(file_url, timeout=12)
         if img_resp.status_code == 200:
-            return img_resp.content
-    except Exception as e:
-        print("Telegram file fetch error:", e)
-    return b""
-
-
-def parse_slip_ocr(file_path, img_bytes=None):
-    try:
-        content = img_bytes if img_bytes is not None else fetch_telegram_file_bytes(file_path)
-        if content:
-            files = {'file': ('slip.jpg', content, 'image/jpeg')}
+            files = {'file': ('slip.jpg', img_resp.content, 'image/jpeg')}
             payload = {
                 'apikey': OCR_API_KEY,
                 'language': 'eng',
@@ -360,120 +348,6 @@ def slip_photo_is_probable(ocr_text):
     return any(marker in lowered for marker in SLIP_BRAND_MARKERS)
 
 
-# ---------------------------------------------------------------------------
-# Gemini fallback for Myanmar-script receipts (Bot Update #37)
-#
-# OCR.space cannot read Myanmar script: a Wave receipt showing
-# "၈,၀၀၀.၀၀ ကျပ်" (8,000 Ks) comes back as 9,000. Gemini reads Myanmar
-# digits exactly, but its quota must be saved for when it is really
-# needed — so it is called ONLY when OCR looks unreliable: Myanmar
-# script in the OCR text, no amount read, or an amount that is not a
-# known top-up price. English-digit receipts that OCR reads cleanly
-# never touch Gemini. No GEMINI_API_KEY set -> fallback is a no-op.
-# ---------------------------------------------------------------------------
-
-_MYANMAR_RE = re.compile(r"[\u1000-\u109F]")
-
-
-def _gemini_api_keys():
-    """All configured Gemini keys, in order.
-
-    GEMINI_API_KEY may hold several keys separated by commas (owner:
-    up to ~5) so when one hits its quota limit the next one takes
-    over. GEMINI_API_KEY_2..5 are also accepted.
-    """
-    keys = []
-    raw = GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "")
-    keys.extend(k.strip() for k in str(raw).split(",") if k.strip())
-    for i in range(2, 6):
-        k = os.environ.get(f"GEMINI_API_KEY_{i}", "").strip()
-        if k and k not in keys:
-            keys.append(k)
-    return keys
-
-
-def _gemini_needed(ocr_text, amount, method=None):
-    if not _gemini_api_keys():
-        return False
-    # Owner rule: OCR always first; Gemini ONLY for Myanmar receipts.
-    # OCR.space cannot read Myanmar digits — they come back as a wrong
-    # amount that is not a known top-up price (e.g. ၈,၀၀၀ -> 9,000),
-    # which is how a Myanmar receipt is detected. A plain OCR miss
-    # (amount None, English receipt) never calls Gemini.
-    if ocr_text and _MYANMAR_RE.search(ocr_text):
-        return True
-    # Wave receipts are in Myanmar digits (၀၁၂၃၄၅၆၇၈၉) — OCR cannot
-    # read them at all, so a Wave receipt ALWAYS goes to Gemini
-    # (owner rule), whatever amount OCR guessed.
-    if ocr_text and "wave" in ocr_text.lower():
-        return True
-    if method and "wave" in str(method).lower():
-        return True
-    return amount is not None and amount not in KNOWN_TOPUP_PRICES
-
-
-def gemini_read_slip(img_bytes):
-    """Read a slip image with Gemini. Returns dict or None.
-
-    Keys: amount (int Ks or None), tx_ref (str or None),
-    method (str or None). Any failure returns None — the caller keeps
-    the OCR result, so a Gemini outage never blocks a top-up.
-    """
-    api_keys = _gemini_api_keys()
-    if not api_keys or not img_bytes:
-        return None
-    prompt = (
-        "This is a Myanmar mobile-money payment receipt (KBZ Pay, Wave Pay, "
-        "AYA Pay, UAB Pay or CB Pay). Read it exactly, including Myanmar "
-        "digits (၀၁၂၃၄၅၆၇၈၉). Reply with ONLY a JSON object: "
-        '{"amount": <transfer amount in Ks as integer, ignore fee and '
-        'balance>, "tx_ref": "<transaction reference digits or null>", '
-        '"method": "<KBZ Pay|Wave Pay|AYA Pay|UAB Pay|CB Pay|null>"}'
-    )
-    for api_key in api_keys:
-      try:
-        res = requests.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            "gemini-2.5-flash:generateContent",
-            headers={"x-goog-api-key": api_key},
-            json={"contents": [{"parts": [
-                {"text": prompt},
-                {"inline_data": {"mime_type": "image/jpeg",
-                                 "data": base64.b64encode(img_bytes).decode()}},
-            ]}]},
-            timeout=25,
-        )
-        print("Gemini slip read status:", res.status_code)
-        if res.status_code in (400, 403, 429):
-            continue  # bad key / quota limit -> try the next key
-        if res.status_code != 200:
-            continue
-        text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
-        data = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
-        amount = data.get("amount")
-        amount = int(amount) if amount and 100 <= int(amount) <= 1_000_000 else None
-        tx_ref = re.sub(r"\D", "", str(data.get("tx_ref") or "")) or None
-        return {"amount": amount, "tx_ref": tx_ref, "method": data.get("method")}
-      except Exception as e:
-        print("Gemini slip read error:", e)
-        continue
-    return None
-
-
-def _apply_gemini(img_bytes, ocr_text, amount, tx_ref, method=None):
-    """(amount, tx_ref) possibly corrected by Gemini, per owner rule."""
-    if not _gemini_needed(ocr_text, amount, method):
-        return amount, tx_ref
-    got = gemini_read_slip(img_bytes)
-    if not got:
-        return amount, tx_ref
-    if got.get("amount"):
-        amount = got["amount"]
-    if got.get("tx_ref") and not tx_ref:
-        tx_ref = got["tx_ref"]
-    return amount, tx_ref
-
-
 def extract_slip_facts(file_path=None):
     """One OCR pass returning ``(order_id, tx_last6, tx_ref, amount, probable)``.
 
@@ -487,11 +361,8 @@ def extract_slip_facts(file_path=None):
     ocr_text = parse_slip_ocr(file_path) if file_path else ""
     amount = extract_slip_amount(ocr_text)
     tx_ref = extract_transaction_ref(ocr_text)
-    if file_path and _gemini_needed(ocr_text, amount):
-        img_bytes = fetch_telegram_file_bytes(file_path)
-        amount, tx_ref = _apply_gemini(img_bytes, ocr_text, amount, tx_ref)
     last6 = tx_ref[-6:] if tx_ref else None
-    probable = slip_photo_is_probable(ocr_text) or bool(amount and tx_ref)
+    probable = slip_photo_is_probable(ocr_text)
     if last6 and len(last6) == 6:
         return f"#{last6}", last6, tx_ref, amount, probable
     chars = string.ascii_uppercase + string.digits
@@ -499,18 +370,15 @@ def extract_slip_facts(file_path=None):
     return f"#{rand_part}", "", tx_ref or "", amount, probable
 
 
-def extract_amount_and_tx_from_bytes(img_bytes, method=None):
+def extract_amount_and_tx_from_bytes(img_bytes):
     """``(tx_last6, amount, probable)`` for flows that receive raw bytes."""
     ocr_text = parse_slip_ocr_bytes(img_bytes)
-    amount = extract_slip_amount(ocr_text)
-    tx_ref = extract_transaction_ref(ocr_text)
-    amount, tx_ref = _apply_gemini(img_bytes, ocr_text, amount, tx_ref, method)
-    if not ocr_text and amount is None:
+    if not ocr_text:
         return "", None, False
     return (
-        (tx_ref[-6:] if tx_ref else ""),
-        amount,
-        slip_photo_is_probable(ocr_text) or amount is not None,
+        extract_transaction_last6(ocr_text) or "",
+        extract_slip_amount(ocr_text),
+        slip_photo_is_probable(ocr_text),
     )
 
 
