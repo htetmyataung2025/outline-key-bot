@@ -434,7 +434,7 @@ def gemini_read_slip(img_bytes):
       try:
         res = requests.post(
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            "gemini-2.0-flash:generateContent",
+            "gemini-2.5-flash:generateContent",
             headers={"x-goog-api-key": api_key},
             json={"contents": [{"parts": [
                 {"text": prompt},
@@ -443,10 +443,11 @@ def gemini_read_slip(img_bytes):
             ]}]},
             timeout=25,
         )
+        print("Gemini slip read status:", res.status_code)
         if res.status_code in (400, 403, 429):
             continue  # bad key / quota limit -> try the next key
         if res.status_code != 200:
-            return None
+            continue
         text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
         data = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
         amount = data.get("amount")
