@@ -402,6 +402,11 @@ def _gemini_needed(ocr_text, amount):
     # (amount None, English receipt) never calls Gemini.
     if ocr_text and _MYANMAR_RE.search(ocr_text):
         return True
+    # Wave receipts are in Myanmar digits (၀၁၂၃၄၅၆၇၈၉) — OCR cannot
+    # read them at all, so a Wave receipt ALWAYS goes to Gemini
+    # (owner rule), whatever amount OCR guessed.
+    if ocr_text and "wave" in ocr_text.lower():
+        return True
     return amount is not None and amount not in KNOWN_TOPUP_PRICES
 
 
