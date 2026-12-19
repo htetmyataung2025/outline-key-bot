@@ -30,7 +30,7 @@ def test_myanmar_or_unknown_amount_calls_gemini(monkeypatch):
     monkeypatch.setattr(ocr, "GEMINI_API_KEY", "k")
     assert ocr._gemini_needed("၈,၀၀၀ ကျပ်", 9000) is True
     assert ocr._gemini_needed("Wave 9,000 Ks", 9000) is True
-    assert ocr._gemini_needed("blurry", None) is True
+    assert ocr._gemini_needed("blurry", None) is False  # OCR miss alone never calls Gemini (owner rule)
 
 
 def test_gemini_corrects_wave_amount(monkeypatch):

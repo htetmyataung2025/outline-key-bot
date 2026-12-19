@@ -395,11 +395,14 @@ def _gemini_api_keys():
 def _gemini_needed(ocr_text, amount):
     if not _gemini_api_keys():
         return False
+    # Owner rule: OCR always first; Gemini ONLY for Myanmar receipts.
+    # OCR.space cannot read Myanmar digits — they come back as a wrong
+    # amount that is not a known top-up price (e.g. ၈,၀၀၀ -> 9,000),
+    # which is how a Myanmar receipt is detected. A plain OCR miss
+    # (amount None, English receipt) never calls Gemini.
     if ocr_text and _MYANMAR_RE.search(ocr_text):
         return True
-    if amount is None:
-        return True
-    return amount not in KNOWN_TOPUP_PRICES
+    return amount is not None and amount not in KNOWN_TOPUP_PRICES
 
 
 def gemini_read_slip(img_bytes):
@@ -480,7 +483,7 @@ def extract_slip_facts(file_path=None):
         img_bytes = fetch_telegram_file_bytes(file_path)
         amount, tx_ref = _apply_gemini(img_bytes, ocr_text, amount, tx_ref)
     last6 = tx_ref[-6:] if tx_ref else None
-    probable = slip_photo_is_probable(ocr_text)
+    probable = slip_photo_is_probable(ocr_text) or bool(amount and tx_ref)
     if last6 and len(last6) == 6:
         return f"#{last6}", last6, tx_ref, amount, probable
     chars = string.ascii_uppercase + string.digits
