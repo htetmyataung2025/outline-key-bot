@@ -52,6 +52,33 @@ def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_coun
     except:
         pass
 
+def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_server_num):
+    """Bot Update #48 (owner 2026-12-20): admin replacement swaps the
+    purchase record in place — same order_id, new vpn_key + server,
+    marked replacement — so the app auto-swaps My Keys and History
+    shows "Replacement", never "Free". Returns True when a record matched."""
+    from bot_app.utils import clean_ss_url
+    history_data = load_all_user_history()
+    records = history_data.get(str(chat_id), [])
+    old_clean = clean_ss_url(old_vpn_key or "")
+    matched = False
+    for r in records:
+        if old_clean and clean_ss_url(r.get("vpn_key", "")) == old_clean:
+            r["vpn_key"] = new_vpn_key
+            r["server"] = str(new_server_num)
+            r["replacement"] = True
+            matched = True
+            break
+    if matched:
+        redis_set("user_purchases_data", history_data)
+        try:
+            with open(USER_HISTORY_FILE, 'w') as f:
+                json.dump(history_data, f)
+        except Exception:
+            pass
+    return matched
+
+
 def get_user_combined_purchase_records(chat_id):
     from bot_app.services.registry import is_phantom_registry_entry, load_persistent_keys
     from bot_app.utils import clean_ss_url, bytes_to_gb

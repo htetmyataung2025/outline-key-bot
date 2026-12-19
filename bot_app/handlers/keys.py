@@ -191,6 +191,13 @@ def handle_admin_replace_callback(call):
             bot.edit_message_text(call.message.text + f"\n\n✅ <b>REPLACED ({get_server_label(new_server_num)})</b>", chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
             bot.answer_callback_query(call.id, "✅ Key အသစ် အစားထိုး ပို့ပေးလိုက်ပါပြီခင်ဗျာ။")
 
+        try:
+            from bot_app.services.orders import update_purchase_key_for_replacement
+            update_purchase_key_for_replacement(
+                target_chat_id, old_key_live.get("accessUrl", ""), new_key, new_server_num)
+        except Exception:
+            pass
+
         success_msg = (
             f"🎉 <b>လူကြီးမင်း၏ VPN Key ကို အဆင်ပြေစွာ အသစ် လဲလှယ်ပေးလိုက်ပါပြီခင်ဗျာ!</b>\n\n"
             f"👤 <b>အသုံးပြုသူ:</b> {user_name}\n\n"

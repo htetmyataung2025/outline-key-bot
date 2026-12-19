@@ -693,6 +693,7 @@ def app_purchases():
             "server": r.get("server"),
             "expire_date": r.get("expire_date"),
             "vpn_key": r.get("vpn_key"),
+            "replacement": bool(r.get("replacement")),
         })
     return jsonify({"purchases": out})
 
