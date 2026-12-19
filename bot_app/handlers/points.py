@@ -19,7 +19,10 @@ from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.keyboards import get_back_inline_keyboard
 from bot_app.services.orders import save_key_mapping, save_user_purchase_record
 from bot_app.helpers.deeplink import get_key_delivery_markup
-from bot_app.services.outline import create_outline_key, get_server_display_name
+from bot_app.services.outline import (
+    create_outline_key, get_configured_servers, get_server_display_name,
+    get_server_label,
+)
 from bot_app.services.points import (
     claim_cooldown_remaining, effective_streak, format_cooldown_remaining,
     get_points, redeem_starter, refund_starter, try_claim,
@@ -185,10 +188,13 @@ def handle_points_redeem_confirm(call):
         f"🎫 <b>Starter Plan လဲယူခြင်း</b>\n\n"
         f"💎 သုံးစွဲမည့် Points: <b>{starter_cost:,}</b>\n"
         f"🛍️ ရရှိမည့် Plan: <b>Starter Plan (25GB / {_STARTER_VALID_DAYS} ရက်)</b>\n\n"
-        f"👇 လဲယူရန် သေချာပါက အောက်ပါခလုတ်ကို နှိပ်ပါ:"
+        f"👇 Key ထုတ်မည့် Server ကို ရွေးပါ:"
     )
     markup = InlineKeyboardMarkup()
-    markup.row(InlineKeyboardButton("✅ အတည်ပြု လဲယူမည်", callback_data="points_redeem_do"))
+    for srv in get_configured_servers():
+        sid = str(srv.get("id"))
+        markup.row(InlineKeyboardButton(
+            get_server_label(sid), callback_data=f"points_redeem_do:{sid}"))
     markup.row(InlineKeyboardButton("🔙 ပြန်သွားရန်", callback_data="points_view"))
     try:
         bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id,
@@ -197,7 +203,7 @@ def handle_points_redeem_confirm(call):
         bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
 
 
-@bot.callback_query_handler(func=lambda call: call.data == "points_redeem_do")
+@bot.callback_query_handler(func=lambda call: call.data == "points_redeem_do" or call.data.startswith("points_redeem_do:"))
 def handle_points_redeem_do(call):
     touch_user(getattr(call, "from_user", None))
     bot.answer_callback_query(call.id)
@@ -215,6 +221,9 @@ def handle_points_redeem_do(call):
     if is_callback_processed(lock_key):
         return
 
+    server_id = call.data.split(":", 1)[1] if ":" in call.data else "1"
+    if server_id not in {str(s.get("id")) for s in get_configured_servers()}:
+        server_id = "1"
     res = redeem_starter(chat_id)
     if not res.get("ok"):
         reason = {
@@ -232,7 +241,7 @@ def handle_points_redeem_do(call):
     vpn_key = key_name = expire_date = None
     try:
         vpn_key, key_name, expire_date = create_outline_key(
-            "1", user_name, plan_info=plan, target_chat_id=chat_id,
+            server_id, user_name, plan_info=plan, target_chat_id=chat_id,
             custom_days=_STARTER_VALID_DAYS, is_giveaway=True, order_id=order_id,
         )
     except Exception:
@@ -252,7 +261,7 @@ def handle_points_redeem_do(call):
     save_user_purchase_record(
         chat_id=chat_id, order_id=order_id, plan_name=f"{plan['name']} (Points Reward)",
         disp_gb=plan.get("data", "25 GB"), months_count=1, price_str="0 Ks (Points)",
-        server_num="1", expire_date=expire_date, vpn_key=vpn_key,
+        server_num=server_id, expire_date=expire_date, vpn_key=vpn_key,
     )
     save_key_mapping(user_name.strip().lower(), chat_id)
 
@@ -260,7 +269,7 @@ def handle_points_redeem_do(call):
         f"🎉 <b>Points ဖြင့် Starter Plan လဲယူမှု အောင်မြင်ပါသည်!</b>\n\n"
         f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
         f"🛍️ <b>Plan:</b> {plan['name']} ({plan.get('data', '25 GB')})\n\n"
-        f"📡 <b>Server:</b> {get_server_display_name('1')}\n\n"
+        f"📡 <b>Server:</b> {get_server_label(server_id)}\n\n"
         f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}\n\n"
         f"💎 <b>ကျန်ရှိ Points:</b> {res.get('new_balance', 0):,}\n\n"
         f"🔑 <b>လူကြီးမင်း၏ VPN Key:</b>\n\n"

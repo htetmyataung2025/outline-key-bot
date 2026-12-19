@@ -1316,10 +1316,11 @@ def app_points_claim():
 
 @app_bp.route("/points/redeem", methods=["POST"])
 def app_points_redeem():
-    """Redeem points for a Starter key (Server 1), exactly as the bot does.
+    """Redeem points for a Starter key on the customer's chosen server.
 
     Mirrors ``handlers/points.py``: deduct via ``redeem_starter`` (gate:
-    topped up at least once + balance >= cost), mint on Server 1 with
+    topped up at least once + balance >= cost), mint on the chosen
+    server (``server_id``/``server`` in the body, default Server 1) with
     30-day validity, refund via ``refund_starter`` if minting fails, save
     the purchase record + key mapping, DM the key, and return it so the
     app can save it straight into My Keys.
@@ -1368,9 +1369,13 @@ def app_points_redeem():
         user_name = (profile.get("full_name") or "Customer").strip()
         plan = PLANS.get("starter") or {
             "name": "Starter Plan", "data": "25 GB", "bytes": 25 * 1000 ** 3}
+        body = request.get_json(silent=True) or {}
+        server_id = str(body.get("server_id") or body.get("server") or "1")
+        if server_id not in {str(s.get("id")) for s in get_configured_servers()}:
+            server_id = "1"
         try:
             vpn_key, key_name, expire_date = create_outline_key(
-                "1", user_name, plan_info=plan, target_chat_id=chat_id,
+                server_id, user_name, plan_info=plan, target_chat_id=chat_id,
                 custom_days=30, is_giveaway=True, order_id=order_id)
         except Exception:
             vpn_key = key_name = expire_date = None
@@ -1388,7 +1393,7 @@ def app_points_redeem():
             chat_id=chat_id, order_id=order_id,
             plan_name=f"{plan['name']} (Points Reward)",
             disp_gb=plan.get("data", "25 GB"), months_count=1,
-            price_str="0 Ks (Points)", server_num="1",
+            price_str="0 Ks (Points)", server_num=server_id,
             expire_date=expire_date, vpn_key=vpn_key)
         save_key_mapping(user_name.strip().lower(), chat_id)
         push_app_notification(
