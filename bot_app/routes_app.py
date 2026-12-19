@@ -522,7 +522,7 @@ from bot_app.services.points import get_points
 from bot_app.services.profiles import get_user_profile
 
 _LINK_CODE_RE = re.compile(r"^[A-Za-z0-9\-_]{8,64}$")
-_APP_TOKEN_MAX_AGE_S = 180 * 24 * 3600  # 180 days
+# Owner rule (2026-12-20): app tokens never expire — no max age.
 
 
 def _app_secret() -> str:
@@ -575,10 +575,8 @@ def _verify_app_token(token):
     if not ok:
         return None
     try:
-        issued_i = int(issued)
+        int(issued)
     except ValueError:
-        return None
-    if int(time.time()) - issued_i > _APP_TOKEN_MAX_AGE_S:
         return None
     return chat_id
 
