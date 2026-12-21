@@ -26,7 +26,7 @@ def load_all_user_history():
             pass
     return {}
 
-def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_count, price_str, server_num, expire_date, vpn_key):
+def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_count, price_str, server_num, expire_date, vpn_key, plan_code=None):
     history_data = load_all_user_history()
     uid = str(chat_id)
     if uid not in history_data:
@@ -37,6 +37,7 @@ def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_coun
         "timestamp": now.strftime("%d/%m/%Y (%I:%M %p)"),
         "order_id": order_id if order_id else "N/A",
         "plan_name": plan_name,
+        "plan_code": plan_code,
         "disp_gb": disp_gb,
         "months": months_count,
         "price_str": price_str,
@@ -196,6 +197,7 @@ def get_user_combined_purchase_records(chat_id):
             "timestamp": k_data.get("expire_date", "Recent"),
             "order_id": k_ord if k_ord != "N/A" else f"k_{k_data.get('key_id', '')}",
             "plan_name": plan_name,
+            "plan_code": next((c for c, pl in PLANS.items() if pl.get("name") == plan_name), None),
             "disp_gb": disp_gb,
             "months": 1,
             "price_str": "0 Ks",
@@ -346,6 +348,7 @@ def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_coun
         "chat_id": str(chat_id),
         "plan_code": plan_code,
         "plan_name": plan_name,
+        "plan_code": plan_code,
         "months": months_count,
         "price": int(price_int) if price_int else 0,
         "order_id": order_id or "N/A"

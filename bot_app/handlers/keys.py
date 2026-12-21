@@ -128,6 +128,7 @@ def handle_admin_replace_callback(call):
     live_limit = (old_key_live.get("dataLimit") or {}).get("bytes")
     if live_limit is None:
         live_limit = registry_entry.get("limit_bytes")
+    unlimited_data = not live_limit
     if live_limit:
         try:
             metrics_resp = requests.get(f"{api_url_old}/metrics/transfer", verify=False, timeout=8)
@@ -142,8 +143,17 @@ def handle_admin_replace_callback(call):
             return
         rem_gb = max(0.0, (int(live_limit) - used_bytes) / (1000 ** 3))
     else:
-        # No data limit anywhere (unlimited key): nothing to recompute.
-        rem_gb = callback_rem_gb
+        # No data limit anywhere (unlimited key): replacement stays
+        # unlimited — never capped at the callback/500 GB value.
+        rem_gb = float("inf")
+    # Bot Update #52: data-full key (remaining 0) must never mint an
+    # unlimited replacement. Refuse clearly, delete/create nothing.
+    if not unlimited_data and rem_gb <= 0:
+        _reject_replace(
+            call,
+            "❌ Data ပြည့်ပြီးသား Key ဖြစ်၍ လဲလှယ်၍ မရပါ — ကျန် Data 0 GB ပါ။ Customer အား Renew / Plan အသစ် ဝယ်ယူရန် အကြောင်းကြားပေးပါ။",
+        )
+        return
 
     try:
         chat_info = bot.get_chat(target_chat_id)
@@ -154,7 +164,10 @@ def handle_admin_replace_callback(call):
         # Create the NEW key FIRST; only after it succeeds is the old key
         # deleted (audit C6). If creation fails, the old key is untouched.
         new_key, _, expire_date = create_outline_key(
-            new_server_num, user_name, custom_gb=rem_gb, target_chat_id=target_chat_id, custom_expire_date=exp_date
+            new_server_num, user_name,
+            custom_gb=None if unlimited_data else rem_gb,
+            unlimited_data=unlimited_data,
+            target_chat_id=target_chat_id, custom_expire_date=exp_date
         )
 
         if not new_key:
@@ -202,7 +215,7 @@ def handle_admin_replace_callback(call):
             f"🎉 <b>လူကြီးမင်း၏ VPN Key ကို အဆင်ပြေစွာ အသစ် လဲလှယ်ပေးလိုက်ပါပြီခင်ဗျာ!</b>\n\n"
             f"👤 <b>အသုံးပြုသူ:</b> {user_name}\n\n"
             f"📡 <b>Server အသစ်:</b> {get_server_label(new_server_num)}\n\n"
-            f"🧰 <b>ကျန်ရှိသော Data:</b> {rem_gb} GB\n\n"
+            f"🧰 <b>ကျန်ရှိသော Data:</b> {'∞' if unlimited_data else rem_gb} GB\n\n"
             f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}\n\n"
             f"🔑 <b>VPN Key အသစ်:</b>\n\n"
             f"<code>{new_key}</code>\n\n"

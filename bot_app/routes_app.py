@@ -668,6 +668,20 @@ def _starter_cost() -> int:
 
 
 
+def _plan_code_for_name(plan_name):
+    """Bot Update #52: stable plan_code for purchase records (old
+    records have only plan_name; match normalized, incl. Points Reward)."""
+    try:
+        from bot_app.services.outline import normalize_plan_name
+        wanted = normalize_plan_name(plan_name or "")
+        for code, plan in PLANS.items():
+            if normalize_plan_name(plan.get("name") or "") == wanted:
+                return code
+    except Exception:
+        pass
+    return None
+
+
 def _select_purchase_records(records, recent=50, cap=200):
     """Bot Update #51: newest `recent` records PLUS the latest record
     for every distinct key older than that, newest first, capped.
@@ -715,6 +729,7 @@ def app_purchases():
             "timestamp": r.get("timestamp"),
             "order_id": r.get("order_id"),
             "plan_name": r.get("plan_name"),
+            "plan_code": r.get("plan_code") or _plan_code_for_name(r.get("plan_name")),
             "data": r.get("disp_gb"),
             "months": r.get("months"),
             "price": r.get("price_str"),
@@ -800,6 +815,13 @@ def app_topup():
     if amount < 500:
         return jsonify({"success": False, "error": "Minimum top-up amount is 500 Ks"}), 400
     method = str(body.get("method") or "KBZ").strip().upper()[:16] or "KBZ"
+    idem = str(body.get("idempotency_key") or "").strip()
+    if len(idem) > 64:
+        return jsonify({"success": False, "error": "idempotency_key too long"}), 400
+    if idem:
+        prior = redis_get(f"app_topup:{chat_id}:{idem}")
+        if isinstance(prior, dict) and prior.get("success"):
+            return jsonify(prior)
 
     file_bytes = None
     image_b64 = body.get("image_base64")
@@ -810,6 +832,13 @@ def app_topup():
             return jsonify({"success": False, "error": "Invalid image data"}), 400
         if len(file_bytes) > 3_500_000:
             return jsonify({"success": False, "error": "Image too large (max ~3.5 MB)"}), 400
+    # Bot Update #52: a slip with no image is no evidence — refuse it
+    # instead of queueing an unverifiable top-up for admin review.
+    if not file_bytes:
+        return jsonify({
+            "success": False, "error": "image_required",
+            "message": "ပြေစာပုံ လိုအပ်ပါသည်။ ပုံရွေးပြီး ထပ်ပို့ပေးပါ။",
+        }), 400
 
     try:
         profile = get_user_profile(chat_id) or {}
@@ -939,7 +968,7 @@ def app_topup():
             "status": "PENDING",
             "amount": recorded.get("amount"),
         }), 400
-    return jsonify({
+    result = {
         "success": True,
         "slip_id": slip_id,
         "status": "PENDING",
@@ -949,7 +978,10 @@ def app_topup():
         "unverified": unverified,
         "amount_corrected": amount_status == "ocr" and ocr_amount != selected_amount,
         "message": "ပြေစာ လက်ခံရရှိပြီးဖြစ်ပါသည်ခင်ဗျာ။ Admin မှ မကြာမီ စစ်ဆေးအတည်ပြုပေးပါမည်။",
-    })
+    }
+    if idem:
+        redis_set(f"app_topup:{chat_id}:{idem}", result)
+    return jsonify(result)
 
 
 @app_bp.route("/topups", methods=["GET"])
@@ -1073,6 +1105,12 @@ def app_buy():
         renew_key_id = renew_key_id.strip() or None
     elif not renew_key_id:
         renew_key_id = None
+    # Bot Update #52: shipped App sends action:"buy" for Create-new
+    # without renew_key_id; honour it as explicit create-new instead
+    # of returning status:"choose" (which the App showed as fake
+    # success). No action at all keeps the choose contract.
+    if renew_key_id is None and str(body.get("action") or "").strip().lower() == "buy":
+        renew_key_id = "new"
     idem = str(body.get("idempotency_key") or "").strip()
     if not idem or len(idem) > 64:
         return jsonify({"error": "idempotency_key required"}), 400
@@ -1176,7 +1214,7 @@ def app_buy():
         if bonus_bal > 0 and not is_admin and not is_renewal and server_num != "1":
             return jsonify({
                 "error": "redeem_credit_server",
-                "message": f"Redeem/Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label('1')} မှသာ ဝယ်ယူနိုင်ပါသည်။",
+                "message": f"Redeem/Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label(server_id)} မှသာ ဝယ်ယူနိုင်ပါသည်။",
             }), 400
 
         # Bot Update #49: same-plan owners choose — renew an existing
@@ -1275,9 +1313,20 @@ def app_buy():
         save_user_purchase_record(
             chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
             disp_gb=plan["data"], months_count=1, price_str=f"{amount:,} Ks",
-            server_num=server_num, expire_date=expire_date, vpn_key=vpn_key)
+            server_num=server_num, expire_date=expire_date, vpn_key=vpn_key,
+            plan_code=plan_code)
         save_key_mapping(user_name.strip().lower(), chat_id)
 
+        # Bot Update #52: full key/balance fields so the App need not
+        # guess (stale split, used=0, missing serverKeyId).
+        _entry = None
+        try:
+            _parsed = parse_ss_key(vpn_key)
+            if _parsed:
+                _entry = _find_key_by_password(_parsed["password"], _parsed["host"])
+        except Exception:
+            _entry = None
+        _main, _bonus, _total_bal = get_user_balance_breakdown(chat_id)
         result = {
             "status": "ok",
             "order_id": order_id,
@@ -1287,7 +1336,17 @@ def app_buy():
             "plan_name": plan["name"],
             "plan_code": plan_code,
             "server": server_num,
+            "server_id": server_num,
+            "server_label": get_server_label(server_num),
+            "key_id": str((_entry or {}).get("key_id")
+                          or (renew_key_id if is_renewal else "") or ""),
+            "data_limit_bytes": (_entry or {}).get("limit_bytes")
+                                if _entry else plan.get("bytes"),
+            "data_used_bytes": (_live_used_bytes(server_num, str(renew_key_id)) if is_renewal else 0),
             "new_balance": new_bal,
+            "balance_main_ks": _main,
+            "balance_bonus_ks": _bonus,
+            "balance_total_ks": _total_bal,
         }
         redis_set(f"app_buy:{chat_id}:{idem}",
                   _idem_record(result, plan_code, server_num, amount))
@@ -1372,11 +1431,46 @@ def app_points_redeem():
     except Exception:
         pass
 
+    body = request.get_json(silent=True) or {}
+    # Bot Update #52: validate server BEFORE deducting points; an
+    # unknown server must never silently fall back to SG-1.
+    server_id = str(body.get("server_id") or body.get("server") or "1").strip()
+    if server_id not in {str(s.get("id")) for s in get_configured_servers()}:
+        return jsonify({"ok": False, "error": "unknown_server",
+                        "message": "The selected server is not available."}), 400
+    idem = str(body.get("idempotency_key") or "").strip()
+    if len(idem) > 64:
+        return jsonify({"ok": False, "error": "idempotency_key too long"}), 400
+    if idem:
+        prior = redis_get(f"app_redeem:{chat_id}:{idem}")
+        if isinstance(prior, dict) and prior.get("status") == "ok":
+            return jsonify(prior)
+    plan = PLANS.get("starter") or {
+        "name": "Starter Plan", "data": "25 GB", "bytes": 25 * 1000 ** 3}
+    # Stock cap applies to points keys too (JP/US 2,500 GB/month),
+    # checked under the per-server stock lock like /buy.
+    stock_lock = None
+    if not _is_admin(chat_id):
+        stock_lock = redis_set_nx(f"stock_lock:{server_id}", 120)
+        stock_status = _lock_status(stock_lock)
+        if stock_status == "busy":
+            return jsonify({"ok": False, "error": "server_busy",
+                            "message": "Server is busy — please try again in a moment."}), 409
+        if stock_status == "unavailable":
+            return jsonify({"ok": False, "error": "service_unavailable",
+                            "message": "Service is temporarily unavailable — please try again."}), 503
+        if not stock_available(server_id, plan):
+            if stock_lock is True:
+                redis_delete(f"stock_lock:{server_id}")
+            return jsonify({"ok": False, "error": "server_stock_out",
+                            "message": stock_out_message(server_id)}), 400
     lock = redis_set_nx(f"app_redeem_lock:{chat_id}", 120)
     lock_status = _lock_status(lock)
-    if lock_status == "busy":
-        return jsonify({"error": "redeem_in_progress"}), 409
-    if lock_status == "unavailable":
+    if lock_status != "ok":
+        if stock_lock is True:
+            redis_delete(f"stock_lock:{server_id}")
+        if lock_status == "busy":
+            return jsonify({"error": "redeem_in_progress"}), 409
         return jsonify({
             "error": "service_unavailable",
             "message": "Service is temporarily unavailable — please try again.",
@@ -1402,12 +1496,6 @@ def app_points_redeem():
         except Exception:
             profile = {}
         user_name = (profile.get("full_name") or "Customer").strip()
-        plan = PLANS.get("starter") or {
-            "name": "Starter Plan", "data": "25 GB", "bytes": 25 * 1000 ** 3}
-        body = request.get_json(silent=True) or {}
-        server_id = str(body.get("server_id") or body.get("server") or "1")
-        if server_id not in {str(s.get("id")) for s in get_configured_servers()}:
-            server_id = "1"
         try:
             vpn_key, key_name, expire_date = create_outline_key(
                 server_id, user_name, plan_info=plan, target_chat_id=chat_id,
@@ -1429,7 +1517,9 @@ def app_points_redeem():
             plan_name=f"{plan['name']} (Points Reward)",
             disp_gb=plan.get("data", "25 GB"), months_count=1,
             price_str="0 Ks (Points)", server_num=server_id,
-            expire_date=expire_date, vpn_key=vpn_key)
+            expire_date=expire_date, vpn_key=vpn_key, plan_code="starter")
+        if not _is_admin(chat_id):
+            record_stock_sale(server_id, plan)
         save_key_mapping(user_name.strip().lower(), chat_id)
         push_app_notification(
             chat_id, "points_redeem", "Points လဲယူမှု အောင်မြင်ပါပြီ 🎉",
@@ -1440,24 +1530,33 @@ def app_points_redeem():
                 f"🎉 <b>Points ဖြင့် Starter Plan လဲယူမှု အောင်မြင်ပါသည်!</b>\n\n"
                 f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
                 f"🛍️ <b>Plan:</b> {plan['name']} ({plan.get('data', '25 GB')})\n\n"
-                f"📡 <b>Server:</b> {get_server_label('1')}\n\n"
+                f"📡 <b>Server:</b> {get_server_label(server_id)}\n\n"
                 f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}\n\n"
                 f"💎 <b>ကျန်ရှိ Points:</b> {res.get('new_balance', 0):,}\n\n"
                 f"🔑 <b>လူကြီးမင်း၏ VPN Key:</b>\n\n<code>{vpn_key}</code>",
                 parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
         except Exception:
             pass
-        return jsonify({
+        result = {
             "status": "ok",
             "order_id": order_id,
             "access_key": vpn_key,
             "key_name": key_name,
             "expire_date": expire_date,
             "plan_name": plan["name"],
-            "server": "1",
+            "plan_code": "starter",
+            "server": server_id,
+            "server_id": server_id,
+            "server_label": get_server_label(server_id),
+            "points": res.get("new_balance", 0),
             "new_points": res.get("new_balance", 0),
-        })
+        }
+        if idem:
+            redis_set(f"app_redeem:{chat_id}:{idem}", result)
+        return jsonify(result)
     finally:
+        if stock_lock is True:
+            redis_delete(f"stock_lock:{server_id}")
         if lock is True:
             redis_delete(f"app_redeem_lock:{chat_id}")
 
@@ -1517,10 +1616,12 @@ def app_key_replace():
             exp_dt = _parse_registry_expiry(entry)
             exp_str = exp_dt.strftime("%d.%m.%Y") if exp_dt else str(matched.get("expire_date") or "")
             limit = entry.get("limit_bytes")
-            total_gb = (int(limit) / 1_000_000_000) if limit else 500
+            # Bot Update #52: no limit = unlimited, never a fake 500 GB.
+            total_gb = (int(limit) / 1_000_000_000) if limit else None
             used = _live_used_bytes(old_server_num, key_id)
             used_gb = (used / 1_000_000_000) if used is not None else 0
-            rem_gb = max(0, round(total_gb - used_gb, 2))
+            rem_gb = (max(0, round(total_gb - used_gb, 2))
+                      if total_gb is not None else float("inf"))
             try:
                 profile = get_user_profile(chat_id) or {}
             except Exception:
@@ -1532,7 +1633,7 @@ def app_key_replace():
                 f"🆔 Chat ID: <code>{chat_id}</code>\n"
                 f"📡 Server: Server {old_server_num}\n"
                 f"🔑 Key အဟောင်း: {entry.get('name') or ''}\n"
-                f"🧰 ကျန်ရှိ Data: <b>{rem_gb} GB</b> / {total_gb} GB\n"
+                f"🧰 ကျန်ရှိ Data: <b>{'∞' if total_gb is None else rem_gb} GB</b> / {'∞' if total_gb is None else total_gb} GB\n"
                 f"⏰ သက်တမ်းကုန်ရက်: <b>{exp_str}</b>"
             )
             markup = InlineKeyboardMarkup()

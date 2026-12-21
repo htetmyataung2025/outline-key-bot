@@ -1102,7 +1102,11 @@ def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_
         months_count=months_count, custom_days=custom_days,
         order_id=order_id, key_id=key_id)
 
-def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, target_chat_id=None, custom_days=None, months_count=1, is_giveaway=False, custom_expire_date=None, order_id=None):
+def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, target_chat_id=None, custom_days=None, months_count=1, is_giveaway=False, custom_expire_date=None, order_id=None, unlimited_data=False):
+    # Bot Update #52: custom_gb=0 is data-full, NOT unlimited. Refuse
+    # it; unlimited must be requested explicitly via unlimited_data.
+    if custom_gb is not None and not unlimited_data and float(custom_gb) <= 0:
+        return None, None, None
     today = myanmar_now()
     if custom_expire_date:
         expire_date = custom_expire_date
@@ -1129,7 +1133,9 @@ def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, ta
     if _is_local_sandbox():
         key_id = str(int(time.time() * 1000) % 100000)
         limit_bytes = None
-        if custom_gb:
+        if unlimited_data:
+            limit_bytes = None
+        elif custom_gb is not None:
             limit_bytes = int(custom_gb * 1000**3)
         elif plan_info:
             # Audit M23: scale the plan quota by custom_days/30 when a
@@ -1154,7 +1160,9 @@ def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, ta
             name_ok = _outline_put_with_retry(api_url, key_id, "name", data={"name": key_name})
 
             limit_bytes = None
-            if custom_gb:
+            if unlimited_data:
+                limit_bytes = None
+            elif custom_gb is not None:
                 limit_bytes = int(custom_gb * 1000**3)
             elif plan_info:
                 # Audit M23: scale the plan quota by custom_days/30 when a
