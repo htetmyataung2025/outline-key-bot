@@ -24,7 +24,7 @@ EXPIRY_GRACE_DAYS = 0
 def run_expiry_cron():
     """Scan all Outline servers; notify users/admins, delete overdue keys.
 
-    Returns {"notified": int, "deleted": int}.
+    Returns {"notified": int, "deleted": int, "history_removed": int}.
     """
     today = myanmar_today()
 
@@ -170,4 +170,18 @@ def run_expiry_cron():
         except:
             pass
 
-    return {"notified": notified_count, "deleted": deleted_count}
+    # Bot Update #53 (owner 2026-12-21): keys deleted from the server
+    # must also disappear from the database history so old records do
+    # not accumulate. Prunes only proven-gone purchase records from
+    # the KV store; active/replacement/unknown-expiry records and
+    # sales accounting are untouched. A cleanup failure must never
+    # fail the expiry cron itself.
+    history_removed = 0
+    try:
+        from bot_app.services.orders import cleanup_expired_purchase_records
+        history_removed = cleanup_expired_purchase_records(today=today)
+    except Exception:
+        pass
+
+    return {"notified": notified_count, "deleted": deleted_count,
+            "history_removed": history_removed}

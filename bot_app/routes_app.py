@@ -517,7 +517,10 @@ import hmac as _hmac
 import os as _os
 
 from bot_app.services.billing import get_user_balance_breakdown
-from bot_app.services.orders import get_user_combined_purchase_records
+from bot_app.services.orders import (
+    get_user_combined_purchase_records,
+    purchase_record_is_gone,
+)
 from bot_app.services.points import get_points
 from bot_app.services.profiles import get_user_profile
 
@@ -723,6 +726,10 @@ def app_purchases():
     if not chat_id:
         return jsonify({"error": "unauthorized"}), 401
     records = get_user_combined_purchase_records(chat_id)
+    # Bot Update #53 (owner 2026-12-21): keys deleted from the server
+    # (expiry more than a day past) disappear from App History too —
+    # filter before selection so gone records never fill the window.
+    records = [r for r in records if not purchase_record_is_gone(r)]
     out = []
     for r in _select_purchase_records(records):
         out.append({
@@ -1214,7 +1221,7 @@ def app_buy():
         if bonus_bal > 0 and not is_admin and not is_renewal and server_num != "1":
             return jsonify({
                 "error": "redeem_credit_server",
-                "message": f"Redeem/Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label(server_id)} မှသာ ဝယ်ယူနိုင်ပါသည်။",
+                "message": f"Redeem/Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label('1')} မှသာ ဝယ်ယူနိုင်ပါသည်။",
             }), 400
 
         # Bot Update #49: same-plan owners choose — renew an existing

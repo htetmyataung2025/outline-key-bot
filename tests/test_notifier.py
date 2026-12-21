@@ -73,6 +73,8 @@ def test_cron_with_no_keys(client, mock_bot, monkeypatch):
         "sheets_backup": {"ok": False, "reason": "not_configured"},
         "notified": 0,
         "deleted": 0,
+        # Bot Update #53: gone purchase records pruned from KV history.
+        "history_removed": 0,
     }
     assert calls["delete"] == []
     assert mock_bot.calls["send_message"] == []

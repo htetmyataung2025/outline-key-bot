@@ -3,9 +3,9 @@
 import json
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from bot_app.timeutil import myanmar_now
+from bot_app.timeutil import myanmar_now, myanmar_today
 
 from bot_app.config import PLANS
 from bot_app.storage.kv import redis_get, redis_set
@@ -78,6 +78,102 @@ def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_s
         except Exception:
             pass
     return matched
+
+
+def _parse_record_date(value):
+    """Parse a stored date/datetime string to a date, or None.
+
+    Accepts the formats this codebase writes: DD.MM.YYYY (expire_date),
+    DD/MM/YYYY (HH:MM AM) (purchase timestamp), YYYY-MM-DD[ HH:MM:SS]
+    (sales timestamp). Unknown markers ("မသိရှိပါ", "N/A", "Recent")
+    return None — never guess an expiry we cannot prove.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%d.%m.%Y", "%d.%m.%y", "%d/%m/%Y (%I:%M %p)",
+                "%d/%m/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def purchase_record_is_gone(record, today=None):
+    """Bot Update #53 (owner 2026-12-21): True when the record's key is
+    gone from the server, so it must disappear from App History and
+    stop accumulating in the database.
+
+    The nightly cron deletes a key the day AFTER its expiry date, and
+    the app already auto-removes History entries expired >1 day, so a
+    record is "gone" only when its expiry is more than one day past:
+    expiry day itself (Today Expired, still usable/renewable) and the
+    day after are kept.
+
+    Records whose expiry cannot be proven are KEPT: unknown expiry,
+    unlimited plans. One exception — a legacy sales row resurrected
+    into History with no key link and no expiry: its sale timestamp +
+    30 days x months is the latest the key could have lived, so past
+    that (+1 day) it is gone too. Sales accounting itself is never
+    deleted; this only governs History display / purchase records.
+    """
+    if not isinstance(record, dict):
+        return False
+    if "unlimited" in str(record.get("disp_gb") or "").lower():
+        return False
+    today = today or myanmar_today()
+    cutoff = today - timedelta(days=1)  # gone when expiry < cutoff
+    expiry = _parse_record_date(record.get("expire_date"))
+    if expiry is not None:
+        return expiry < cutoff
+    vpn_key = str(record.get("vpn_key") or "").strip()
+    if vpn_key and vpn_key != "N/A":
+        return False  # real key, unknown expiry — cannot prove gone
+    bought = _parse_record_date(record.get("timestamp"))
+    if bought is None:
+        return False
+    try:
+        months = int(record.get("months") or 1)
+    except (TypeError, ValueError):
+        months = 1
+    if months <= 0:
+        return False
+    return bought + timedelta(days=30 * months) < cutoff
+
+
+def cleanup_expired_purchase_records(today=None):
+    """Bot Update #53: prune gone purchase records from the KV store
+    (``user_purchases_data``) so old keys stop accumulating.
+
+    Safety: only records proven gone by ``purchase_record_is_gone``
+    are removed. Active/recent records, unknown-expiry and unlimited
+    records, and replacement records are always kept. Sales history
+    (accounting/stock) is untouched. Writes back only when something
+    was removed. Returns the number of records removed.
+    """
+    history_data = load_all_user_history()
+    if not isinstance(history_data, dict):
+        return 0
+    removed = 0
+    for uid in list(history_data.keys()):
+        records = history_data.get(uid) or []
+        kept = [r for r in records
+                if r.get("replacement")
+                or not purchase_record_is_gone(r, today=today)]
+        removed += len(records) - len(kept)
+        if kept:
+            history_data[uid] = kept
+        else:
+            del history_data[uid]
+    if removed:
+        redis_set("user_purchases_data", history_data)
+        try:
+            with open(USER_HISTORY_FILE, 'w') as f:
+                json.dump(history_data, f)
+        except Exception:
+            pass
+    return removed
 
 
 def get_user_combined_purchase_records(chat_id):
