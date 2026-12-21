@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 from bot_app.timeutil import myanmar_now, myanmar_today
@@ -179,17 +180,30 @@ def cleanup_expired_purchase_records(today=None):
 def get_user_combined_purchase_records(chat_id):
     from bot_app.services.registry import is_phantom_registry_entry, load_persistent_keys
     from bot_app.utils import clean_ss_url, bytes_to_gb
-    history_data = load_all_user_history()
+    # Sync speed (owner 2026-12-21): the four KV blobs below are
+    # independent read-only loads, each a Supabase round-trip. Reading
+    # them sequentially made /api/app/purchases pay 4 round-trips in a
+    # row; fetch them in parallel instead. Safe because the HTTP
+    # session is thread-local (helpers/http_session.py), the KV read
+    # cache is plain dict get/set, and none of these loaders writes.
+    # Results are collected in the original order, so behaviour —
+    # including which loader's exception surfaces first — is unchanged.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_history = pool.submit(load_all_user_history)
+        f_sales = pool.submit(load_sales_history)
+        f_registry = pool.submit(load_persistent_keys)
+        f_key_orders = pool.submit(load_key_orders)
+        history_data = f_history.result()
+        sales = f_sales.result()
+        persistent_registry = f_registry.result()
+        key_orders_map = f_key_orders.result()
     records = list(history_data.get(str(chat_id), []))
     known_orders = set(r.get("order_id") for r in records if r.get("order_id") and r.get("order_id") != "N/A")
     known_keys = set(clean_ss_url(r.get("vpn_key", "")) for r in records if r.get("vpn_key") and r.get("vpn_key") != "N/A")
 
-    sales = load_sales_history()
     user_sales = [s for s in sales if str(s.get("chat_id")) == str(chat_id)]
-    persistent_registry = load_persistent_keys()
     # key_orders map: key name (lower) -> order id, for correlating a
     # legacy sale row with the registry entry minted for that order.
-    key_orders_map = load_key_orders()
     order_to_key_name = {str(v): k for k, v in key_orders_map.items() if v}
 
     for s in user_sales:
