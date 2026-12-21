@@ -667,6 +667,34 @@ def _starter_cost() -> int:
         return 5000
 
 
+
+def _select_purchase_records(records, recent=50, cap=200):
+    """Bot Update #51: newest `recent` records PLUS the latest record
+    for every distinct key older than that, newest first, capped.
+
+    The App matches renew-eligible keys against purchase history;
+    a plain last-50 cut dropped older small-plan keys (owner's
+    Ultimate records filled the window) so no renew rows showed.
+    Latest-per-key keeps renew matching complete while the response
+    stays bounded.
+    """
+    records = list(records or [])
+    tail_start = max(0, len(records) - recent)
+    chosen = {i: records[i] for i in range(tail_start, len(records))}
+    try:
+        from bot_app.utils import clean_ss_url
+    except Exception:
+        clean_ss_url = lambda u: u or ""
+    latest_by_key = {}
+    for i, r in enumerate(records):
+        key = clean_ss_url(r.get("vpn_key") or "")
+        if key:
+            latest_by_key[key] = i
+    for i in latest_by_key.values():
+        chosen.setdefault(i, records[i])
+    ordered = [chosen[i] for i in sorted(chosen, reverse=True)]
+    return ordered[:cap]
+
 @app_bp.route("/purchases", methods=["GET"])
 def app_purchases():
     """Linked account's purchase history (newest first).
@@ -682,7 +710,7 @@ def app_purchases():
         return jsonify({"error": "unauthorized"}), 401
     records = get_user_combined_purchase_records(chat_id)
     out = []
-    for r in reversed(records[-50:]):
+    for r in _select_purchase_records(records):
         out.append({
             "timestamp": r.get("timestamp"),
             "order_id": r.get("order_id"),

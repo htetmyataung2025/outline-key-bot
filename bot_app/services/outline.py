@@ -730,6 +730,20 @@ def is_renewable_plan(plan_code, plan):
     return True
 
 
+def normalize_plan_name(name):
+    """Bot Update #51: canonical plan name for renew matching.
+
+    "Starter Plan (Points Reward)" -> "starter"; "Ultimate VIP Plan"
+    -> "ultimate vip". Strips parenthetical suffixes and a trailing
+    "Plan" so points-reward Starter keys renew as Starter.
+    """
+    s = str(name or "").strip().lower()
+    s = re.sub(r"\s*\([^)]*\)\s*$", "", s).strip()
+    s = re.sub(r"\s+", " ", s)
+    if s.endswith(" plan"):
+        s = s[:-5].strip()
+    return s
+
 def _plan_name_for_key(chat_id, access_url):
     """Plan name of the LATEST purchase record for this key, or None.
 
@@ -785,8 +799,8 @@ def get_user_plan_keys(chat_id, server_num="1", plan_code=None, plan=None):
             if plan_code is not None:
                 rec_plan = _plan_name_for_key(chat_id, k.get("accessUrl", ""))
                 if rec_plan is not None:
-                    if str(rec_plan).strip().lower() != str(
-                            (plan or {}).get("name") or "").strip().lower():
+                    if normalize_plan_name(rec_plan) != normalize_plan_name(
+                            (plan or {}).get("name")):
                         continue
                 else:
                     # No purchase record (admin-minted key): exact quota
