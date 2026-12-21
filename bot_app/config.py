@@ -357,6 +357,62 @@ POINTS_REWARD_TABLE = [
 ]
 
 
+# --- payment accounts (Bot Update #56, prepared) ---------------------------
+PAYMENT_PROVIDERS = [
+    ("kbz_pay", "KBZ Pay"), ("wave_pay", "Wave Pay"), ("aya_pay", "AYA Pay"),
+    ("uab_pay", "UAB Pay"), ("cb_pay", "CB Pay"),
+]
+DEFAULT_PAYMENT_NAME = "Htet Myat Aung"
+DEFAULT_PAYMENT_PHONE = "09699970092"
+
+
+def default_payment_accounts() -> list:
+    """Hardcoded fallback accounts (same values the app ships today)."""
+    return [{"provider": code, "name": label,
+             "account_name": DEFAULT_PAYMENT_NAME,
+             "phone": DEFAULT_PAYMENT_PHONE}
+            for code, label in PAYMENT_PROVIDERS]
+
+
+def payment_accounts() -> list:
+    """Call-time payment accounts: settings -> payment_phones -> hardcoded.
+
+    Settings may hold ``payment_accounts``: [{provider, account_name, phone}]
+    (per-provider override; unknown providers ignored, missing providers
+    filled from the phone fallback). Otherwise the first configured
+    ``payment_phones`` entry (Control Center > Payment Accounts) is used for
+    every provider; with neither, the hardcoded default. Never raises and
+    never returns an empty/malformed list — a bad settings edit must not
+    leave customers with nowhere to pay.
+    """
+    stored, phones = None, []
+    try:
+        from bot_app.services.settings import get_system_settings
+        settings = get_system_settings()
+        stored = settings.get("payment_accounts")
+        raw = settings.get("payment_phones")
+        if isinstance(raw, list):
+            phones = [str(x).strip() for x in raw if str(x).strip()]
+    except Exception:
+        pass
+    phone = phones[0] if phones else DEFAULT_PAYMENT_PHONE
+    overrides = {}
+    if isinstance(stored, list):
+        for row in stored:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("provider") or "").strip().lower()
+            ph = str(row.get("phone") or "").strip()
+            if code and ph:
+                overrides[code] = (str(row.get("account_name") or "").strip(), ph)
+    out = []
+    for code, label in PAYMENT_PROVIDERS:
+        name, ph = overrides.get(code, ("", phone))
+        out.append({"provider": code, "name": label,
+                    "account_name": name or DEFAULT_PAYMENT_NAME, "phone": ph})
+    return out
+
+
 def default_points_settings() -> dict:
     """Baseline Points economy as a plain JSON-friendly dict.
 

@@ -39,7 +39,7 @@ from datetime import datetime
 
 from flask import Blueprint, Response, jsonify, request
 
-from bot_app.config import PLANS, TELEGRAM_TOKEN
+from bot_app.config import PLANS, TELEGRAM_TOKEN, payment_accounts
 from bot_app.helpers.rate_limit import client_ip_from_headers
 from bot_app.services.outline import (
     _parse_expiry_from_name,
@@ -403,6 +403,20 @@ def list_plans():
         servers = []
 
     return jsonify({"currency": "Ks", "plans": plans, "servers": servers}), 200
+
+
+@app_bp.route("/payment-accounts", methods=["GET"])
+def list_payment_accounts():
+    """Public top-up payment accounts for the app's Top Up screen.
+
+    No auth (same public shop info as /plans). Source order: Settings
+    ``payment_accounts`` -> Control Center ``payment_phones`` -> hardcoded
+    default, so changing the number in Control Center reaches installed
+    apps without an app update. Always returns the 5 known providers.
+    """
+    if _rate_limited(_client_bucket("payment-accounts"), PLANS_RATE_LIMIT):
+        return _rate_limit_response()
+    return jsonify({"accounts": payment_accounts()}), 200
 
 
 @app_bp.route("/key-detail", methods=["POST"])

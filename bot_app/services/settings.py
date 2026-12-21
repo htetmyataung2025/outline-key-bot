@@ -67,6 +67,7 @@ def _get_default_settings() -> dict:
     return {
         "servers": servers,
         "payment_phones": env_payment_phones(),
+        "payment_accounts": [],  # empty = derive from payment_phones/hardcoded
         "required_channel": REQUIRED_CHANNEL,
         "ocr_api_key": OCR_API_KEY,
         "plans": default_plans(),
@@ -124,6 +125,7 @@ def get_system_settings(force_refresh: bool = False) -> dict:
             merged = {
                 "servers": settings_map.get("servers", defaults["servers"]),
                 "payment_phones": settings_map.get("payment_phones", defaults["payment_phones"]),
+                "payment_accounts": settings_map.get("payment_accounts", defaults["payment_accounts"]),
                 "required_channel": settings_map.get("required_channel", defaults["required_channel"]),
                 "ocr_api_key": settings_map.get("ocr_api_key", defaults["ocr_api_key"]),
                 "plans": settings_map.get("plans", defaults["plans"]),
@@ -159,6 +161,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     # Merge incoming keys
     servers = new_settings.get("servers", current.get("servers"))
     payment_phones = new_settings.get("payment_phones", current.get("payment_phones"))
+    payment_accounts = new_settings.get("payment_accounts", current.get("payment_accounts"))
     required_channel = new_settings.get("required_channel", current.get("required_channel"))
     ocr_api_key = new_settings.get("ocr_api_key", current.get("ocr_api_key"))
     plans = new_settings.get("plans", current.get("plans"))
@@ -168,6 +171,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     payload_rows = [
         {"key": "servers", "value": servers, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "payment_phones", "value": payment_phones, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "payment_accounts", "value": payment_accounts, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "required_channel", "value": required_channel, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "ocr_api_key", "value": ocr_api_key, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "plans", "value": plans, "updated_at": now_str, "updated_by": str(updated_by)},
@@ -179,6 +183,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     _FALLBACK_SETTINGS = {
         "servers": servers,
         "payment_phones": payment_phones,
+        "payment_accounts": payment_accounts,
         "required_channel": required_channel,
         "ocr_api_key": ocr_api_key,
         "plans": plans,
