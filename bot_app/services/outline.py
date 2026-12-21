@@ -704,29 +704,6 @@ def get_user_next_key_number(user_name, target_chat_id=None):
     else:
         return max_num, max_num + 1
 
-def get_user_ultimate_keys(chat_id, server_num="1"):
-    api_url = resolve_server_api_url(server_num)
-    if not api_url:
-        return []
-    user_keys = []
-    try:
-        res = requests.get(f"{api_url}/access-keys", verify=False, timeout=6)
-        if res.status_code == 200:
-            keys_data = res.json().get("accessKeys", [])
-            for k in keys_data:
-                k_name = k.get("name", "")
-                extracted_cid = extract_chat_id_from_key_name(k_name)
-                if (extracted_cid and str(extracted_cid) == str(chat_id)) or (f"({chat_id})" in k_name):
-                    if not "[gw]" in k_name.lower():
-                        user_keys.append({
-                            "id": k.get("id"),
-                            "name": k_name,
-                            "server": str(server_num)
-                        })
-    except:
-        pass
-    return user_keys
-
 def _parse_expiry_from_name(key_name):
     """Return the trailing ``dd.mm.yyyy`` (or ``dd.mm.yy``) expiry carried in a
     key name as a ``datetime``, or ``None`` when the name has no readable date."""
@@ -739,6 +716,105 @@ def _parse_expiry_from_name(key_name):
         return datetime(year, month, day)
     except ValueError:
         return None
+
+
+def is_renewable_plan(plan_code, plan):
+    """Bot Update #49 (owner 2026-12-21): every normal plan (Starter..
+    Ultimate) can be renewed; manual/HMA plans never can."""
+    if not plan or plan.get("manual"):
+        return False
+    if "hma" in str(plan_code or "").lower():
+        return False
+    if "hma" in str(plan.get("name") or "").lower():
+        return False
+    return True
+
+
+def _plan_name_for_key(chat_id, access_url):
+    """Plan name of the LATEST purchase record for this key, or None.
+
+    A renewal appends a fresh record with the same access URL and plan,
+    so the latest record names the plan the key currently belongs to.
+    Matching is on the clean ss:// URL (password+host), which survives
+    the name/date rewrite a renewal applies."""
+    try:
+        from bot_app.services.orders import load_all_user_history
+        from bot_app.utils import clean_ss_url
+        target = clean_ss_url(access_url or "")
+        if not target:
+            return None
+        found = None
+        for rec in load_all_user_history().get(str(chat_id), []) or []:
+            if clean_ss_url(rec.get("vpn_key") or "") == target:
+                found = rec.get("plan_name")
+        return found
+    except Exception:
+        return None
+
+
+def get_user_plan_keys(chat_id, server_num="1", plan_code=None, plan=None):
+    """The customer's live, renewable keys on one server.
+
+    Bot Update #49: with ``plan_code``/``plan`` given, only keys bought
+    as that same plan are returned (purchase-record plan name; a key
+    with no record falls back to an exact data-limit match). Expired
+    keys are excluded — after the expiry day the server deletes the
+    key, so there is nothing left to renew; a key expiring TODAY is
+    still renewable. No-expiry (unlimited) and giveaway keys are
+    excluded too."""
+    api_url = resolve_server_api_url(server_num)
+    if not api_url:
+        return []
+    today = myanmar_now().replace(hour=0, minute=0, second=0, microsecond=0)
+    user_keys = []
+    try:
+        res = requests.get(f"{api_url}/access-keys", verify=False, timeout=6)
+        if res.status_code != 200:
+            return []
+        for k in res.json().get("accessKeys", []):
+            k_name = k.get("name", "")
+            extracted_cid = extract_chat_id_from_key_name(k_name)
+            if not ((extracted_cid and str(extracted_cid) == str(chat_id))
+                    or (f"({chat_id})" in k_name)):
+                continue
+            if "[gw]" in k_name.lower():
+                continue
+            expiry = _parse_expiry_from_name(k_name)
+            if expiry is None or expiry < today:
+                continue
+            if plan_code is not None:
+                rec_plan = _plan_name_for_key(chat_id, k.get("accessUrl", ""))
+                if rec_plan is not None:
+                    if str(rec_plan).strip().lower() != str(
+                            (plan or {}).get("name") or "").strip().lower():
+                        continue
+                else:
+                    # No purchase record (admin-minted key): exact quota
+                    # match only, so a cheap plan can never renew a
+                    # bigger key. Legacy Ultimate keys may carry no
+                    # data limit at all.
+                    limit = (k.get("dataLimit") or {}).get("bytes")
+                    if not plan or not (limit == plan.get("bytes")
+                                        or (plan_code == "ultimate"
+                                            and limit is None)):
+                        continue
+            user_keys.append({
+                "id": k.get("id"),
+                "name": k_name,
+                "server": str(server_num),
+                "expire_date": expiry.strftime("%d.%m.%Y"),
+                "plan_code": plan_code,
+            })
+    except Exception:
+        return []
+    return user_keys
+
+
+def get_user_ultimate_keys(chat_id, server_num="1"):
+    """Legacy name: the customer's Ultimate-plan keys on one server."""
+    from bot_app.config import PLANS
+    return get_user_plan_keys(chat_id, server_num, "ultimate",
+                              PLANS.get("ultimate"))
 
 
 def _carry_over_expiry(key_name, today, months_count=1, custom_days=None):
@@ -824,12 +900,18 @@ def _apply_renewal(api_url, key_id, target_key_name, used_bytes, add_bytes, new_
     return updated_name, new_fup_limit
 
 
-def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days=None, order_id=None):
+def renew_specific_key(server_num, key_id, plan_bytes, months_count=1, custom_days=None, order_id=None):
+    """Renew one exact key by ``plan_bytes`` (Bot Update #49: any plan).
+
+    Carry-over: new limit = max(old limit, used) + plan quota; expiry
+    = current expiry + 30 days (remaining days carry). A key already
+    past its expiry day is refused — the server deletes it then, so
+    the customer must buy a new key. Expiry day itself still renews."""
     api_url = resolve_server_api_url(server_num)
     if not api_url:
         return None, None, None
     today = myanmar_now()
-    add_bytes = _scaled_add_bytes((500 * months_count) * 1000**3, custom_days)
+    add_bytes = _scaled_add_bytes(int(plan_bytes) * months_count, custom_days)
 
     try:
         keys_resp = requests.get(f"{api_url}/access-keys", verify=False, timeout=8)
@@ -852,6 +934,10 @@ def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days
 
         if target_key:
             target_key_name = target_key.get("name", "")
+            expiry = _parse_expiry_from_name(target_key_name)
+            if expiry is not None and expiry < today.replace(
+                    hour=0, minute=0, second=0, microsecond=0):
+                return None, None, None
             used_bytes = bytes_transferred.get(str(key_id), 0)
             new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
 
@@ -869,11 +955,18 @@ def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days
             save_persistent_key(server_num, key_id, updated_name, final_key, new_fup_limit, order_id)
             return final_key, updated_name, new_expire_date
     except Exception as e:
-        print("Specific Unlimited Renewal Error:", e)
+        print("Specific Key Renewal Error:", e)
     return None, None, None
 
-def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_count=1, custom_days=None, order_id=None, key_id=None):
-    """Renew the customer's Ultimate key, or mint a new one if they have none.
+def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days=None, order_id=None):
+    """Legacy Ultimate wrapper (500 GB) around renew_specific_key."""
+    return renew_specific_key(server_num, key_id, 500 * 1000**3,
+                              months_count=months_count,
+                              custom_days=custom_days, order_id=order_id)
+
+
+def renew_or_create_plan_key(server_num, user_name, target_chat_id, plan_code, plan, months_count=1, custom_days=None, order_id=None, key_id=None):
+    """Renew the customer's same-plan key, or mint a new one if none.
 
     Audit H3: the key list is the source of truth, and it must be readable
     — if the ``/access-keys`` fetch fails (or the metrics fetch fails, C8),
@@ -890,7 +983,8 @@ def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_
     if not api_url:
         return None, None, None, False
     today = myanmar_now()
-    add_bytes = _scaled_add_bytes((500 * months_count) * 1000**3, custom_days)
+    plan_bytes = int(plan.get("bytes") or 0)
+    add_bytes = _scaled_add_bytes(plan_bytes * months_count, custom_days)
 
     if _is_local_sandbox():
         # Unscaled base bytes: create_outline_key applies the M23
@@ -913,13 +1007,22 @@ def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_
         keys_data = keys_resp.json().get("accessKeys", [])
         bytes_transferred = metrics_resp.json().get("bytesTransferredByUserId", {}) or {}
 
+        today0 = today.replace(hour=0, minute=0, second=0, microsecond=0)
+        renewable_ids = {str(k.get("id")) for k in get_user_plan_keys(
+            target_chat_id, server_num, plan_code, plan)}
         matches = []
         for k in keys_data:
             k_name = k.get("name", "")
             extracted_cid = extract_chat_id_from_key_name(k_name)
             if (extracted_cid and str(extracted_cid) == str(target_chat_id)) or (f"({target_chat_id})" in k_name):
-                if not "[gw]" in k_name.lower():
-                    matches.append(k)
+                if "[gw]" in k_name.lower():
+                    continue
+                expiry = _parse_expiry_from_name(k_name)
+                if expiry is None or expiry < today0:
+                    continue
+                if str(k.get("id")) not in renewable_ids:
+                    continue
+                matches.append(k)
 
         if key_id is not None:
             matches = [k for k in matches if str(k.get("id")) == str(key_id)]
@@ -950,11 +1053,21 @@ def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_
             save_persistent_key(server_num, target_key_id, updated_name, final_key, new_fup_limit, order_id, target_chat_id)
             return final_key, updated_name, new_expire_date, True
     except Exception as e:
-        print("Unlimited Renewal Error:", e)
+        print("Plan Renewal Error:", e)
         return None, None, None, False
 
-    vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info={"bytes": (500 * months_count) * 1000**3}, target_chat_id=target_chat_id, months_count=months_count, custom_days=custom_days, is_giveaway=False, order_id=order_id)
+    vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info={"bytes": plan_bytes * months_count}, target_chat_id=target_chat_id, months_count=months_count, custom_days=custom_days, is_giveaway=False, order_id=order_id)
     return vpn_key, key_name, expire_date, False
+
+
+def renew_or_create_unlimited_key(server_num, user_name, target_chat_id, months_count=1, custom_days=None, order_id=None, key_id=None):
+    """Legacy Ultimate wrapper around renew_or_create_plan_key."""
+    from bot_app.config import PLANS
+    return renew_or_create_plan_key(
+        server_num, user_name, target_chat_id, "ultimate",
+        PLANS.get("ultimate") or {"bytes": 500 * 1000**3},
+        months_count=months_count, custom_days=custom_days,
+        order_id=order_id, key_id=key_id)
 
 def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, target_chat_id=None, custom_days=None, months_count=1, is_giveaway=False, custom_expire_date=None, order_id=None):
     today = myanmar_now()

@@ -20,7 +20,7 @@ from bot_app.services.orders import (
 )
 from bot_app.services.outline import (
     create_outline_key, get_configured_servers, get_server_label,
-    get_user_ultimate_keys, renew_or_create_unlimited_key, renew_specific_unlimited_key,
+    get_user_plan_keys, is_renewable_plan, renew_specific_key,
 )
 from bot_app.services.profiles import touch_user
 from bot_app.services.stock import record_stock_sale, stock_available, stock_out_message
@@ -67,131 +67,54 @@ def _is_valid_buy_server(server_num, plan):
     return str(server_num) in configured
 
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("selectplan_"))
-def handle_select_plan(call):
-    touch_user(getattr(call, "from_user", None))
-    bot.answer_callback_query(call.id)
-    chat_id = call.message.chat.id
-    if not is_user_subscribed(chat_id):
-        send_force_join_message(chat_id)
-        return
 
-    plan_code = call.data.replace("selectplan_", "")
-    plan = PLANS.get(plan_code)
-
-    if plan:
-        amount = plan["price"]
-        balance = get_user_balance(chat_id)
-        is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
-        
-        _, bonus_bal, _ = get_user_balance_breakdown(chat_id)
-        has_redeem_credit = (bonus_bal > 0) and not is_admin
-
-        if plan_code == "ultimate" and not has_redeem_credit:
-            user_keys = get_user_ultimate_keys(chat_id, "1")
-            if len(user_keys) > 0:
-                markup = InlineKeyboardMarkup()
-                for idx, uk in enumerate(user_keys, 1):
-                    markup.row(InlineKeyboardButton(f"♻️ Key #{idx} ({uk['name'][:25]}) သက်တမ်းတိုးမည်", callback_data=f"renew_choice_{plan_code}_1_{uk['id']}"))
-                markup.row(InlineKeyboardButton("➕ Key အသစ် ထပ်ဝယ်မည်", callback_data=f"renew_choice_{plan_code}_1_new"))
-                markup.row(InlineKeyboardButton("🔙 Plan များသို့ ပြန်သွားရန်", callback_data="back_to_plans"))
-                markup.row(InlineKeyboardButton("🔙 မူလ Menu သို့ ပြန်သွားရန်", callback_data="back_to_main"))
-
-                choice_text = (
-                    f"🌌 <b>Ultimate VIP Plan ဝယ်ယူခြင်း</b>\n\n"
-                    f"💡 လူကြီးမင်းတွင် လက်ရှိ Active ဖြစ်နေသော Ultimate VIP Key <b>({len(user_keys)} ခု)</b> ရှိနေသည်ကို တွေ့ရှိရပါသည်။\n\n"
-                    f"👇 အောက်ပါတို့မှ <b>သက်တမ်းတိုးမည့် Key အဟောင်း</b> ကို ရွေးချယ်ပါ (သို့မဟုတ်) <b>ကီးအသစ် အစအဆုံး ဝယ်ယူရန်</b> ရွေးချယ်ပေးပါခင်ဗျာ:"
-                )
-                try:
-                    bot.edit_message_text(choice_text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=markup)
-                except Exception:
-                    bot.send_message(chat_id, choice_text, parse_mode="HTML", reply_markup=markup)
-                return
-
-        markup = InlineKeyboardMarkup()
-        if balance >= amount or is_admin:
-            if plan.get("manual"):
-                markup.row(InlineKeyboardButton(f"💳 Wallet ဖြင့် တန်းဝယ်မည် ({amount:,} Ks)", callback_data=f"buywallet_{plan_code}_VIP"))
-            elif plan_code == "ultimate" or has_redeem_credit:
-                srv1_tag = "Redeem Credit" if has_redeem_credit else "Main Server"
-                markup.row(InlineKeyboardButton(f"📡 {get_server_label('1')} ({srv1_tag}) ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_1"))
-            else:
-                # One button per configured server — the Settings page is the
-                # source of truth, so adding/removing servers there updates
-                # this list without a redeploy.
-                for srv in get_configured_servers():
-                    sid = str(srv.get("id"))
-                    markup.row(InlineKeyboardButton(f"📡 {get_server_label(sid)} ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_{sid}"))
-        else:
-            shortfall = amount - balance
-            markup.row(InlineKeyboardButton(f"💰 ငွေ {shortfall:,} Ks ထပ်ဖြည့်ရန်", callback_data="btn_open_topup"))
-            
-        markup.row(InlineKeyboardButton("🔙 Plan များသို့ ပြန်သွားရန်", callback_data="back_to_plans"))
-        markup.row(InlineKeyboardButton("🔙 မူလ Menu သို့ ပြန်သွားရန်", callback_data="back_to_main"))
-
-        balance_disp = "♾️" if is_admin else f"{balance:,} MMK"
-        balance_status = "✅ ဝယ်ယူရန် လုံလောက်ပါသည်" if (balance >= amount or is_admin) else f"⚠️ ငွေမလုံလောက်ပါ (ထပ်ဖြည့်ရန်: {amount - balance:,} Ks)"
-        
-        server_notice = f"\n💡 <i>(Redeem ငွေ လက်ကျန်ပါရှိသဖြင့် {get_server_label('1')} မှသာ ထုတ်ပေးမည် ဖြစ်ပါသည်)</i>" if has_redeem_credit else ""
-
-        text = (
-            f"🛍️ <b>ဝယ်ယူမည့် Plan အချက်အလက်</b>\n\n"
-            f"📮 <b>Plan:</b> {plan['name']}\n\n"
-            f"🗃️ <b>Data:</b> {plan['data']} ( ၁လစာ )\n\n"
-            f"💵 <b>ကျသင့်ငွေ:</b> {amount:,} MMK\n\n"
-            f"━━━━━━━━━━━━━━━\n"
-            f"💳 <b>လူကြီးမင်း၏ လက်ကျန်ငွေ:</b> <b>{balance_disp}</b>\n"
-            f"အခြေအနေ: <b>{balance_status}</b>\n"
-            f"━━━━━━━━━━━━━━━\n{server_notice}\n"
-            f"👇 ဝယ်ယူလိုပါက အောက်ပါ ဆာဗာခလုတ်များမှ မိမိနှစ်သက်ရာကို ရွေးချယ်နှိပ်ပါခင်ဗျာ:"
-        )
+def _same_plan_keys_all_servers(chat_id, plan_code, plan):
+    """Bot Update #49: active same-plan keys on EVERY configured server."""
+    keys = []
+    for srv in get_configured_servers():
+        sid = str(srv.get("id"))
         try:
-            bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=markup)
+            keys.extend(get_user_plan_keys(chat_id, sid, plan_code, plan))
         except Exception:
-            bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+            continue
+    return keys
 
 
-def send_plan_purchase(chat_id, plan_code):
-    """Send one plan's purchase screen as a NEW message.
+def _renew_choice_markup(plan_code, user_keys):
+    markup = InlineKeyboardMarkup()
+    for idx, uk in enumerate(user_keys, 1):
+        markup.row(InlineKeyboardButton(
+            f"♻️ Key #{idx} {get_server_label(uk['server'])} ({uk['name'][:25]}) သက်တမ်းတိုးမည်",
+            callback_data=f"renew_choice_{plan_code}_{uk['server']}_{uk['id']}"))
+    markup.row(InlineKeyboardButton("➕ Key အသစ် ထပ်ဝယ်မည်",
+                                    callback_data=f"buynew_{plan_code}"))
+    markup.row(InlineKeyboardButton("🔙 Plan များသို့ ပြန်သွားရန်", callback_data="back_to_plans"))
+    markup.row(InlineKeyboardButton("🔙 မူလ Menu သို့ ပြန်သွားရန်", callback_data="back_to_main"))
+    return markup
 
-    Used by the /start deep link (``https://t.me/<bot>?start=buy_<code>``)
-    from the H&E VPN app's Plans screen. Mirrors handle_select_plan's
-    offer logic; kept separate so the callback flow is untouched.
-    """
-    plan = PLANS.get(plan_code)
-    if not plan:
-        return
+
+def _renew_choice_text(plan, user_keys):
+    return (
+        f"♻️ <b>{plan['name']} ဝယ်ယူခြင်း</b>\n\n"
+        f"💡 လူကြီးမင်းတွင် လက်ရှိ Active ဖြစ်နေသော {plan['name']} Key <b>({len(user_keys)} ခု)</b> ရှိနေသည်ကို တွေ့ရှိရပါသည်။\n\n"
+        f"👇 <b>သက်တမ်းတိုး</b>လိုပါက Key အဟောင်းကို ရွေးပါ (ကျန်ရက် + 30 ရက်၊ ကျန် GB ဆက်ရပါမည်)။ "
+        f"<b>Key အသစ်</b> ဝယ်လိုပါက အောက်ဆုံးခလုတ်ကို ရွေးပေးပါခင်ဗျာ:"
+    )
+
+
+def _server_picker(chat_id, plan_code, plan, balance, is_admin, has_redeem_credit):
+    """Server-choice screen for a NEW key (all configured servers)."""
     amount = plan["price"]
-    balance = get_user_balance(chat_id)
-    is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
-
-    _, bonus_bal, _ = get_user_balance_breakdown(chat_id)
-    has_redeem_credit = (bonus_bal > 0) and not is_admin
-
-    if plan_code == "ultimate" and not has_redeem_credit:
-        user_keys = get_user_ultimate_keys(chat_id, "1")
-        if len(user_keys) > 0:
-            markup = InlineKeyboardMarkup()
-            for idx, uk in enumerate(user_keys, 1):
-                markup.row(InlineKeyboardButton(f"♻️ Key #{idx} ({uk['name'][:25]}) သက်တမ်းတိုးမည်", callback_data=f"renew_choice_{plan_code}_1_{uk['id']}"))
-            markup.row(InlineKeyboardButton("➕ Key အသစ် ထပ်ဝယ်မည်", callback_data=f"renew_choice_{plan_code}_1_new"))
-            markup.row(InlineKeyboardButton("🔙 Plan များသို့ ပြန်သွားရန်", callback_data="back_to_plans"))
-            markup.row(InlineKeyboardButton("🔙 မူလ Menu သို့ ပြန်သွားရန်", callback_data="back_to_main"))
-            choice_text = (
-                f"🌌 <b>Ultimate VIP Plan ဝယ်ယူခြင်း</b>\n\n"
-                f"💡 လူကြီးမင်းတွင် လက်ရှိ Active ဖြစ်နေသော Ultimate VIP Key <b>({len(user_keys)} ခု)</b> ရှိနေသည်ကို တွေ့ရှိရပါသည်။\n\n"
-                f"👇 အောက်ပါတို့မှ <b>သက်တမ်းတိုးမည့် Key အဟောင်း</b> ကို ရွေးချယ်ပါ (သို့မဟုတ်) <b>ကီးအသစ် အစအဆုံး ဝယ်ယူရန်</b> ရွေးချယ်ပေးပါခင်ဗျာ:"
-            )
-            bot.send_message(chat_id, choice_text, parse_mode="HTML", reply_markup=markup)
-            return
-
     markup = InlineKeyboardMarkup()
     if balance >= amount or is_admin:
         if plan.get("manual"):
             markup.row(InlineKeyboardButton(f"💳 Wallet ဖြင့် တန်းဝယ်မည် ({amount:,} Ks)", callback_data=f"buywallet_{plan_code}_VIP"))
         elif plan_code == "ultimate" or has_redeem_credit:
-            srv1_tag = "Redeem Credit" if has_redeem_credit else "Main Server"
-            markup.row(InlineKeyboardButton(f"📡 {get_server_label('1')} ({srv1_tag}) ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_1"))
+            # Ultimate NEW keys stay Server-1-only (existing business
+            # rule); renewing an existing Ultimate key works on
+            # whichever server that key lives on (#49).
+            tag = "Redeem Credit" if has_redeem_credit else "Main Server"
+            markup.row(InlineKeyboardButton(f"📡 {get_server_label('1')} ({tag}) ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_1"))
         else:
             for srv in get_configured_servers():
                 sid = str(srv.get("id"))
@@ -199,14 +122,11 @@ def send_plan_purchase(chat_id, plan_code):
     else:
         shortfall = amount - balance
         markup.row(InlineKeyboardButton(f"💰 ငွေ {shortfall:,} Ks ထပ်ဖြည့်ရန်", callback_data="btn_open_topup"))
-
     markup.row(InlineKeyboardButton("🔙 Plan များသို့ ပြန်သွားရန်", callback_data="back_to_plans"))
     markup.row(InlineKeyboardButton("🔙 မူလ Menu သို့ ပြန်သွားရန်", callback_data="back_to_main"))
-
     balance_disp = "♾️" if is_admin else f"{balance:,} MMK"
     balance_status = "✅ ဝယ်ယူရန် လုံလောက်ပါသည်" if (balance >= amount or is_admin) else f"⚠️ ငွေမလုံလောက်ပါ (ထပ်ဖြည့်ရန်: {amount - balance:,} Ks)"
     server_notice = f"\n💡 <i>(Redeem ငွေ လက်ကျန်ပါရှိသဖြင့် {get_server_label('1')} မှသာ ထုတ်ပေးမည် ဖြစ်ပါသည်)</i>" if has_redeem_credit else ""
-
     text = (
         f"🛍️ <b>ဝယ်ယူမည့် Plan အချက်အလက်</b>\n\n"
         f"📮 <b>Plan:</b> {plan['name']}\n\n"
@@ -218,6 +138,88 @@ def send_plan_purchase(chat_id, plan_code):
         f"━━━━━━━━━━━━━━━\n{server_notice}\n"
         f"👇 ဝယ်ယူလိုပါက အောက်ပါ ဆာဗာခလုတ်များမှ မိမိနှစ်သက်ရာကို ရွေးချယ်နှိပ်ပါခင်ဗျာ:"
     )
+    return text, markup
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("buynew_"))
+def handle_buy_new(call):
+    """'New key' from the renew-choice screen -> server picker."""
+    touch_user(getattr(call, "from_user", None))
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    plan_code = call.data.replace("buynew_", "")
+    plan = PLANS.get(plan_code)
+    if not plan:
+        return
+    balance = get_user_balance(chat_id)
+    is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    _, bonus_bal, _ = get_user_balance_breakdown(chat_id)
+    has_redeem_credit = (bonus_bal > 0) and not is_admin
+    text, markup = _server_picker(chat_id, plan_code, plan, balance,
+                                  is_admin, has_redeem_credit)
+    try:
+        bot.edit_message_text(text, chat_id=chat_id,
+                              message_id=call.message.message_id,
+                              parse_mode="HTML", reply_markup=markup)
+    except Exception:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("selectplan_"))
+def handle_select_plan(call):
+    touch_user(getattr(call, "from_user", None))
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    if not is_user_subscribed(chat_id):
+        send_force_join_message(chat_id)
+        return
+    plan_code = call.data.replace("selectplan_", "")
+    plan = PLANS.get(plan_code)
+    if not plan:
+        return
+    balance = get_user_balance(chat_id)
+    is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    _, bonus_bal, _ = get_user_balance_breakdown(chat_id)
+    has_redeem_credit = (bonus_bal > 0) and not is_admin
+    # Bot Update #49: any normal plan with an active same-plan key
+    # (any server) offers renew-that-key or buy-new. Bonus never pays
+    # a renewal, but the choice still shows — renew checks main wallet.
+    if is_renewable_plan(plan_code, plan):
+        user_keys = _same_plan_keys_all_servers(chat_id, plan_code, plan)
+        if user_keys:
+            markup = _renew_choice_markup(plan_code, user_keys)
+            choice_text = _renew_choice_text(plan, user_keys)
+            try:
+                bot.edit_message_text(choice_text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=markup)
+            except Exception:
+                bot.send_message(chat_id, choice_text, parse_mode="HTML", reply_markup=markup)
+            return
+    text, markup = _server_picker(chat_id, plan_code, plan, balance,
+                                  is_admin, has_redeem_credit)
+    try:
+        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=markup)
+    except Exception:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+
+
+def send_plan_purchase(chat_id, plan_code):
+    """Send one plan's purchase screen as a NEW message (/start deep link)."""
+    plan = PLANS.get(plan_code)
+    if not plan:
+        return
+    balance = get_user_balance(chat_id)
+    is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    _, bonus_bal, _ = get_user_balance_breakdown(chat_id)
+    has_redeem_credit = (bonus_bal > 0) and not is_admin
+    if is_renewable_plan(plan_code, plan):
+        user_keys = _same_plan_keys_all_servers(chat_id, plan_code, plan)
+        if user_keys:
+            bot.send_message(chat_id, _renew_choice_text(plan, user_keys),
+                             parse_mode="HTML",
+                             reply_markup=_renew_choice_markup(plan_code, user_keys))
+            return
+    text, markup = _server_picker(chat_id, plan_code, plan, balance,
+                                  is_admin, has_redeem_credit)
     bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
 
 
@@ -266,11 +268,21 @@ def _renew_choice_impl(call):
     amount = plan["price"]
     balance = get_user_balance(chat_id)
     is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    is_renewal = choice_val != "new"
+    # Bot Update #49: a renewal must name the caller's own active
+    # same-plan key on that server — checked before any money moves.
+    if is_renewal:
+        if not is_renewable_plan(plan_code, plan):
+            bot.answer_callback_query(call.id, "❌ ဒီ Plan ကို သက်တမ်းတိုး၍ မရပါ။", show_alert=True)
+            return
+        owned = get_user_plan_keys(chat_id, server_num, plan_code, plan)
+        if str(choice_val) not in [str(k.get("id")) for k in owned]:
+            bot.answer_callback_query(call.id, "❌ သက်တမ်းတိုးမည့် Key မတွေ့ပါ (သက်တမ်းကုန်သွားပြီ ဖြစ်နိုင်ပါသည်)။ Key အသစ် ဝယ်ပေးပါ။", show_alert=True)
+            return
 
     # Owner rule (2026-12-05): bonus pays for NEW keys only — never
     # renewals. A renewal is paid from the main wallet alone, so the
     # balance check uses the main balance, not the bonus-topped total.
-    is_renewal = choice_val != "new"
     if not is_admin and is_renewal:
         main_bal, _, _ = get_user_balance_breakdown(chat_id)
         if main_bal < amount:
@@ -334,7 +346,7 @@ def _renew_choice_impl(call):
             else:
                 expire_date = (today + timedelta(days=30)).strftime("%d.%m.%Y")
         
-            vpn_key, key_name, expire_date = renew_specific_unlimited_key(server_num, choice_val, months_count=1, custom_days=apply_days, order_id=order_id)
+            vpn_key, key_name, expire_date = renew_specific_key(server_num, choice_val, plan.get("bytes") or 0, months_count=1, custom_days=apply_days, order_id=order_id)
 
         if not vpn_key:
             try:
@@ -438,15 +450,9 @@ def _buy_with_wallet_impl(call):
     balance = get_user_balance(chat_id)
     is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
 
-    # Owner rule (2026-12-05): bonus pays for NEW keys only — never
-    # renewals. An Ultimate buy renews when the customer already has an
-    # Ultimate key on this server, so check that before any money moves.
+    # Bot Update #49: this picker path always mints a NEW key — renewing
+    # is the explicit renew_choice_ path, so bonus may pay here.
     is_renewal = False
-    if plan_code == "ultimate" and not is_admin:
-        try:
-            is_renewal = bool(get_user_ultimate_keys(chat_id, server_num))
-        except Exception:
-            is_renewal = False
     if not is_admin and is_renewal:
         main_bal, _, _ = get_user_balance_breakdown(chat_id)
         if main_bal < amount:
@@ -538,10 +544,7 @@ def _buy_with_wallet_impl(call):
 
         apply_days = None if is_admin else used_bonus_days
 
-        if plan_code == "ultimate":
-            vpn_key, key_name, expire_date, _ = renew_or_create_unlimited_key(server_num, user_name, chat_id, months_count=1, custom_days=apply_days, order_id=order_id)
-        else:
-            vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info=plan, target_chat_id=chat_id, months_count=1, custom_days=apply_days, is_giveaway=False, order_id=order_id)
+        vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info=plan, target_chat_id=chat_id, months_count=1, custom_days=apply_days, is_giveaway=False, order_id=order_id)
 
         if not vpn_key:
             try:

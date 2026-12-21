@@ -47,9 +47,10 @@ from bot_app.services.outline import (
     get_live_keys_by_server,
     get_server_display_name,
     get_usage_by_server,
-    get_user_ultimate_keys,
+    get_user_plan_keys,
+    is_renewable_plan,
     probe_live_servers,
-    renew_or_create_unlimited_key,
+    renew_or_create_plan_key,
 )
 from bot_app.services.points import (
     claim_cooldown_remaining,
@@ -792,12 +793,13 @@ def purchase_plan():
     main_bal, bonus_bal, total_bal = get_user_balance_breakdown(uid)
 
     # Owner rule (2026-12-05): bonus pays for NEW keys only — never
-    # renewals. An Ultimate buy renews when the customer already has an
-    # Ultimate key on the requested server.
+    # renewals. Bot Update #49: a buy renews when the customer already
+    # has an active same-plan key on the requested server.
     is_renewal = False
-    if plan_code == "ultimate" and not is_admin_user:
+    if is_renewable_plan(plan_code, plan) and not is_admin_user:
         try:
-            is_renewal = bool(get_user_ultimate_keys(uid, server_num))
+            is_renewal = bool(get_user_plan_keys(uid, server_num,
+                                                 plan_code, plan))
         except Exception:
             is_renewal = False
 
@@ -981,9 +983,9 @@ def purchase_plan():
         key_name = None
         expire_date = None
         try:
-            if plan_code == "ultimate":
-                vpn_key, key_name, expire_date, _ = renew_or_create_unlimited_key(
-                    server_num, user_name, uid, months_count=months_count, custom_days=apply_days, order_id=order_id
+            if is_renewal:
+                vpn_key, key_name, expire_date, _ = renew_or_create_plan_key(
+                    server_num, user_name, uid, plan_code, plan, months_count=months_count, custom_days=apply_days, order_id=order_id
                 )
             else:
                 vpn_key, key_name, expire_date = create_outline_key(

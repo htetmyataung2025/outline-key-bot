@@ -735,8 +735,9 @@ from bot_app.services.orders import (
 )
 from bot_app.services.outline import (
     create_outline_key,
-    get_user_ultimate_keys,
-    renew_specific_unlimited_key,
+    get_user_plan_keys,
+    is_renewable_plan,
+    renew_specific_key,
 )
 from bot_app.services.points import (
     claim_cooldown_remaining,
@@ -1056,12 +1057,13 @@ def app_buy():
             "error": "manual_plan",
             "message": "ဤ Plan ကို Admin မှတစ်ဆင့် သီးသန့် ဆောင်ရွက်ပေးပါသည်။ Customer Service သို့ ဆက်သွယ်ပါ။",
         }), 400
-    # C1: renewals exist only for the Ultimate plan — a renew_key_id on
-    # any other plan is rejected before anything else happens.
-    if renew_key_id is not None and plan_code != "ultimate":
+    # Bot Update #49: every normal plan can renew its own key;
+    # manual/HMA plans (already rejected above / filtered from PLANS)
+    # never can.
+    if renew_key_id is not None and not is_renewable_plan(plan_code, plan):
         return jsonify({
             "error": "invalid_renewal",
-            "message": "Renewal is only available for the Ultimate plan.",
+            "message": "Renewal is not available for this plan.",
         }), 400
     # M6: the server must be one of the configured servers — an
     # unknown id must never reach provisioning or the sale records.
@@ -1149,26 +1151,32 @@ def app_buy():
                 "message": f"Redeem/Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label('1')} မှသာ ဝယ်ယူနိုင်ပါသည်။",
             }), 400
 
-        # Ultimate owners choose: renew an existing key or mint a new one.
-        if plan_code == "ultimate" and renew_key_id is None:
+        # Bot Update #49: same-plan owners choose — renew an existing
+        # key (before expiry, incl. expiry day) or mint a new one.
+        if is_renewable_plan(plan_code, plan) and renew_key_id is None:
             try:
-                existing = get_user_ultimate_keys(chat_id, server_num)
+                existing = get_user_plan_keys(chat_id, server_num,
+                                              plan_code, plan)
             except Exception:
                 existing = []
             if existing:
                 return jsonify({
                     "status": "choose",
-                    "keys": [{"id": str(k.get("id")), "name": str(k.get("name") or "")}
+                    "keys": [{"id": str(k.get("id")),
+                              "name": str(k.get("name") or ""),
+                              "server": str(k.get("server") or server_num),
+                              "expire_date": k.get("expire_date")}
                              for k in existing],
                 })
 
-        # C1: a renewal must name one of the CALLER's own Ultimate keys
-        # on this server — never another customer's key. Verified
-        # before any money moves; an unresolvable owner list fails
-        # closed (no key is renewed).
+        # C1/#49: a renewal must name one of the CALLER's own same-plan,
+        # not-yet-expired keys on this server — never another
+        # customer's key, never a different plan's key. Verified
+        # before any money moves; fails closed.
         if renew_key_id and str(renew_key_id) != "new":
             try:
-                owned_keys = get_user_ultimate_keys(chat_id, server_num)
+                owned_keys = get_user_plan_keys(chat_id, server_num,
+                                                plan_code, plan)
             except Exception:
                 owned_keys = []
             if str(renew_key_id) not in [str(k.get("id"))
@@ -1176,7 +1184,7 @@ def app_buy():
                 return jsonify({
                     "error": "renew_key_not_found",
                     "message": "The key to renew was not found among your "
-                               "Ultimate keys on this server.",
+                               "active keys for this plan on this server.",
                 }), 404
 
         order_id = _unique_order_id()
@@ -1204,9 +1212,9 @@ def app_buy():
         apply_days = None if is_admin else used_bonus_days
 
         if renew_key_id and str(renew_key_id) != "new":
-            vpn_key, key_name, expire_date = renew_specific_unlimited_key(
-                server_num, str(renew_key_id), months_count=1,
-                custom_days=apply_days, order_id=order_id)
+            vpn_key, key_name, expire_date = renew_specific_key(
+                server_num, str(renew_key_id), plan.get("bytes") or 0,
+                months_count=1, custom_days=apply_days, order_id=order_id)
         else:
             vpn_key, key_name, expire_date = create_outline_key(
                 server_num, user_name, plan_info=plan, target_chat_id=chat_id,

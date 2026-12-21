@@ -108,10 +108,10 @@ def test_c1_renew_other_customers_key_forbidden(client, mock_bot, fake_kv,
     uid = 777100
     update_user_balance(uid, 10000)
     # The caller's own Ultimate keys are id "7" only; "1" is someone else's.
-    monkeypatch.setattr(ra, "get_user_ultimate_keys",
-                        lambda chat_id, server: [{"id": "7", "name": "Mine"}])
+    monkeypatch.setattr(ra, "get_user_plan_keys",
+                        lambda chat_id, server, code, plan: [{"id": "7", "name": "Mine"}])
     renew_calls = []
-    monkeypatch.setattr(ra, "renew_specific_unlimited_key",
+    monkeypatch.setattr(ra, "renew_specific_key",
                         lambda *a, **k: renew_calls.append(a) or _fake_key())
 
     resp = client.post("/api/app/buy", headers=_auth(uid), json={
@@ -128,9 +128,9 @@ def test_c1_renew_own_key_allowed(client, mock_bot, fake_kv,
                                   isolated_state, monkeypatch):
     uid = 777101
     update_user_balance(uid, 10000)
-    monkeypatch.setattr(ra, "get_user_ultimate_keys",
-                        lambda chat_id, server: [{"id": "9", "name": "Mine"}])
-    monkeypatch.setattr(ra, "renew_specific_unlimited_key",
+    monkeypatch.setattr(ra, "get_user_plan_keys",
+                        lambda chat_id, server, code, plan: [{"id": "9", "name": "Mine"}])
+    monkeypatch.setattr(ra, "renew_specific_key",
                         lambda *a, **k: _fake_key())
 
     resp = client.post("/api/app/buy", headers=_auth(uid), json={
@@ -142,16 +142,20 @@ def test_c1_renew_own_key_allowed(client, mock_bot, fake_kv,
     assert get_user_balance(uid) == 0
 
 
-def test_c1_renew_key_id_rejected_for_non_ultimate(client, fake_kv,
-                                                   isolated_state):
+def test_c1_renew_key_id_unknown_key_rejected_for_starter(
+        client, fake_kv, isolated_state, monkeypatch):
+    # Bot Update #49: starter renewals exist now; an unknown key id
+    # still fails closed with no debit.
     uid = 777102
     update_user_balance(uid, 5000)
+    monkeypatch.setattr(ra, "get_user_plan_keys",
+                        lambda chat_id, server, code, plan: [])
     resp = client.post("/api/app/buy", headers=_auth(uid), json={
         "plan_code": "starter", "server": "1", "renew_key_id": "1",
         "idempotency_key": "c1-nonult",
     })
-    assert resp.status_code == 400
-    assert resp.get_json()["error"] == "invalid_renewal"
+    assert resp.status_code == 404
+    assert resp.get_json()["error"] == "renew_key_not_found"
     assert get_user_balance(uid) == 5000
 
 

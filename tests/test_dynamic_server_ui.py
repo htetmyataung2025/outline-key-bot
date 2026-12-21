@@ -129,7 +129,7 @@ def test_ultimate_stays_on_server1(monkeypatch, mock_bot, isolated_state):
     monkeypatch.setattr(shop, "is_user_subscribed", lambda cid: True)
     monkeypatch.setattr(shop, "get_user_balance", lambda cid: 100000)
     monkeypatch.setattr(shop, "get_user_balance_breakdown", lambda cid: (100000, 0, 0))
-    monkeypatch.setattr(shop, "get_user_ultimate_keys", lambda cid, srv: [])
+    monkeypatch.setattr(shop, "get_user_plan_keys", lambda cid, srv, code, plan: [])
 
     shop.handle_select_plan(_call("selectplan_ultimate"))
 
