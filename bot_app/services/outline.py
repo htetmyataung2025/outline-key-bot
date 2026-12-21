@@ -798,15 +798,34 @@ def get_user_plan_keys(chat_id, server_num="1", plan_code=None, plan=None):
                                         or (plan_code == "ultimate"
                                             and limit is None)):
                         continue
+            limit = (k.get("dataLimit") or {}).get("bytes")
             user_keys.append({
                 "id": k.get("id"),
                 "name": k_name,
                 "server": str(server_num),
                 "expire_date": expiry.strftime("%d.%m.%Y"),
                 "plan_code": plan_code,
+                "limit_bytes": limit,
+                "unlimited_data": limit is None,
+                "remaining_gb": None,
             })
     except Exception:
         return []
+    # Bot Update #50: remaining GB for the renew-choice button label.
+    # Usage is cached metrics; on failure remaining stays None and the
+    # label simply omits GB (never invent a figure).
+    if user_keys:
+        try:
+            usage = (get_usage_by_server([str(server_num)])
+                     .get(str(server_num)) or {})
+        except Exception:
+            usage = {}
+        if usage:
+            for uk in user_keys:
+                if uk["limit_bytes"] is not None:
+                    used = usage.get(str(uk["id"]), 0) or 0
+                    uk["remaining_gb"] = max(
+                        uk["limit_bytes"] - used, 0) / 1000 ** 3
     return user_keys
 
 

@@ -121,14 +121,28 @@ def test_plan_buttons_use_settings_names(monkeypatch, mock_bot, isolated_state):
     assert any("Server 1 (SG-1)" in t and "ဝယ်မည်" in t for t in texts)
 
 
-def test_ultimate_stays_on_server1(monkeypatch, mock_bot, isolated_state):
-    """Business rule: Ultimate VIP (and redeem-credit) keys are minted on
-    Server 1 only — that binding is intentional and must survive the
-    dynamic-button change."""
+def test_ultimate_all_servers(monkeypatch, mock_bot, isolated_state):
+    """Bot Update #50 (owner): Ultimate buys on ALL configured servers
+    in Bot like App. Redeem-credit stays Server-1-only (separate test)."""
     _settings_stub(monkeypatch, _FOUR_SERVERS)
     monkeypatch.setattr(shop, "is_user_subscribed", lambda cid: True)
     monkeypatch.setattr(shop, "get_user_balance", lambda cid: 100000)
     monkeypatch.setattr(shop, "get_user_balance_breakdown", lambda cid: (100000, 0, 0))
+    monkeypatch.setattr(shop, "get_user_plan_keys", lambda cid, srv, code, plan: [])
+
+    shop.handle_select_plan(_call("selectplan_ultimate"))
+
+    datas = _callback_datas(_last_edit_markup(mock_bot))
+    for sid in ("1", "2", "3", "4"):
+        assert f"buywallet_ultimate_{sid}" in datas
+
+
+def test_redeem_credit_stays_server1(monkeypatch, mock_bot, isolated_state):
+    """Bonus/redeem credit new keys remain Server-1-only (#50 unchanged)."""
+    _settings_stub(monkeypatch, _FOUR_SERVERS)
+    monkeypatch.setattr(shop, "is_user_subscribed", lambda cid: True)
+    monkeypatch.setattr(shop, "get_user_balance", lambda cid: 100000)
+    monkeypatch.setattr(shop, "get_user_balance_breakdown", lambda cid: (100000, 500, 100500))
     monkeypatch.setattr(shop, "get_user_plan_keys", lambda cid, srv, code, plan: [])
 
     shop.handle_select_plan(_call("selectplan_ultimate"))

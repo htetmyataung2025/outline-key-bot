@@ -80,11 +80,28 @@ def _same_plan_keys_all_servers(chat_id, plan_code, plan):
     return keys
 
 
+def _fmt_gb(gb):
+    return f"{gb:.0f}" if abs(gb - round(gb)) < 0.05 else f"{gb:.1f}"
+
+
+def _renew_button_label(idx, uk):
+    """Bot Update #50: server + expiry + remaining GB, NO customer
+    name/chat_id — the old label truncated before the expiry date, so
+    two keys on the same server (e.g. JP x2) were indistinguishable."""
+    label = f"♻️ #{idx} {get_server_label(uk['server'])} · ကုန် {uk.get('expire_date') or '-'}"
+    rem = uk.get("remaining_gb")
+    if rem is not None:
+        label += f" · ကျန် {_fmt_gb(rem)} GB"
+    elif uk.get("unlimited_data"):
+        label += " · ကျန် ∞ GB"
+    return label
+
+
 def _renew_choice_markup(plan_code, user_keys):
     markup = InlineKeyboardMarkup()
     for idx, uk in enumerate(user_keys, 1):
         markup.row(InlineKeyboardButton(
-            f"♻️ Key #{idx} {get_server_label(uk['server'])} ({uk['name'][:25]}) သက်တမ်းတိုးမည်",
+            _renew_button_label(idx, uk),
             callback_data=f"renew_choice_{plan_code}_{uk['server']}_{uk['id']}"))
     markup.row(InlineKeyboardButton("➕ Key အသစ် ထပ်ဝယ်မည်",
                                     callback_data=f"buynew_{plan_code}"))
@@ -109,12 +126,12 @@ def _server_picker(chat_id, plan_code, plan, balance, is_admin, has_redeem_credi
     if balance >= amount or is_admin:
         if plan.get("manual"):
             markup.row(InlineKeyboardButton(f"💳 Wallet ဖြင့် တန်းဝယ်မည် ({amount:,} Ks)", callback_data=f"buywallet_{plan_code}_VIP"))
-        elif plan_code == "ultimate" or has_redeem_credit:
-            # Ultimate NEW keys stay Server-1-only (existing business
-            # rule); renewing an existing Ultimate key works on
-            # whichever server that key lives on (#49).
-            tag = "Redeem Credit" if has_redeem_credit else "Main Server"
-            markup.row(InlineKeyboardButton(f"📡 {get_server_label('1')} ({tag}) ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_1"))
+        elif has_redeem_credit:
+            # Redeem/bonus credit new keys stay Server-1-only (owner
+            # rule unchanged #50). Ultimate normal buys use every
+            # configured server like other plans; JP/US stock caps
+            # still apply in the buy path.
+            markup.row(InlineKeyboardButton(f"📡 {get_server_label('1')} (Redeem Credit) ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_1"))
         else:
             for srv in get_configured_servers():
                 sid = str(srv.get("id"))
