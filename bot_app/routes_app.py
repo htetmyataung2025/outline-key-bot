@@ -712,6 +712,77 @@ def _select_purchase_records(records, recent=50, cap=200):
     ordered = [chosen[i] for i in sorted(chosen, reverse=True)]
     return ordered[:cap]
 
+def _live_purchase_key_fields(records, chat_id):
+    """Live ``(key_id, limit_bytes)`` for the newest record of each key.
+
+    A renewed key's purchase records each carry only that purchase's
+    plan size (e.g. Ultimate "500 GB") while the registry limit is
+    cumulative (500 + 500 = 1000 GB after one renew). Seeding My Keys
+    from the record alone therefore showed 500 GB until a key-detail
+    refresh landed. Attach the registry's live limit + Outline key id
+    to the newest record per ss:// key so History Add / auto-restore
+    seed the correct total immediately. Older records of the same key
+    get ``(None, None)`` — the live total does not describe them.
+    Registry failure must never break History: return {} on error.
+    """
+    try:
+        from bot_app.utils import clean_ss_url
+    except Exception:
+        clean_ss_url = lambda u: u or ""
+    latest = {}
+    for i, r in enumerate(records):
+        key = clean_ss_url(r.get("vpn_key") or "")
+        if key:
+            latest[key] = i
+    if not latest:
+        return {}
+    try:
+        entries = list(load_persistent_keys().values())
+    except Exception:
+        return {}
+    by_password = {}
+    for entry in entries:
+        if str(entry.get("server") or "").strip() == "?":
+            continue
+        if str(entry.get("key_id") or "").startswith("ord_"):
+            continue
+        owner = str(entry.get("chat_id") or "").strip()
+        if owner and owner != str(chat_id).strip():
+            continue
+        parsed = parse_ss_key(str(entry.get("access_url") or ""))
+        if parsed is None:
+            continue
+        by_password.setdefault(parsed["password"], []).append((parsed, entry))
+    out = {}
+    for clean_key, i in latest.items():
+        r = records[i]
+        parsed = parse_ss_key(str(r.get("vpn_key") or ""))
+        if parsed is None:
+            continue
+        matches = [(p, e) for p, e in by_password.get(parsed["password"], [])
+                   if not parsed["host"] or not p["host"]
+                   or p["host"] == parsed["host"]]
+        if len(matches) > 1:
+            server = str(r.get("server") or "").strip()
+            same_server = [(p, e) for p, e in matches
+                           if str(e.get("server") or "").strip() == server]
+            if len(same_server) == 1:
+                matches = same_server
+        if len(matches) != 1:
+            continue  # none or ambiguous: never guess a limit
+        entry = matches[0][1]
+        key_id = str(entry.get("key_id") or "").strip() or None
+        limit = entry.get("limit_bytes")
+        try:
+            limit = int(limit) if limit is not None else None
+        except (TypeError, ValueError):
+            limit = None
+        if limit is not None and limit <= 0:
+            limit = None  # 0 / negative = unlimited in the Outline model
+        out[i] = (key_id, limit)
+    return out
+
+
 @app_bp.route("/purchases", methods=["GET"])
 def app_purchases():
     """Linked account's purchase history (newest first).
@@ -730,8 +801,11 @@ def app_purchases():
     # (expiry more than a day past) disappear from App History too —
     # filter before selection so gone records never fill the window.
     records = [r for r in records if not purchase_record_is_gone(r)]
+    live_fields = _live_purchase_key_fields(records, chat_id)
+    index_of = {id(r): i for i, r in enumerate(records)}
     out = []
     for r in _select_purchase_records(records):
+        key_id, limit_bytes = live_fields.get(index_of.get(id(r)), (None, None))
         out.append({
             "timestamp": r.get("timestamp"),
             "order_id": r.get("order_id"),
@@ -744,6 +818,11 @@ def app_purchases():
             "expire_date": r.get("expire_date"),
             "vpn_key": r.get("vpn_key"),
             "replacement": bool(r.get("replacement")),
+            # Live registry values on the newest record per key only
+            # (cumulative limit after renewals); null otherwise.
+            "key_id": key_id,
+            "limit_bytes": limit_bytes,
+            "data_limit_bytes": limit_bytes,
         })
     return jsonify({"purchases": out})
 
