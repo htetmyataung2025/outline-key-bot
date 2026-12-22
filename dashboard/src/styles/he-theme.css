@@ -129,3 +129,59 @@ img,video,canvas,svg{max-width:100%}
   .table-row{padding:11px 12px!important}
   .n-base-select-menu{max-width:calc(100vw - 24px)!important}
 }
+
+/* Slim mobile v2 (owner 2026-12-22): still chunky/short — much more compact.
+   Base 13px, card padding 10, input 36, button 34, gaps 8, hero smaller,
+   and kill double gutter (page-content 10 + view container 0). */
+@media(max-width:767px){
+  html,body{font-size:13px!important;line-height:1.35}
+  .page-content{padding:10px!important}
+  .settings-view,.customers-view,.detail-view,.keys-view,.slips-view,
+  .purchases-view,.redeems-view,.overview-container,.insights-container{
+    padding:0!important;gap:8px!important}
+  /* hero / headers slim */
+  .view-header,.page-header,.overview-header,.hero{
+    padding:10px 12px!important;margin-bottom:8px!important;border-radius:14px!important;gap:8px!important}
+  .page-title,.hero-title{font-size:16px!important;line-height:1.2}
+  .page-subtitle,.hero-sub{font-size:11.5px!important;margin-top:2px!important;line-height:1.35}
+  .hero-eyebrow{font-size:10px!important}
+  /* cards slim */
+  .kpi-card,.node-row-card,.panel-card,.side-panel,.filter-card,.key-card,.code-card,
+  .server-card,.plan-card,.settings-card,.info-panel,.records-panel,.ins-stat,
+  .insights-card,.summary-card,.tools-panel,.n-card{
+    padding:10px!important;border-radius:14px!important}
+  .n-card__content{padding:10px!important}
+  .n-card__header,.n-card__footer{padding:8px 10px!important;font-size:13px!important}
+  .kpi-value,.ins-stat-value,.num{font-size:17px!important}
+  .kpi-label,.ins-stat-label,.stat-label,.m-label,.lab,.field-label{font-size:10.5px!important}
+  .kpi-sub,.ins-stat-sub,.delta{font-size:10.5px!important}
+  .stat-chip{padding:6px 8px!important}
+  /* gaps 8 everywhere */
+  [class*="-grid"],.tab-content,.servers-grid,.plans-grid,.points-grid,
+  .kpi-grid,.ins-stat-grid,.filters-row,.toolbar{gap:8px!important}
+  .tab-content{padding-top:8px!important}
+  .section-desc-row{font-size:11px!important}
+  /* server cards tighter */
+  .server-card-header{margin-bottom:8px!important;gap:6px!important}
+  .server-field{margin-bottom:8px!important;gap:3px!important}
+  .server-footer{padding-top:6px!important;gap:6px!important}
+  .server-num-badge{font-size:10px!important;padding:1px 5px!important}
+  .setting-item{padding:8px 0!important}
+  .card-section-title{font-size:13px!important;margin-bottom:6px!important}
+  /* inputs 36 / buttons 34 */
+  .n-input,.n-base-selection{min-height:36px!important;font-size:13px!important;border-radius:10px!important}
+  .n-input__input-el{height:36px!important;font-size:13px!important}
+  .n-base-selection-label{font-size:13px!important;line-height:36px!important}
+  .n-button{min-height:34px!important;height:34px!important;padding:0 12px!important;font-size:13px!important;border-radius:10px!important}
+  .n-button--small-type{height:30px!important;min-height:30px!important;padding:0 10px!important;font-size:12px!important}
+  .n-switch{transform:scale(.9)}
+  /* tabs slim */
+  .n-tabs-tab{padding:6px 10px!important;font-size:13px!important}
+  .n-tabs-nav{margin-bottom:0!important}
+  /* rows / tables */
+  .row{padding:6px 0!important;font-size:12.5px!important}
+  .table-row{padding:8px 10px!important}
+  .n-data-table th,.n-data-table td{padding:6px 8px!important;font-size:12.5px!important}
+  .filter-card{margin-bottom:8px!important}
+  .filter-summary{margin-top:6px!important}
+}
