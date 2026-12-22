@@ -49,6 +49,30 @@
       "destination": "/app/$1"
     },
     {
+      "source": "/apple-touch-icon.png",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/apple-touch-icon-precomposed.png",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/icon-192.png",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/icon-512.png",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/favicon.ico",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/favicon.png",
+      "destination": "/api/index.py"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

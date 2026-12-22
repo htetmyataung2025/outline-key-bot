@@ -15,13 +15,18 @@ So this module is intentionally **path-agnostic**:
   (``/.env`` etc.) return 404 when the real path is visible (local/dev)
 """
 
+import base64
 import hashlib
 import hmac
 import os
 import platform
 
 import telebot
-from flask import jsonify, redirect, render_template_string, request, send_from_directory
+from flask import Response, jsonify, redirect, render_template_string, request, send_from_directory
+
+from bot_app.icon_assets import (
+    APPLE_TOUCH_ICON_PNG, FAVICON_PNG, ICON_192_PNG, ICON_512_PNG,
+)
 
 from bot_app.config import (
     MY_PAYMENT_PHONES, OCR_API_KEY, REQUIRED_CHANNEL, TELEGRAM_TOKEN,
@@ -275,6 +280,34 @@ class VercelPathFixMiddleware:
 
 app.wsgi_app = VercelPathFixMiddleware(app.wsgi_app)
 MINI_APP_DIST = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "mini_app", "dist"))
+
+
+_ICON_ROUTES = {
+    "/apple-touch-icon.png": APPLE_TOUCH_ICON_PNG,
+    "/apple-touch-icon-precomposed.png": APPLE_TOUCH_ICON_PNG,
+    "/icon-192.png": ICON_192_PNG,
+    "/icon-512.png": ICON_512_PNG,
+    "/favicon.ico": FAVICON_PNG,
+    "/favicon.png": FAVICON_PNG,
+}
+
+
+@app.route("/apple-touch-icon.png")
+@app.route("/apple-touch-icon-precomposed.png")
+@app.route("/icon-192.png")
+@app.route("/icon-512.png")
+@app.route("/favicon.ico")
+@app.route("/favicon.png")
+def serve_icon():
+    """H&E logo icon for iOS home-screen shortcut / favicon / manifest.
+
+    Served from embedded base64 (GitHub push is UTF-8 only, so no binary
+    PNG can live in the repo). Vercel rewrites these paths to the API.
+    """
+    data = base64.b64decode(_ICON_ROUTES[request.path])
+    resp = Response(data, mimetype="image/png")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
 
 
 @app.route("/app")
