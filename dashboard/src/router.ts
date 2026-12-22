@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 const routes = [
   { path: '/', redirect: '/overview' },
   { path: '/overview', name: 'Overview', component: () => import('@/views/OverviewView.vue') },
+  { path: '/insights', name: 'Insights', component: () => import('@/views/InsightsView.vue') },
   { path: '/slips', name: 'Slips', component: () => import('@/views/SlipsView.vue') },
   { path: '/purchases', name: 'Purchases', component: () => import('@/views/PurchasesView.vue') },
   { path: '/keys', name: 'Keys', component: () => import('@/views/KeysView.vue') },

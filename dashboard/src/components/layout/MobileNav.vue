@@ -5,6 +5,7 @@ import { triggerHaptic } from '@/api'
 import { NBadge } from 'naive-ui'
 import {
   SpeedometerOutline,
+  BarChartOutline,
   ReceiptOutline,
   CartOutline,
   KeyOutline,
@@ -22,6 +23,7 @@ const router = useRouter()
 
 const navItems = computed(() => [
   { path: '/overview', label: 'Overview', icon: SpeedometerOutline },
+  { path: '/insights', label: 'Insights', icon: BarChartOutline },
   { path: '/slips', label: 'Slips', icon: ReceiptOutline, badge: props.pendingSlipsCount },
   { path: '/purchases', label: 'Sales', icon: CartOutline },
   { path: '/keys', label: 'Keys', icon: KeyOutline },
@@ -87,7 +89,8 @@ function navigate(path: string) {
   border: none;
   color: var(--text-4);
   gap: 3px;
-  padding: 6px 8px;
+  padding: 6px 2px;
+  min-width: 0;
   cursor: pointer;
   transition: all 0.15s ease;
   flex: 1;

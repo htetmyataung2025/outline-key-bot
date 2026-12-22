@@ -6,6 +6,7 @@ import { useSidebar } from '@/composables/useSidebar'
 import { NBadge, NTooltip } from 'naive-ui'
 import {
   SpeedometerOutline,
+  BarChartOutline,
   ReceiptOutline,
   CartOutline,
   KeyOutline,
@@ -26,6 +27,7 @@ const { isCollapsed, toggle: toggleSidebar } = useSidebar()
 
 const navItems = computed(() => [
   { path: '/overview', label: 'Overview', icon: SpeedometerOutline, hint: 'Dashboard & KPIs' },
+  { path: '/insights', label: 'Insights', icon: BarChartOutline, hint: 'Sales, stock & tools' },
   { path: '/slips', label: 'Slips Queue', icon: ReceiptOutline, badge: props.pendingSlipsCount, hint: 'Verify payment receipts' },
   { path: '/purchases', label: 'Purchases', icon: CartOutline, hint: 'Live sales history' },
   { path: '/keys', label: 'Access Keys', icon: KeyOutline, hint: 'Manage & extend Outline keys' },
