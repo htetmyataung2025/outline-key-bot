@@ -449,15 +449,21 @@ defineExpose({
   justify-content: space-between;
   align-items: flex-end;
   margin-bottom: 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  padding-bottom: 12px;
+  background:
+    radial-gradient(420px 220px at 12% -60%, rgba(167, 139, 250, 0.45), transparent 65%),
+    radial-gradient(420px 240px at 95% 140%, rgba(16, 185, 129, 0.4), transparent 65%),
+    linear-gradient(120deg, rgba(124, 58, 237, 0.34), rgba(14, 21, 38, 0.85) 55%, rgba(5, 150, 105, 0.32));
+  border: 1px solid rgba(167, 139, 250, 0.24);
+  border-radius: 18px;
+  padding: 18px 20px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 @media (max-width: 767px) {
   .overview-header {
     align-items: center;
     margin-bottom: 12px;
-    padding-bottom: 10px;
+    padding: 14px 16px;
   }
 }
 
@@ -1066,4 +1072,11 @@ defineExpose({
   color: var(--text-4) !important;
 }
 
+
+/* Insights-style glass tint, tuned for this view (2026-12-22) */
+.kpi-card, .node-row-card, .panel-card, .side-panel {
+  background: linear-gradient(155deg, rgba(124, 58, 237, 0.07), var(--surface) 45%, rgba(16, 185, 129, 0.05));
+  border-color: rgba(167, 139, 250, 0.15);
+  border-radius: 16px;
+}
 </style>

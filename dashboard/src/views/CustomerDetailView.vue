@@ -1009,5 +1009,11 @@ defineExpose({ loadData: loadDetail })
     overflow-x: auto;
   }
 }
-</style>
 
+/* Insights-style glass tint, tuned for this view (2026-12-22) */
+.info-panel, .records-panel {
+  background: linear-gradient(155deg, rgba(124, 58, 237, 0.07), var(--surface) 45%, rgba(16, 185, 129, 0.05));
+  border-color: rgba(167, 139, 250, 0.15);
+  border-radius: 16px;
+}
+</style>

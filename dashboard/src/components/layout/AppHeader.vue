@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { triggerHaptic } from '@/api'
 import { useSidebar } from '@/composables/useSidebar'
 import { NTag, NTooltip } from 'naive-ui'
@@ -10,9 +11,19 @@ import {
   ShieldCheckmarkOutline,
   LogOutOutline,
   KeyOutline,
+  CloseOutline,
+  SpeedometerOutline,
+  BarChartOutline,
+  ReceiptOutline,
+  CartOutline,
+  GiftOutline,
+  PeopleOutline,
+  SettingsOutline,
+  ChevronForwardOutline,
 } from '@vicons/ionicons5'
 
-defineProps<{
+const props = defineProps<{
+  pendingSlipsCount?: number
   refreshing?: boolean
   /** Push-channel health: 'stream' = SSE live, 'poll' = fallback polling, 'off' = down. */
   liveMode?: 'stream' | 'poll' | 'off'
@@ -49,6 +60,29 @@ function handleToggleSidebar() {
   toggleSidebar()
 }
 
+// Mobile hamburger menu: every page in one clean list, so the bottom
+// bar can stay at 4 tabs (Overview / Insights / Keys / Config).
+const route = useRoute()
+const router = useRouter()
+const showMenu = ref(false)
+const menuItems = [
+  { path: '/overview', label: 'Overview', desc: 'Servers & status', icon: SpeedometerOutline },
+  { path: '/insights', label: 'Insights', desc: 'Revenue, tools & broadcast', icon: BarChartOutline },
+  { path: '/slips', label: 'Slips', desc: 'Payment verification', icon: ReceiptOutline, badge: true },
+  { path: '/keys', label: 'Keys', desc: 'Outline access keys', icon: KeyOutline },
+  { path: '/purchases', label: 'Sales', desc: 'Purchases history', icon: CartOutline },
+  { path: '/redeems', label: 'Redeem', desc: 'Voucher codes', icon: GiftOutline },
+  { path: '/customers', label: 'Users', desc: 'Customer wallets', icon: PeopleOutline },
+  { path: '/settings', label: 'Config', desc: 'Settings · servers · plans', icon: SettingsOutline },
+]
+watch(() => route.path, () => { showMenu.value = false })
+function openMenu() { triggerHaptic('light'); showMenu.value = true }
+function goTo(path: string) {
+  triggerHaptic('light')
+  showMenu.value = false
+  if (route.path !== path) router.push(path)
+}
+
 onMounted(() => {
   updateClock()
   timer = setInterval(updateClock, 1000)
@@ -71,6 +105,11 @@ onUnmounted(() => {
         </template>
         {{ isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar' }}
       </NTooltip>
+
+      <button class="menu-btn mobile-menu-btn" aria-label="Open menu" @click="openMenu">
+        <MenuOutline class="toggle-icon" />
+        <span v-if="props.pendingSlipsCount && props.pendingSlipsCount > 0" class="menu-badge" />
+      </button>
 
       <div class="brand">
         <div class="logo-badge">
@@ -146,6 +185,36 @@ onUnmounted(() => {
         Lock / Change PIN
       </NTooltip>
     </div>
+    <Teleport to="body">
+      <Transition name="menu-fade">
+        <div v-if="showMenu" class="menu-backdrop" @click="showMenu = false" />
+      </Transition>
+      <Transition name="menu-slide">
+        <aside v-if="showMenu" class="menu-drawer" aria-label="All pages">
+          <div class="menu-head">
+            <span class="menu-title">Control Center</span>
+            <button class="menu-close" aria-label="Close menu" @click="showMenu = false">
+              <CloseOutline class="menu-close-icon" />
+            </button>
+          </div>
+          <button
+            v-for="item in menuItems"
+            :key="item.path"
+            class="menu-item"
+            :class="{ active: route.path.startsWith(item.path) }"
+            @click="goTo(item.path)"
+          >
+            <span class="menu-icon-wrap"><component :is="item.icon" class="menu-icon" /></span>
+            <span class="menu-text">
+              <span class="menu-label">{{ item.label }}</span>
+              <span class="menu-desc">{{ item.desc }}</span>
+            </span>
+            <span v-if="item.badge && props.pendingSlipsCount" class="menu-count">{{ props.pendingSlipsCount }}</span>
+            <ChevronForwardOutline class="menu-chevron" />
+          </button>
+        </aside>
+      </Transition>
+    </Teleport>
   </header>
 </template>
 
@@ -406,6 +475,92 @@ onUnmounted(() => {
 
 @keyframes loader-rotate {
   to { transform: rotate(360deg); }
+}
+
+/* Mobile hamburger + drawer */
+.menu-btn {
+  width: 38px; height: 38px; border-radius: 10px; flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-1);
+  display: none; align-items: center; justify-content: center;
+  cursor: pointer; position: relative;
+  -webkit-tap-highlight-color: transparent;
+}
+.menu-badge {
+  position: absolute; top: 7px; right: 7px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--warn);
+}
+@media (max-width: 767px) {
+  .menu-btn { display: flex; }
+}
+.menu-backdrop {
+  position: fixed; inset: 0; z-index: 1100;
+  background: rgba(2, 6, 16, 0.62);
+}
+.menu-drawer {
+  position: fixed; top: 0; left: 0; bottom: 0; z-index: 1101;
+  width: min(300px, 84vw);
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(18px + env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  background: #0d1322;
+  border-right: 1px solid rgba(167, 139, 250, 0.22);
+  box-shadow: 24px 0 60px rgba(0, 0, 0, 0.5);
+}
+.menu-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 2px 14px;
+}
+.menu-title { font-size: 16px; font-weight: 800; color: var(--text-1); }
+.menu-close {
+  width: 34px; height: 34px; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04); color: var(--text-2);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.menu-close-icon { width: 17px; height: 17px; }
+.menu-item {
+  width: 100%; display: flex; align-items: center; gap: 13px;
+  text-align: left; padding: 13px 12px; margin-top: 8px;
+  border-radius: 15px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--text-1);
+  -webkit-tap-highlight-color: transparent;
+}
+.menu-item.active {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.1);
+}
+.menu-icon-wrap {
+  width: 42px; height: 42px; flex: none; border-radius: 13px;
+  display: flex; align-items: center; justify-content: center;
+  color: #6ee7b7;
+  background: linear-gradient(145deg, rgba(124, 58, 237, 0.32), rgba(16, 185, 129, 0.22));
+  border: 1px solid rgba(167, 139, 250, 0.28);
+}
+.menu-icon { width: 21px; height: 21px; }
+.menu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.menu-label { font-size: 15px; font-weight: 750; }
+.menu-desc {
+  font-size: 12px; color: var(--text-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.menu-count {
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 99px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--warn); color: #1a1205;
+  font-size: 12px; font-weight: 800;
+}
+.menu-chevron { width: 16px; height: 16px; color: var(--text-4); flex: none; }
+.menu-fade-enter-active, .menu-fade-leave-active { transition: opacity 0.18s ease; }
+.menu-fade-enter-from, .menu-fade-leave-to { opacity: 0; }
+.menu-slide-enter-active { transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.menu-slide-leave-active { transition: transform 0.18s ease; }
+.menu-slide-enter-from, .menu-slide-leave-to { transform: translateX(-100%); }
+@media (prefers-reduced-motion: reduce) {
+  .menu-slide-enter-from, .menu-slide-leave-to { transform: none; }
 }
 
 /* Visibility helpers */

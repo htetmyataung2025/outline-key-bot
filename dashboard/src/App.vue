@@ -234,6 +234,7 @@ onUnmounted(() => {
       <NDialogProvider>
         <div class="app-layout">
           <AppHeader
+            :pending-slips-count="pendingSlipsCount"
             :refreshing="globalRefreshing"
             :live-mode="liveMode"
             @refresh="handleGlobalRefresh"
@@ -258,10 +259,7 @@ onUnmounted(() => {
           </div>
 
           <!-- Mobile / Telegram Mini App Bottom Navigation -->
-          <MobileNav
-            class="mobile-only"
-            :pending-slips-count="pendingSlipsCount"
-          />
+          <MobileNav class="mobile-only" />
 
           <!-- Admin Login Modal (browser + Telegram Mini App) -->
           <NModal v-model:show="showLoginModal" :mask-closable="false" :close-on-esc="false">
