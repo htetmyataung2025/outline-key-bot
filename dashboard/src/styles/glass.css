@@ -1,0 +1,107 @@
+/* Insights-style glass/gradient theme applied across the whole Control
+   Center (owner 2026-12-22). Loaded after tokens.css; overrides common
+   card/header classes in every view without touching their logic. */
+
+body {
+  background:
+    radial-gradient(720px 420px at 8% -10%, rgba(124, 58, 237, 0.20), transparent 60%),
+    radial-gradient(720px 460px at 96% 0%, rgba(16, 185, 129, 0.14), transparent 60%),
+    radial-gradient(600px 500px at 50% 115%, rgba(14, 165, 233, 0.08), transparent 60%),
+    var(--bg) !important;
+  background-attachment: fixed !important;
+}
+
+/* Page headers become gradient hero strips like Insights */
+.view-header, .overview-header, .page-header {
+  background:
+    radial-gradient(420px 220px at 12% -60%, rgba(167, 139, 250, 0.5), transparent 65%),
+    radial-gradient(420px 240px at 95% 140%, rgba(16, 185, 129, 0.45), transparent 65%),
+    linear-gradient(120deg, rgba(124, 58, 237, 0.38), rgba(14, 21, 38, 0.78) 55%, rgba(5, 150, 105, 0.38)) !important;
+  border: 1px solid rgba(167, 139, 250, 0.28) !important;
+  border-radius: 18px !important;
+  padding: 18px 20px !important;
+  margin-bottom: 16px !important;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+}
+.page-title, .view-title {
+  background: linear-gradient(90deg, #ede9fe, #a7f3d0) !important;
+  -webkit-background-clip: text !important; background-clip: text !important;
+  -webkit-text-fill-color: transparent !important; color: transparent !important;
+  font-weight: 850 !important; letter-spacing: -0.01em;
+}
+.page-subtitle { color: rgba(226, 232, 240, 0.75) !important; }
+
+/* Glass cards everywhere */
+.panel-card, .kpi-card, .node-row-card, .side-panel, .settings-card,
+.server-card, .plan-card, .points-card, .filter-card, .summary-card,
+.key-card, .code-card, .records-panel, .info-panel, .footer-card,
+.cluster-section, .stat-chip, .balance-block, .detail-layout {
+  background:
+    linear-gradient(155deg, rgba(124, 58, 237, 0.10), rgba(14, 21, 38, 0.72) 45%, rgba(16, 185, 129, 0.07)) !important;
+  border: 1px solid rgba(167, 139, 250, 0.16) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.kpi-card, .node-row-card, .key-card, .code-card, .plan-card, .server-card {
+  transition: transform 0.16s ease, border-color 0.16s ease !important;
+}
+.kpi-card:hover, .node-row-card:hover, .key-card:hover, .plan-card:hover, .server-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(16, 185, 129, 0.4) !important;
+}
+.kpi-icon, .stat-icon, .flag-badge, .brand-key-icon, .logo-badge, .master-icon-tile {
+  background: linear-gradient(145deg, rgba(124, 58, 237, 0.4), rgba(16, 185, 129, 0.3)) !important;
+  border: 1px solid rgba(167, 139, 250, 0.35) !important;
+  border-radius: 13px !important; color: #6ee7b7 !important;
+}
+.kpi-value, .stat-val { font-weight: 850 !important; }
+
+/* Header + sidebar glass */
+.app-header {
+  background: rgba(10, 15, 28, 0.82) !important;
+  backdrop-filter: blur(20px) saturate(1.4) !important; -webkit-backdrop-filter: blur(20px) saturate(1.4) !important;
+  border-bottom: 1px solid rgba(167, 139, 250, 0.2) !important;
+}
+.app-sidebar {
+  background: linear-gradient(180deg, rgba(30, 27, 75, 0.55), rgba(10, 17, 32, 0.85) 45%, rgba(6, 60, 45, 0.4)) !important;
+  border-right: 1px solid rgba(167, 139, 250, 0.18) !important;
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+}
+.nav-item { border-radius: 13px !important; }
+.nav-item.active, .nav-item.router-link-active {
+  background: linear-gradient(90deg, rgba(124, 58, 237, 0.35), rgba(16, 185, 129, 0.22)) !important;
+  border: 1px solid rgba(167, 139, 250, 0.35) !important; color: #ecfdf5 !important;
+}
+
+/* Buttons, pills, tables, inputs */
+.btn-primary, .quick-btn {
+  background: linear-gradient(120deg, #7c3aed, #059669) !important;
+  border: 1px solid rgba(167, 139, 250, 0.4) !important; color: #fff !important;
+  border-radius: 13px !important; box-shadow: 0 10px 26px rgba(124, 58, 237, 0.3) !important;
+}
+.filter-tabs, .tabs-wrapper { border-radius: 14px !important; }
+.rec-table, .purchases-table, .slips-table, .table-wrap {
+  border-radius: 16px !important; overflow: hidden;
+  border: 1px solid rgba(167, 139, 250, 0.14) !important;
+  background: rgba(14, 21, 38, 0.55) !important;
+}
+.table-row:hover, .rec-table tr:hover { background: rgba(124, 58, 237, 0.08) !important; }
+.n-input, .n-select, .search-input, .tool-input, .server-name-input {
+  --n-border-radius: 12px !important;
+}
+.n-card {
+  background: linear-gradient(155deg, rgba(30, 27, 75, 0.92), rgba(10, 17, 32, 0.97) 55%, rgba(6, 60, 45, 0.88)) !important;
+  border: 1px solid rgba(167, 139, 250, 0.28) !important; border-radius: 20px !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55) !important;
+}
+.n-button--primary-type {
+  background: linear-gradient(120deg, #7c3aed, #059669) !important; border: none !important;
+}
+.sec-title, .panel-heading, .card-section-title { font-weight: 800 !important; }
+.progress-wrap, .usage-bar, .chance-bar { border-radius: 99px !important; overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  .kpi-card:hover, .node-row-card:hover, .key-card:hover { transform: none; }
+}
