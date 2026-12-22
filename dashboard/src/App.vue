@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   NConfigProvider,
   NMessageProvider,
@@ -13,11 +14,20 @@ import {
 import { KeyOutline, LockClosedOutline, PersonOutline } from '@vicons/ionicons5'
 import { themeOverrides } from '@/theme'
 import AppHeader from '@/components/layout/AppHeader.vue'
-import PillNav from '@/components/layout/PillNav.vue'
+import SideNav from '@/components/layout/SideNav.vue'
 import { adminLogin, fetchSlips, fetchDataVersion, openVersionStream } from '@/api'
 
 const pendingSlipsCount = ref(0)
 const collapsed = ref(false)
+const menuOpen = ref(false)
+const route = useRoute()
+// Owner design script: hamburger collapses sidebar on desktop,
+// slides it in as a drawer on mobile (<=760px).
+function toggleMenu() {
+  if (window.innerWidth <= 760) menuOpen.value = !menuOpen.value
+  else collapsed.value = !collapsed.value
+}
+watch(() => route.path, () => { menuOpen.value = false })
 const currentViewRef = ref<any>(null)
 const isAuthenticated = ref(false)
 
@@ -232,16 +242,22 @@ onUnmounted(() => {
   <NConfigProvider :theme="darkTheme" :theme-overrides="themeOverrides">
     <NMessageProvider>
       <NDialogProvider>
-        <div class="app-layout shell" :class="{collapsed}"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+        <div class="app-layout shell" :class="{ collapsed, open: menuOpen }"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
           <AppHeader
             :pending-slips-count="pendingSlipsCount"
             :refreshing="globalRefreshing"
             :live-mode="liveMode"
             @refresh="handleGlobalRefresh"
-            @logout="handleLogout" @toggle="collapsed=!collapsed"
+            @logout="handleLogout" @toggle="toggleMenu"
           />
 
-          <PillNav :pending-slips-count="pendingSlipsCount" />
+          <div class="backdrop" @click="menuOpen = false"></div>
+          <SideNav
+            :pending-slips-count="pendingSlipsCount"
+            :live-mode="liveMode"
+            @toggle="toggleMenu"
+            @navigate="menuOpen = false"
+          />
           <div class="layout-main">
 
             <!-- Router View Content Container -->
@@ -360,7 +376,9 @@ body {
 </style>
 
 <style scoped>
-.shell{position:relative;z-index:1;display:flex;flex-direction:column;min-height:100vh;width:100%}.app-layout {
+.shell{position:relative;z-index:1;display:grid;grid-template-columns:250px 1fr;grid-template-rows:62px 1fr;min-height:100vh}
+.shell.collapsed{grid-template-columns:76px 1fr}
+.backdrop{display:none}.app-layout {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -370,18 +388,12 @@ body {
     radial-gradient(at 85% 85%, rgba(14, 165, 233, 0.04) 0px, transparent 45%);
 }
 
-.layout-main{min-width:0;padding:0}.layout-main {
-  display: flex;
-  flex: 1;
-  min-height: calc(100vh - 64px);
-}
+.layout-main{min-width:0;padding:0;display:flex;flex:1;min-height:0}
 
 .page-content {
   flex: 1;
-  max-width: 1100px;
-  margin: 0 auto;
   width: 100%;
-  padding-bottom: 24px;
+  padding: 22px;
 }
 
 .admin-page-enter-active {
@@ -410,10 +422,15 @@ body {
   }
 }
 
-@media (min-width: 768px) {
-  .page-content {
-    padding-bottom: 24px;
+@media (max-width: 760px) {
+  .shell, .shell.collapsed { grid-template-columns: 1fr; grid-template-rows: 62px 1fr; }
+  .backdrop {
+    display: block; position: fixed; inset: 0; z-index: 20;
+    background: rgba(2,2,12,.55); opacity: 0; pointer-events: none;
+    transition: opacity .3s;
   }
+  .shell.open .backdrop { opacity: 1; pointer-events: auto; }
+  .page-content { padding: 16px; }
 }
 
 .desktop-only {
