@@ -228,7 +228,7 @@ export const testOutlineServer = (apiUrl: string) => api.post('/settings/test-se
 // Configured Outline servers (id + name) — the only ones UI dropdowns may offer.
 export const fetchServers = () => api.get('/servers').then((r) => r.data)
 
-export const sendBroadcast = (text: string) => api.post('/broadcast', { text, confirm: true }).then((r) => r.data)
+export const sendBroadcast = (text: string, chatId?: string) => api.post('/broadcast', { text, confirm: true, ...(chatId ? { chat_id: chatId } : {}) }).then((r) => r.data)
 export const fetchProfit = () => api.get('/profit').then((r) => r.data)
 export const checkServerAlert = () => api.post('/server-alert/check').then((r) => r.data)
 export const moveKey = (payload: any) => api.post('/keys/move', payload).then((r) => r.data)

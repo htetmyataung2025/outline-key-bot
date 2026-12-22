@@ -1429,6 +1429,22 @@ def admin_broadcast():
     if data.get("confirm") is not True:
         return jsonify({"error": "confirm required"}), 400
     from bot_app.extensions import bot as _bot
+    chat_id = str(data.get("chat_id") or "").strip()
+    if chat_id:
+        # Single-user send (owner 2026-12-22): chosen from saved users.
+        sent = False
+        try:
+            _bot.send_message(int(chat_id), text)
+            sent = True
+        except Exception:
+            pass
+        try:
+            from bot_app.services.app_notify import push_app_notification
+            push_app_notification(chat_id, "broadcast", "H&E VPN", text)
+        except Exception:
+            pass
+        return jsonify({"success": sent, "recipients": 1 if sent else 0,
+                        "status": "sent" if sent else "failed"}), 200
     from bot_app.services.broadcast import advance_broadcast, start_broadcast
     job, created = start_broadcast(current_admin_id(), "text", text)
     if created:

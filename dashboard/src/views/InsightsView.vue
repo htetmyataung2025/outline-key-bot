@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { fetchOverview, triggerHaptic, sendBroadcast, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
+import { fetchOverview, triggerHaptic, sendBroadcast, fetchCustomers, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
 import { NSpin, useMessage } from 'naive-ui'
 import {
   ServerOutline,
@@ -24,7 +24,10 @@ const lastRefreshedAt = ref('')
 const bcText = ref(''); const bcBusy = ref(false); const toolMsg = ref('')
 const profit = ref<any>(null); const maint = ref(false); const qrPreview = ref('')
 async function loadTools(){ try{ profit.value = await fetchProfit(); const s = await fetchSettings(); maint.value = !!s.maintenance_mode; qrPreview.value = s.payment_qr || '' }catch(e){} }
-async function doBroadcast(){ if(!bcText.value.trim()) return; if(!confirm('Customer အားလုံးကို ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ const r=await sendBroadcast(bcText.value); toolMsg.value=`Broadcast စပြီ — ${r.recipients} ယောက်`; bcText.value='' }catch(e:any){ toolMsg.value=e?.response?.data?.error||'Failed' } bcBusy.value=false }
+const bcMode=ref<'all'|'single'>('all'); const bcUsers=ref<any[]>([]); const bcSearch=ref(''); const bcUser=ref<any>(null)
+async function loadBcUsers(){ if(bcUsers.value.length) return; try{ const r=await fetchCustomers(); bcUsers.value=r.customers||[] }catch(e){} }
+const bcFiltered=computed(()=>{ const q=bcSearch.value.trim().toLowerCase(); const list=q?bcUsers.value.filter((u:any)=>String(u.full_name||'').toLowerCase().includes(q)||String(u.username||'').toLowerCase().includes(q)||String(u.chat_id).includes(q)):bcUsers.value; return list.slice(0,30) })
+async function doBroadcast(){ if(!bcText.value.trim()) return; const single=bcMode.value==='single'; if(single&&!bcUser.value){ toolMsg.value='User အရင်ရွေးပါ'; return } const who=single?(bcUser.value.full_name||bcUser.value.username||bcUser.value.chat_id):'Customer အားလုံး'; if(!confirm(who+' ကို ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ const r=await sendBroadcast(bcText.value, single?String(bcUser.value.chat_id):undefined); toolMsg.value=single?'ပို့ပြီးပြီ — '+who:`Broadcast စပြီ — ${r.recipients} ယောက်`; bcText.value='' }catch(e:any){ toolMsg.value=e?.response?.data?.error||'Failed' } bcBusy.value=false }
 async function toggleMaint(){ maint.value=!maint.value; await updateSettings({maintenance_mode: maint.value}); toolMsg.value=maint.value?'Maintenance ON — ဝယ်လို့မရတော့ဘူး':'Maintenance OFF' }
 async function doAlertCheck(){ const r=await checkServerAlert(); toolMsg.value=r.down?.length?('Down: '+r.down.join(', ')):'Server အားလုံး OK' }
 async function onQr(e:any){ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=async()=>{ qrPreview.value=String(r.result); await updateSettings({payment_qr: qrPreview.value}); toolMsg.value='QR ပြောင်းပြီးပြီ' }; r.readAsDataURL(f) }
@@ -344,6 +347,20 @@ defineExpose({
           <div><span>Revenue {{ profit.month }}</span><b>{{ profit.revenue_ks.toLocaleString() }} Ks</b></div>
           <div><span>VPS Cost</span><b>{{ profit.total_cost_ks.toLocaleString() }} Ks</b></div>
           <div><span>Profit</span><b class="emerald">{{ profit.profit_ks.toLocaleString() }} Ks</b></div>
+        </div>
+        <div class="tool-row bc-mode">
+          <button class="tool-btn" :class="{primary: bcMode==='all'}" @click="bcMode='all'">👥 အားလုံး</button>
+          <button class="tool-btn" :class="{primary: bcMode==='single'}" @click="bcMode='single'; loadBcUsers()">👤 တစ်ယောက်တည်း</button>
+        </div>
+        <div v-if="bcMode==='single'" class="bc-picker">
+          <input v-model="bcSearch" class="tool-input" placeholder="🔍 နာမည် ရှာပါ...">
+          <div v-if="bcUser" class="bc-selected">✅ {{ bcUser.full_name || bcUser.username || bcUser.chat_id }} <span>{{ bcUser.chat_id }}</span><button @click="bcUser=null">✕</button></div>
+          <div v-else class="bc-list">
+            <button v-for="u in bcFiltered" :key="u.chat_id" class="bc-user" @click="bcUser=u">
+              <span>{{ u.full_name || u.username || 'User' }}</span><small>{{ u.chat_id }} · {{ u.keys_count }} keys</small>
+            </button>
+            <p v-if="!bcFiltered.length" class="bc-empty">User မတွေ့ပါ</p>
+          </div>
         </div>
         <textarea v-model="bcText" class="tool-input" rows="3" placeholder="📢 Broadcast message..."></textarea>
         <div class="tool-row">
@@ -1274,4 +1291,11 @@ textarea.tool-input { resize: vertical; min-height: 64px; }
     animation: none;
   }
 }
+.bc-picker{display:flex;flex-direction:column;gap:8px}
+.bc-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto}
+.bc-user{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--border,rgba(255,255,255,.08));background:rgba(255,255,255,.04);color:inherit;text-align:left;cursor:pointer}
+.bc-user small{opacity:.6}
+.bc-selected{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.4)}
+.bc-selected span{opacity:.6}.bc-selected button{margin-left:auto;background:none;border:none;color:inherit;cursor:pointer}
+.bc-empty{opacity:.6;text-align:center}
 </style>
