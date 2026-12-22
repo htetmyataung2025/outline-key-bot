@@ -15,9 +15,10 @@ import { KeyOutline, LockClosedOutline, PersonOutline } from '@vicons/ionicons5'
 import { themeOverrides } from '@/theme'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import SideNav from '@/components/layout/SideNav.vue'
-import { adminLogin, fetchSlips, fetchDataVersion, openVersionStream } from '@/api'
+import { adminLogin, fetchSlips, fetchOverview, fetchDataVersion, openVersionStream } from '@/api'
 
 const pendingSlipsCount = ref(0)
+const expiringTodayCount = ref<number | null>(null)
 const collapsed = ref(false)
 const menuOpen = ref(false)
 const route = useRoute()
@@ -65,6 +66,16 @@ async function refreshPendingCount() {
   try {
     const slips = await fetchSlips('PENDING')
     pendingSlipsCount.value = slips.length
+    try {
+      const ov = await fetchOverview()
+      const ins = ov?.insights || {}
+      if (typeof ins.expiring_today_count === 'number') expiringTodayCount.value = ins.expiring_today_count
+      else if (Array.isArray(ins.expiring_7d)) {
+        const t = new Date(); const pad = (n: number) => String(n).padStart(2, '0')
+        const todayKeys = [`${pad(t.getDate())}.${pad(t.getMonth() + 1)}.${t.getFullYear()}`, `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`]
+        expiringTodayCount.value = ins.expiring_7d.filter((e: any) => todayKeys.includes(String(e.expire_date || '').slice(0, 10))).length
+      }
+    } catch { /* badge only */ }
   } catch (e: any) {
     const status = e?.response?.status
     if (status !== 401 && status !== 403) return
@@ -245,6 +256,7 @@ onUnmounted(() => {
         <div class="app-layout shell" :class="{ collapsed, open: menuOpen }"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
           <AppHeader
             :pending-slips-count="pendingSlipsCount"
+            :expiring-today-count="expiringTodayCount"
             :refreshing="globalRefreshing"
             :live-mode="liveMode"
             @refresh="handleGlobalRefresh"

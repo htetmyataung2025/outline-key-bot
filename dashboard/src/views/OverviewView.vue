@@ -6,7 +6,6 @@ import {
   NTag,
   NSpin,
   NProgress,
-  NTooltip,
   useMessage,
 } from 'naive-ui'
 import {
@@ -17,8 +16,6 @@ import {
   CashOutline,
   ArrowForwardOutline,
   FlashOutline,
-  RefreshOutline,
-  AddOutline,
   GiftOutline,
 } from '@vicons/ionicons5'
 
@@ -88,11 +85,6 @@ async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: bo
   }
 }
 
-function handleManualRefresh() {
-  if (loading.value) return
-  triggerHaptic('light')
-  loadData({ force: true })
-}
 
 function goToSlips() {
   triggerHaptic('light')
@@ -119,27 +111,6 @@ defineExpose({
 
 <template>
   <div class="overview-container">
-    <!-- Header -->
-    <div class="overview-header">
-      <div class="header-btns">
-        <NTooltip trigger="hover">
-          <template #trigger>
-            <button class="btn-secondary" :disabled="loading" @click="handleManualRefresh">
-              <span v-if="loading" class="btn-spinner" />
-              <RefreshOutline v-else class="btn-icon" />
-              <span>Sync</span>
-            </button>
-          </template>
-          Last updated: {{ lastRefreshedAt || 'Just now' }}
-        </NTooltip>
-
-        <button class="btn-primary" @click="goToKeys()">
-          <AddOutline class="btn-icon" />
-          <span>New Key</span>
-        </button>
-      </div>
-    </div>
-
     <NSpin :show="loading">
       <div v-if="overviewData" class="overview-grid">
         <!-- ROW 1: 4 KPI Cards (Desktop 4-col, Mobile 2x2 grid) -->

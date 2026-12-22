@@ -11,6 +11,7 @@ const heLogo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIMAAACQCAYAAAAr39
 // Admin), refresh / logout icon buttons. Pills show real state only.
 const props = defineProps<{
   pendingSlipsCount?: number
+  expiringTodayCount?: number | null
   refreshing?: boolean
   liveMode?: 'stream' | 'poll' | 'off'
 }>()
@@ -35,9 +36,14 @@ function handleToggle() { triggerHaptic('light'); emit('toggle') }
     <button class="icon-btn" aria-label="Menu" @click="handleToggle">☰</button>
     <img class="logo" :src="heLogo" alt="H&E" />
     <div class="brand-text">
-      <div class="title">Control Center <span class="ver">v2.1</span></div>
+      <div class="title">Control Center <span class="ver">v2.1</span><span v-if="props.expiringTodayCount !== null && props.expiringTodayCount !== undefined" class="exp-today-badge" title="Expiration Today">⏰ Today {{ props.expiringTodayCount }}</span></div>
       <div class="sub">H &amp; E Premium VPN</div>
     </div>
+    <button class="sync-btn" aria-label="Sync" :disabled="refreshing" :aria-busy="refreshing" @click="handleRefresh">
+      <span v-if="refreshing" class="btn-spinner" />
+      <RefreshOutline v-else class="btn-icon" />
+      <span>Sync</span>
+    </button>
     <div class="top-right">
       <span v-if="props.liveMode === 'off'" class="pill gray">● OFF</span>
       <span v-else class="pill">● Sync Online</span>
@@ -66,8 +72,12 @@ function handleToggle() { triggerHaptic('light'); emit('toggle') }
 .brand-text{min-width:0}
 .title{font-size:17px;font-weight:900;display:flex;align-items:center;gap:8px;color:#eef0ff;white-space:nowrap}
 .ver{font-size:10px;font-weight:800;color:#34d399;border:1px solid rgba(52,211,153,.5);border-radius:99px;padding:2px 8px}
+.exp-today-badge{flex:none;font-size:10px;font-weight:900;color:#fff;background:#ef4444;border:1px solid #f87171;border-radius:99px;padding:2px 8px;box-shadow:0 0 10px rgba(239,68,68,.5);white-space:nowrap}
 .sub{font-size:11px;color:#c4b5fd;white-space:nowrap}
-.top-right{margin-left:auto;display:flex;align-items:center;gap:9px;flex:none}
+.sync-btn{margin-left:auto;flex:none;display:flex;align-items:center;gap:6px;height:34px;padding:0 14px;border:none;border-radius:99px;background:linear-gradient(135deg,#34d399,#10b981);color:#04150d;font-size:12.5px;font-weight:900;cursor:pointer;box-shadow:0 4px 16px rgba(52,211,153,.35);transition:transform .18s cubic-bezier(.34,1.6,.64,1);-webkit-tap-highlight-color:transparent}
+.sync-btn:active{transform:scale(.92)}
+.sync-btn:disabled{opacity:.7}
+.top-right{margin-left:0;display:flex;align-items:center;gap:9px;flex:none}
 .pill{background:rgba(52,211,153,.15);color:#34d399;padding:6px 12px;border-radius:99px;font-size:11px;font-weight:800;white-space:nowrap}
 .pill.gray{background:rgba(255,255,255,.07);color:#aab3d6}
 @media (max-width:760px){
@@ -76,6 +86,8 @@ function handleToggle() { triggerHaptic('light'); emit('toggle') }
      pills, v2.1 and sub hidden (refresh/logout live in the drawer). */
   .sub,.ver,.top-right{display:none}
   .brand-text{flex:1;min-width:0;overflow:hidden}
-  .title{font-size:17px;overflow:hidden;text-overflow:ellipsis}
+  .title{font-size:15px;gap:6px;overflow:hidden}
+  .exp-today-badge{font-size:9px;padding:2px 6px}
+  .sync-btn{height:32px;padding:0 11px;font-size:12px}
 }
 </style>

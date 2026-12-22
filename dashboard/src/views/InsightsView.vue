@@ -35,6 +35,7 @@ const costName=ref(''); const costAmt=ref('')
 async function addCost(){ const s=await fetchSettings(); const costs=[...(s.vps_costs||[]),{name:costName.value,amount_ks:Number(costAmt.value)||0}]; await updateSettings({vps_costs:costs}); costName.value='';costAmt.value=''; loadTools() }
 
 // ---- Insights helpers (presentation only; data from overviewData.insights) ----
+function isExpiringToday(v:any):boolean{ if(!v) return false; const s=String(v).trim(); const iso=s.match(/(\d{4})[./-](\d{1,2})[./-](\d{1,2})/); const m=iso?null:s.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/); let dt:Date|null=null; if(iso) dt=new Date(+iso[1],+iso[2]-1,+iso[3]); else if(m){let y=+m[3]; if(y<100)y+=2000; dt=new Date(y,+m[2]-1,+m[1])} if(!dt) return false; const t=new Date(); t.setHours(0,0,0,0); return dt.getTime()===t.getTime() }
 const insights = computed<any>(() => overviewData.value?.insights || {})
 
 const dailyRevenue = computed<any[]>(() => insights.value.daily_revenue || [])
@@ -325,10 +326,10 @@ defineExpose({
             <span>Expiring Soon</span>
             <span class="ins-section-count">{{ insights.expiring_7d.length }}</span>
           </div>
-          <div v-for="(e, i) in insights.expiring_7d.slice(0, 10)" :key="i" class="ins-exp-row">
+          <div v-for="(e, i) in insights.expiring_7d.slice(0, 10)" :key="i" class="ins-exp-row" :class="{ 'ins-exp-today': isExpiringToday(e.expire_date) }">
             <span class="ins-exp-dot"></span>
             <span class="ins-exp-name">{{ e.name || e.chat_id }}</span>
-            <span class="ins-exp-date font-mono">{{ e.expire_date }}</span>
+            <span class="ins-exp-date font-mono">{{ isExpiringToday(e.expire_date) ? 'Today · ' + e.expire_date : e.expire_date }}</span>
           </div>
           <div v-if="insights.expiring_7d.length > 10" class="ins-more">
             +{{ insights.expiring_7d.length - 10 }} more this week
@@ -1299,3 +1300,8 @@ textarea.tool-input { resize: vertical; min-height: 64px; }
 .bc-selected span{opacity:.6}.bc-selected button{margin-left:auto;background:none;border:none;color:inherit;cursor:pointer}
 .bc-empty{opacity:.6;text-align:center}
 </style>
+
+.ins-exp-today{background:rgba(239,68,68,.1)!important;border:1px solid rgba(239,68,68,.35)}
+.ins-exp-today .ins-exp-dot{background:#ef4444;box-shadow:0 0 8px rgba(239,68,68,.9)}
+.ins-exp-today .ins-exp-name{color:#fca5a5;font-weight:700}
+.ins-exp-today .ins-exp-date{color:#fff;background:#ef4444;border-color:#f87171}

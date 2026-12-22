@@ -98,6 +98,7 @@ function expiryClass(value?: string): string {
   const d = daysLeft(value)
   if (d === null) return 'muted'
   if (d < 0) return 'expired'
+  if (d === 0) return 'today'
   if (d <= 7) return 'expiring'
   return 'active'
 }
@@ -556,7 +557,7 @@ defineExpose({
             <div class="key-expiry">
               <CalendarOutline class="cal-icon" />
               <span class="expiry-label">Expires</span>
-              <span class="expiry-val font-mono">{{ k.expire_date || 'N/A' }}</span>
+              <span class="expiry-val font-mono" :class="{ 'expiry-today': daysLeft(k.expire_date) === 0 }">{{ k.expire_date || 'N/A' }}</span>
             </div>
 
             <div
@@ -843,7 +844,7 @@ defineExpose({
           </div>
           <div class="kd-row">
             <span class="kd-label"><CalendarOutline class="kd-row-icon" /> Expires</span>
-            <span class="kd-val font-mono">{{ detailKey.expire_date || 'N/A' }}</span>
+            <span class="kd-val font-mono" :class="{ 'expiry-today': daysLeft(detailKey.expire_date) === 0 }">{{ detailKey.expire_date || 'N/A' }}</span>
           </div>
           <div class="kd-row">
             <span class="kd-label">Key ID</span>
@@ -1073,6 +1074,13 @@ defineExpose({
   border-radius: 10px;
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.expiry-pill.today {
+  color: #fff;
+  background: #ef4444;
+  border: 1px solid #f87171;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.55);
 }
 
 .expiry-pill.expired {
@@ -1566,3 +1574,5 @@ defineExpose({
   border-radius: 16px;
 }
 </style>
+
+.expiry-today{color:#f87171!important;font-weight:800}

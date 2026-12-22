@@ -320,6 +320,7 @@ def get_admin_overview_telemetry(force_refresh: bool = False) -> dict:
         insights["today_new"] = today_new
         insights["today_renew"] = today_renew
         expiring = []
+        expiring_today = 0
         for entry in (persistent_keys or {}).values():
             if not isinstance(entry, dict):
                 continue
@@ -330,12 +331,15 @@ def get_admin_overview_telemetry(force_refresh: bool = False) -> dict:
                     break
                 except Exception:
                     exp = None
+            if exp and exp == now.date():
+                expiring_today += 1
             if exp and now.date() <= exp <= now.date() + timedelta(days=7):
                 expiring.append({"chat_id": str(entry.get("chat_id") or ""),
                                  "name": entry.get("name") or "",
                                  "server": str(entry.get("server") or ""),
                                  "expire_date": raw})
         insights["expiring_7d"] = sorted(expiring, key=lambda x: x["expire_date"])[:50]
+        insights["expiring_today_count"] = expiring_today
         from bot_app.services.stock import stock_cap_gb, stock_used_gb
         stock = []
         for srv in servers:
