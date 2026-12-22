@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { fetchOverview, triggerHaptic, sendBroadcast, fetchCustomers, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { fetchOverview, triggerHaptic, sendBroadcast, fetchBroadcastStatus, continueBroadcast, cancelBroadcast, fetchCustomers, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
 import { NSpin, useMessage } from 'naive-ui'
 import {
   ServerOutline,
@@ -30,7 +30,17 @@ const bcFiltered=computed(()=>{ const q=bcSearch.value.trim().toLowerCase(); con
 const bcPhoto=ref(''); const bcPhotoName=ref('')
 function onBcPhoto(e:any){ const f=e.target.files?.[0]; e.target.value=''; if(!f) return; const img=new Image(); const url=URL.createObjectURL(f); img.onload=()=>{ const max=1280; const scale=Math.min(1,max/Math.max(img.width,img.height)); const c=document.createElement('canvas'); c.width=Math.round(img.width*scale); c.height=Math.round(img.height*scale); c.getContext('2d')?.drawImage(img,0,0,c.width,c.height); bcPhoto.value=c.toDataURL('image/jpeg',0.85); bcPhotoName.value=f.name; URL.revokeObjectURL(url) }; img.onerror=()=>{ toolMsg.value='ပုံ ဖတ်မရပါ'; URL.revokeObjectURL(url) }; img.src=url }
 function bcError(e:any):string{ const d=e?.response?.data; if(d?.error) return '❌ '+d.error; if(e?.code==='ECONNABORTED'||/timeout/i.test(e?.message||'')) return '❌ အချိန်ကြာလွန်းလို့ timeout ဖြစ်သွားပါတယ် — Broadcast က နောက်ကွယ်မှာ ဆက်ပို့နေနိုင်ပါတယ်၊ ထပ်မပို့ခင် ခဏစောင့်ပါ'; if(e?.response?.status) return `❌ Server error ${e.response.status}${e.message?': '+e.message:''}`; return '❌ '+(e?.message||'Failed') }
-async function doBroadcast(){ if(!bcText.value.trim()&&!bcPhoto.value){ toolMsg.value='စာ သို့မဟုတ် ပုံ တစ်ခုခု ထည့်ပါ'; return } const single=bcMode.value==='single'; if(single&&!bcUser.value){ toolMsg.value='User အရင်ရွေးပါ'; return } const who=single?(bcUser.value.full_name||bcUser.value.username||bcUser.value.chat_id):'Customer အားလုံး'; if(!confirm(who+' ကို '+(bcPhoto.value?'ပုံနှင့်အတူ ':'')+'ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ if(single){ const r=await sendBroadcast({text:bcText.value,chat_id:String(bcUser.value.chat_id),...(bcPhoto.value?{image_base64:bcPhoto.value}:{})}); if(!r.success) throw new Error(r.error||'Telegram ပို့မရပါ'); toolMsg.value='✅ ပို့ပြီးပြီ — '+who } else { let r=await sendBroadcast({text:bcText.value,...(bcPhoto.value?{image_base64:bcPhoto.value}:{})}); while(r.status==='running'){ toolMsg.value=`📢 ပို့နေဆဲ… ${r.cursor}/${r.recipients} (ကျန် ${r.remaining})`; r=await sendBroadcast({text:bcText.value,continue:true}) } toolMsg.value=`✅ Broadcast ပြီးပြီ — Telegram ရောက် ${r.sent}/${r.recipients} · App ${r.app_sent} · ပိတ်ထား ${r.blocked} · မအောင်မြင် ${r.failed}` } bcText.value=''; bcPhoto.value=''; bcPhotoName.value='' }catch(e:any){ toolMsg.value=bcError(e) } bcBusy.value=false }
+const bcStatus=ref<any>(null); const bcDriving=ref(false); let bcPoll:any=null
+const bcPct=computed(()=>Math.min(100,Math.max(0,Number(bcStatus.value?.percent)||0)))
+function fmtDur(sec:any){ if(sec==null||isNaN(sec)) return '—'; sec=Math.max(0,Math.round(sec)); const m=Math.floor(sec/60),x=sec%60; return m?`${m} မိနစ် ${x} စက္ကန့်`:`${x} စက္ကန့်` }
+function bcSummary(r:any){ return r.status==='cancelled'?`🛑 Broadcast ရပ်လိုက်ပြီ — ပို့ပြီး ${r.cursor}/${r.recipients} (Telegram ရောက် ${r.sent} · App ${r.app_sent})`:`✅ Broadcast ပြီးပြီ — Telegram ရောက် ${r.sent}/${r.recipients} · App ${r.app_sent} · ပိတ်ထား ${r.blocked} · မအောင်မြင် ${r.failed}` }
+async function pollBcStatus(){ try{ const r=await fetchBroadcastStatus(); if(r.status!=='idle') bcStatus.value=r; return r }catch(e){ return null } }
+function startBcPoll(){ stopBcPoll(); bcPoll=setInterval(pollBcStatus,2000) }
+function stopBcPoll(){ if(bcPoll){ clearInterval(bcPoll); bcPoll=null } }
+async function driveBroadcast(first?:any){ if(bcDriving.value) return; bcDriving.value=true; bcBusy.value=true; startBcPoll(); try{ let r=first||await pollBcStatus(); if(r) bcStatus.value=r; while(r?.status==='running'){ r=await continueBroadcast(); bcStatus.value=r } if(r&&(r.status==='done'||r.status==='cancelled')) toolMsg.value=bcSummary(r) }catch(e:any){ toolMsg.value=bcError(e); await pollBcStatus() } stopBcPoll(); bcDriving.value=false; bcBusy.value=false }
+async function resumeBroadcast(){ const r=await pollBcStatus(); if(r?.status==='running') driveBroadcast(r); else if(r&&(r.status==='done'||r.status==='cancelled')&&r.finished_at&&(Date.now()/1000-r.finished_at)<600) toolMsg.value=bcSummary(r) }
+async function doCancelBroadcast(){ if(!confirm('Broadcast ကို ရပ်လိုက်မှာ သေချာလား? ပို့ပြီးသားသူတွေကတော့ ရပြီးသားပါ။')) return; try{ bcStatus.value=await cancelBroadcast(); toolMsg.value=bcSummary(bcStatus.value) }catch(e:any){ toolMsg.value=bcError(e) } }
+async function doBroadcast(){ if(!bcText.value.trim()&&!bcPhoto.value){ toolMsg.value='စာ သို့မဟုတ် ပုံ တစ်ခုခု ထည့်ပါ'; return } const single=bcMode.value==='single'; if(single&&!bcUser.value){ toolMsg.value='User အရင်ရွေးပါ'; return } const who=single?(bcUser.value.full_name||bcUser.value.username||bcUser.value.chat_id):'Customer အားလုံး'; if(!confirm(who+' ကို '+(bcPhoto.value?'ပုံနှင့်အတူ ':'')+'ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ if(single){ const r=await sendBroadcast({text:bcText.value,chat_id:String(bcUser.value.chat_id),...(bcPhoto.value?{image_base64:bcPhoto.value}:{})}); if(!r.success) throw new Error(r.error||'Telegram ပို့မရပါ'); toolMsg.value='✅ ပို့ပြီးပြီ — '+who; bcBusy.value=false } else { startBcPoll(); const r=await sendBroadcast({text:bcText.value,...(bcPhoto.value?{image_base64:bcPhoto.value}:{})}); bcStatus.value=r; bcBusy.value=false; await driveBroadcast(r) } bcText.value=''; bcPhoto.value=''; bcPhotoName.value='' }catch(e:any){ stopBcPoll(); bcBusy.value=false; toolMsg.value=bcError(e); if(e?.response?.status===409){ bcStatus.value=e.response.data; driveBroadcast(e.response.data) } } }
 async function toggleMaint(){ const next=!maint.value; try{ const r=await updateSettings({maintenance_mode: next}); const saved=!!r?.settings?.maintenance_mode; if(saved!==next) throw new Error('setting မသိမ်းရပါ'); maint.value=saved; toolMsg.value=saved?'🔧 Maintenance ON — Customer ဝယ်လို့မရတော့ဘူး (Admin ရတယ်)':'Maintenance OFF — ပြန်ဝယ်လို့ရပြီ' }catch(e:any){ toolMsg.value='❌ Maintenance ပြောင်းမရပါ: '+(e?.response?.data?.error||e?.message||'Failed') } }
 async function doAlertCheck(){ const r=await checkServerAlert(); toolMsg.value=r.down?.length?('Down: '+r.down.join(', ')):'Server အားလုံး OK' }
 async function onQr(e:any){ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=async()=>{ qrPreview.value=String(r.result); await updateSettings({payment_qr: qrPreview.value}); toolMsg.value='QR ပြောင်းပြီးပြီ' }; r.readAsDataURL(f) }
@@ -132,7 +142,9 @@ function handleManualRefresh() {
 onMounted(() => {
   loadTools()
   loadData()
+  resumeBroadcast()
 })
+onUnmounted(stopBcPoll)
 
 defineExpose({
   loadData,
@@ -386,6 +398,18 @@ defineExpose({
           <input v-model="costName" class="tool-input small" placeholder="VPS name">
           <input v-model="costAmt" class="tool-input small" placeholder="Ks / month" inputmode="numeric">
           <button class="tool-btn" @click="addCost">+ Cost</button>
+        </div>
+        <div v-if="bcStatus && bcStatus.status!=='idle'" class="bc-progress">
+          <div class="bc-progress-head"><b>{{ bcStatus.status==='running' ? '📢 ပို့နေဆဲ…' : bcStatus.status==='cancelled' ? '🛑 ရပ်ထားသည်' : '✅ ပြီးပြီ' }}</b><span>{{ bcPct }}%</span></div>
+          <div class="bc-bar"><i :style="{width: bcPct+'%'}"></i></div>
+          <div class="bc-progress-meta">
+            <span>ပို့ပြီး {{ bcStatus.cursor }}/{{ bcStatus.recipients }}</span>
+            <span>ကျန် {{ bcStatus.remaining }}</span>
+            <span v-if="bcStatus.status==='running'">⏳ ကျန်ချိန် ≈ {{ fmtDur(bcStatus.eta_s) }}</span>
+            <span>ကြာချိန် {{ fmtDur(bcStatus.elapsed_s) }}</span>
+          </div>
+          <div class="bc-progress-meta"><span>Telegram ရောက် {{ bcStatus.sent }}</span><span>App {{ bcStatus.app_sent }}</span><span>ပိတ်ထား {{ bcStatus.blocked }}</span><span>မအောင်မြင် {{ bcStatus.failed }}</span></div>
+          <button v-if="bcStatus.status==='running'" class="tool-btn danger" @click="doCancelBroadcast">🛑 Broadcast ရပ်မယ်</button>
         </div>
         <p v-if="toolMsg" class="tool-msg">{{ toolMsg }}</p>
       </div>
@@ -1307,6 +1331,11 @@ textarea.tool-input { resize: vertical; min-height: 64px; }
 .bc-selected{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.4)}
 .bc-selected span{opacity:.6}.bc-selected button{margin-left:auto;background:none;border:none;color:inherit;cursor:pointer}
 .bc-empty{opacity:.6;text-align:center}
+.bc-progress{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:14px;background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.35)}
+.bc-progress-head{display:flex;justify-content:space-between;font-size:14px}
+.bc-bar{height:10px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}
+.bc-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#8b5cf6,#06b6d4,#34d399);transition:width .6s ease}
+.bc-progress-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;opacity:.85}
 .bc-photo-preview{display:flex;align-items:center;gap:10px}.bc-photo-preview img{width:72px;height:72px;object-fit:cover;border-radius:12px;border:1px solid rgba(255,255,255,.15)}.bc-photo-preview small{opacity:.65;word-break:break-all}
 </style>
 

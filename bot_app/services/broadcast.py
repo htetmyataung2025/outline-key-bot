@@ -77,6 +77,63 @@ def remaining(job) -> int:
     return max(0, len(job.get("recipients", [])) - int(job.get("cursor", 0)))
 
 
+def get_job():
+    """Latest broadcast job in any status, or None."""
+    return _load_job()
+
+
+def job_status(job=None) -> dict:
+    """Public progress snapshot (no recipient list / message body)."""
+    if job is None:
+        job = _load_job()
+    if not job:
+        return {"status": "idle", "recipients": 0, "cursor": 0, "sent": 0,
+                "blocked": 0, "failed": 0, "app_sent": 0, "remaining": 0,
+                "percent": 0, "elapsed_s": 0, "eta_s": None}
+    total = len(job.get("recipients", []))
+    cursor = min(total, int(job.get("cursor", 0) or 0))
+    left = max(0, total - cursor)
+    now = int(time.time())
+    created = int(job.get("created_at", now) or now)
+    end = int(job.get("finished_at", now) or now) if job.get("status") != "running" else now
+    elapsed = max(0, end - created)
+    eta = None
+    if job.get("status") == "running" and left:
+        # Rate from processed/elapsed; before the first save lands use a
+        # conservative ~0.35 s/recipient (app inbox + Telegram + pacing).
+        rate = (cursor / elapsed) if cursor and elapsed else (1 / 0.35)
+        eta = int(round(left / rate)) if rate else None
+    elif left == 0:
+        eta = 0
+    return {
+        "id": job.get("id"), "kind": job.get("kind"),
+        "status": job.get("status", "idle"),
+        "recipients": total, "cursor": cursor,
+        "sent": int(job.get("sent", 0) or 0),
+        "blocked": int(job.get("blocked", 0) or 0),
+        "failed": int(job.get("failed", 0) or 0),
+        "app_sent": int(job.get("app_sent", 0) or 0),
+        "remaining": left,
+        "percent": round(cursor * 100 / total, 1) if total else 100,
+        "elapsed_s": elapsed, "eta_s": eta,
+        "created_at": created,
+        "updated_at": int(job.get("updated_at", created) or created),
+        "finished_at": job.get("finished_at"),
+    }
+
+
+def cancel_broadcast():
+    """Stop the running job; already-sent recipients keep the message."""
+    job = _load_job()
+    if not job or job.get("status") != "running":
+        return job
+    job["status"] = "cancelled"
+    job["finished_at"] = int(time.time())
+    job["updated_at"] = job["finished_at"]
+    _save_job(job)
+    return job
+
+
 # ── lifecycle ────────────────────────────────────────────────────────────────
 
 def _app_body(kind: str, text: str) -> str:
@@ -124,6 +181,7 @@ def start_broadcast(admin_id, kind: str, text: str, photo_id=None):
         "status": "running",
         "summary_sent": False,
         "created_at": int(time.time()),
+        "updated_at": int(time.time()),
     }
     _save_job(job)
     return job, True
@@ -204,13 +262,20 @@ def advance_broadcast(bot, job=None, budget_s: float = _BUDGET_S, cap: int = _CH
         job["cursor"] += 1
         processed += 1
         if processed % 10 == 0:
+            stored = _load_job()
+            if stored and stored.get("id") == job.get("id") and stored.get("status") == "cancelled":
+                job["status"] = "cancelled"
+                job["finished_at"] = stored.get("finished_at") or int(time.time())
+                break
+            job["updated_at"] = int(time.time())
             _save_job(job)
         if _PACE_S:
             _sleep(_PACE_S)
 
-    if job["cursor"] >= len(recipients):
+    if job.get("status") == "running" and job["cursor"] >= len(recipients):
         job["status"] = "done"
         job["finished_at"] = int(time.time())
+    job["updated_at"] = int(time.time())
     _save_job(job)
     if job["status"] == "done":
         _finalize(bot, job)

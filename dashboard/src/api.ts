@@ -241,3 +241,7 @@ export const downloadBackup = async () => {
   a.href = URL.createObjectURL(r.data); a.download = 'he-backup.json'; a.click()
   URL.revokeObjectURL(a.href)
 }
+export const fetchBroadcastStatus = () => api.get('/broadcast/status').then((r) => r.data)
+export const continueBroadcast = () =>
+  api.post('/broadcast/continue', {}, { timeout: 55000 }).then((r) => r.data)
+export const cancelBroadcast = () => api.post('/broadcast/cancel', {}).then((r) => r.data)

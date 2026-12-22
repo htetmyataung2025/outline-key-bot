@@ -1484,23 +1484,21 @@ def admin_broadcast():
                         **({"error": err} if err else {})}), 200
 
     from bot_app.services.broadcast import (
-        advance_broadcast, get_active_job, remaining, start_broadcast)
+        advance_broadcast, get_active_job, job_status, start_broadcast)
     # CC text is plain text; the engine sends with parse_mode=HTML.
     safe_text = _html.escape(text)
     existing = get_active_job()
     if existing and not cont and existing.get("text") != safe_text:
         return jsonify({
             "error": "Broadcast တစ်ခု ပို့နေဆဲ ရှိပါတယ် — ပြီးအောင် စောင့်ပြီးမှ အသစ်ပို့ပါ",
-            "status": "running",
-            "cursor": existing.get("cursor", 0),
-            "recipients": len(existing.get("recipients", [])),
+            **job_status(existing),
         }), 409
     if existing:
         job, created = existing, False
     else:
         if cont:
-            return jsonify({"success": True, "created": False, "status": "done",
-                            "cursor": 0, "recipients": 0, "remaining": 0}), 200
+            return jsonify({"success": True, "created": False,
+                            **job_status()}), 200
         photo_id = None
         if photo_bytes:
             try:
@@ -1513,14 +1511,33 @@ def admin_broadcast():
             current_admin_id(), "photo" if photo_id else "text",
             safe_text, photo_id=photo_id)
     job = advance_broadcast(_bot, job=job, budget_s=35.0, cap=120)
-    total = len(job.get("recipients", []))
-    return jsonify({
-        "success": True, "created": created, "status": job.get("status"),
-        "recipients": total, "cursor": job.get("cursor", 0),
-        "sent": job.get("sent", 0), "blocked": job.get("blocked", 0),
-        "failed": job.get("failed", 0), "app_sent": job.get("app_sent", 0),
-        "remaining": remaining(job),
-    }), 200
+    return jsonify({"success": True, "created": created, **job_status(job)}), 200
+
+
+@admin_bp.route("/broadcast/status", methods=["GET"])
+def admin_broadcast_status():
+    """Live progress for the dashboard bar (cheap read, no sending)."""
+    from bot_app.services.broadcast import job_status
+    return jsonify({"success": True, **job_status()}), 200
+
+
+@admin_bp.route("/broadcast/continue", methods=["POST"])
+def admin_broadcast_continue():
+    """Advance the running job one chunk (dashboard auto-continue)."""
+    from bot_app.extensions import bot as _bot
+    from bot_app.services.broadcast import (
+        advance_broadcast, get_active_job, job_status)
+    job = get_active_job()
+    if job:
+        job = advance_broadcast(_bot, job=job, budget_s=35.0, cap=120)
+    return jsonify({"success": True, **job_status(job)}), 200
+
+
+@admin_bp.route("/broadcast/cancel", methods=["POST"])
+def admin_broadcast_cancel():
+    from bot_app.services.broadcast import cancel_broadcast, job_status
+    job = cancel_broadcast()
+    return jsonify({"success": True, **job_status(job)}), 200
 
 
 @admin_bp.route("/backup/download", methods=["GET"])
