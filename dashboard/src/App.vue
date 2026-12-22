@@ -189,21 +189,40 @@ async function applyExternalChange(version: number) {
   ])
 }
 
+let streamUp = false
+let pollFailures = 0
+
+// Single source of truth for the Sync pill / SideNav card. Production has
+// no SSE stream (api.ts skips it), so "online" there means the version
+// poll is running and succeeding — not merely that a stream exists.
+function syncLiveMode() {
+  liveMode.value = !isAuthenticated.value ? 'off' : streamUp ? 'stream' : 'poll'
+}
+
+async function pollVersion() {
+  if (!isAuthenticated.value || document.hidden) return
+  try {
+    const version = await fetchDataVersion()
+    pollFailures = 0
+    if (!streamUp) syncLiveMode()
+    if (knownVersion.value === null) {
+      knownVersion.value = version
+      return
+    }
+    if (version !== knownVersion.value) await applyExternalChange(version)
+  } catch {
+    // One transient failure keeps the last state; repeated failures mean
+    // the backend is really unreachable, so show Offline. The poll keeps
+    // running and the next success flips it back to Online.
+    // 401 (session dead) is handled in refreshPendingCount.
+    pollFailures += 1
+    if (pollFailures >= 2 && !streamUp) liveMode.value = 'off'
+  }
+}
+
 function startFallbackPoll() {
   if (fallbackTimer) return
-  fallbackTimer = setInterval(async () => {
-    if (!isAuthenticated.value || document.hidden) return
-    try {
-      const version = await fetchDataVersion()
-      if (knownVersion.value === null) {
-        knownVersion.value = version
-        return
-      }
-      if (version !== knownVersion.value) await applyExternalChange(version)
-    } catch {
-      // Transient poll failures are fine; next tick retries. 401 handled in refreshPendingCount.
-    }
-  }, VERSION_POLL_INTERVAL_MS)
+  fallbackTimer = setInterval(pollVersion, VERSION_POLL_INTERVAL_MS)
 }
 
 function stopFallbackPoll() {
@@ -217,7 +236,8 @@ function startLiveSync() {
   if (closeStream) return
   closeStream = openVersionStream({
     onState: (up) => {
-      liveMode.value = up ? 'stream' : isAuthenticated.value ? 'poll' : 'off'
+      streamUp = up
+      syncLiveMode()
       if (up) stopFallbackPoll()
       else if (isAuthenticated.value) startFallbackPoll()
     },
@@ -233,11 +253,29 @@ function startLiveSync() {
   })
 }
 
+// startLiveSync() runs once on mount, before login when there are no saved
+// credentials (e.g. first open of the iOS home-screen shortcut, whose
+// storage is separate from Safari). Without this watch, liveMode stayed
+// 'off' after logging in — SideNav showed "Sync Offline" while data loaded
+// fine, and the version poll never started. Re-derive the mode and start
+// polling on every login; stop and show Offline on logout/session loss.
+watch(isAuthenticated, (authed) => {
+  pollFailures = 0
+  syncLiveMode()
+  if (authed && !streamUp) {
+    startFallbackPoll()
+    pollVersion()
+  } else if (!authed) {
+    stopFallbackPoll()
+  }
+})
+
 function onVisibilityChange() {
   if (!document.hidden && isAuthenticated.value && currentViewRef.value) {
     // Catch up on anything pushed (or missed) while the tab was hidden.
     refreshPendingCount()
     currentViewRef.value?.loadData?.({ silent: true })
+    if (!streamUp) pollVersion()
   }
 }
 
