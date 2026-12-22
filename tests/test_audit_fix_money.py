@@ -81,10 +81,11 @@ def test_wallet_lock_released_after_success(isolated_state, monkeypatch):
     seen = {"nx": [], "del": []}
     monkeypatch.setattr(billing, "redis_set_nx",
                         lambda key, *a, **kw: seen["nx"].append(key) or True)
-    monkeypatch.setattr(billing, "redis_delete", lambda k: seen["del"].append(k))
+    monkeypatch.setattr(billing, "redis_delete_if_value",
+                        lambda k, v: seen["del"].append(k) or True)
     assert billing.update_user_balance(UID, 5000)[0] == 5000
-    assert seen["nx"] == [f"wallet_lock:{UID}"]
-    assert seen["del"] == [f"wallet_lock:{UID}"]
+    assert seen["nx"] == ["wallet_blob_lock", f"wallet_lock:{UID}"]
+    assert seen["del"] == [f"wallet_lock:{UID}", "wallet_blob_lock"]
 
 
 def test_wallet_persistence_failure_raises(isolated_state, monkeypatch):

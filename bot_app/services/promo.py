@@ -2,7 +2,9 @@
 
 The owner posts a promo code on Facebook; a customer who sends that
 code in the in-app Support Chat gets one free trial key from the
-support agent: 10 GB / 5 days on Server 2, named after the customer.
+support agent: 10 GB / 5 days on the first enabled server (preferring
+Server 1; SG-2 is Off/retiring and must never be hard-coded), named
+after the customer.
 ``create_outline_key`` ends the key name with the expiry date, so the
 nightly expiry cron deletes the key automatically when the 5 days
 are up. The app's My Keys list is device-local storage, so delivery
@@ -29,7 +31,11 @@ from bot_app.services.orders import (
     save_key_mapping,
     save_user_purchase_record,
 )
-from bot_app.services.outline import create_outline_key
+from bot_app.services.outline import (
+    create_outline_key,
+    get_enabled_servers,
+    get_server_label,
+)
 from bot_app.services.profiles import get_user_profile
 from bot_app.services.registry import load_persistent_keys
 from bot_app.storage.kv import (
@@ -41,6 +47,10 @@ from bot_app.storage.kv import (
 )
 
 PROMO_CODE = "HEFREEFORYOU"
+# Legacy dev/test fallback ONLY, used when no backend is configured so
+# enabled servers cannot be known (existing tests expect "2"). In
+# production (KV configured) the server always comes from
+# get_enabled_servers() and an empty list fails the claim gracefully.
 PROMO_SERVER = "2"
 PROMO_GB = 10
 PROMO_DAYS = 5
@@ -53,12 +63,50 @@ _LOCK_KEY = f"{_CLAIMS_KEY}:lock"
 _LOCK_TTL_S = 120
 
 
+def _pick_promo_server():
+    """Server id for a new promo key: first enabled, preferring id 1.
+
+    Returns None when no enabled server can be trusted — every server
+    Off, a settings read error with no last-known copy, or the lookup
+    itself failing in production. The claim then fails gracefully
+    (``no_server_available``) instead of minting on a hard-coded
+    (possibly Off/retired) server. Only in dev/tests, where no KV
+    backend is configured and enabled servers are unknowable, does the
+    legacy ``PROMO_SERVER`` fallback apply.
+    """
+    try:
+        from bot_app.services.settings import get_system_settings
+
+        settings = get_system_settings()
+        if settings.get("_settings_error") and not settings.get("_settings_stale"):
+            return None
+        enabled = get_enabled_servers() or []
+    except Exception as e:
+        print("Promo server pick Error:", e)
+        return None if kv_configured() else PROMO_SERVER
+    ids = [str(srv.get("id")) for srv in enabled
+           if isinstance(srv, dict) and srv.get("id") is not None]
+    if "1" in ids:
+        return "1"
+    if ids:
+        return ids[0]
+    return None if kv_configured() else PROMO_SERVER
+
+
+def _server_label(server_id) -> str:
+    try:
+        return get_server_label(str(server_id))
+    except Exception:
+        return f"Server {server_id}"
+
+
 def _load_claims() -> dict:
     data = redis_get(_CLAIMS_KEY)
     return data if isinstance(data, dict) else {}
 
 
-def _dm_key(chat_id: str, vpn_key: str, expire_date: str) -> None:
+def _dm_key(chat_id: str, vpn_key: str, expire_date: str,
+            server_id: str = PROMO_SERVER) -> None:
     """Send the key to the customer's Telegram (tap-to-copy <code>).
 
     Support Chat text cannot be selected/copied in the app, and the
@@ -75,7 +123,7 @@ def _dm_key(chat_id: str, vpn_key: str, expire_date: str) -> None:
             f"🔑 <b>Key:</b>\n<code>{vpn_key}</code>\n\n"
             f"📦 <b>Data:</b> {PROMO_GB} GB\n"
             f"⏰ <b>သက်တမ်း:</b> {PROMO_DAYS} ရက် (Expire {expire_date})\n"
-            f"📡 <b>Server:</b> Server {PROMO_SERVER} (Singapore)\n\n"
+            f"📡 <b>Server:</b> {_server_label(server_id)}\n\n"
             "Key ကို နှိပ်ပြီး copy ကူးနိုင်ပါတယ်။ H&E VPN App ထဲမှာလည်း "
             "Profile → မှတ်တမ်း ထဲက 'Free Promo' ကို နှိပ်ရင် My Keys ထဲ "
             "ထည့်ပြီး တန်း ချိတ်သုံးနိုင်ပါတယ်။",
@@ -119,7 +167,8 @@ def _repair_claim(chat_id: str, claim: dict) -> str:
                 disp_gb=f"{PROMO_GB} GB",
                 months_count=1,
                 price_str="0 Ks (Promo)",
-                server_num=str(entry.get("server") or PROMO_SERVER),
+                server_num=str(entry.get("server") or claim.get("server")
+                               or PROMO_SERVER),
                 expire_date=entry.get("expire_date")
                 or claim.get("expire_date", ""),
                 vpn_key=vpn_key,
@@ -166,7 +215,8 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
 
     Returns ``{"ok": True, "vpn_key", "key_name", "expire_date", ...}``
     or ``{"ok": False, "error": <already_claimed|cap_reached|busy|
-    service_unavailable|key_creation_failed|bad_chat_id>}``. A failed creation is NOT
+    service_unavailable|no_server_available|key_creation_failed|
+    bad_chat_id>}``. A failed creation is NOT
     recorded, so the customer can simply send the code again.
     ``service_unavailable`` means KV is configured but the lock service
     is unreachable — the claim fails closed instead of minting a key
@@ -198,7 +248,8 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
             vpn_key = _repair_claim(chat_id, prior)
             if vpn_key:
                 _dm_key(chat_id, vpn_key,
-                        prior.get("expire_date", ""))
+                        prior.get("expire_date", ""),
+                        str(prior.get("server") or PROMO_SERVER))
             return {
                 "ok": False,
                 "error": "already_claimed",
@@ -216,12 +267,16 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
             profile.get("full_name") or fallback_name or "Customer"
         ).strip() or "Customer"
 
+        server_id = _pick_promo_server()
+        if not server_id:
+            return {"ok": False, "error": "no_server_available"}
+
         order_id = "PROMO-" + "".join(
             random.choices(string.ascii_uppercase + string.digits, k=6)
         )
         try:
             vpn_key, key_name, expire_date = create_outline_key(
-                PROMO_SERVER,
+                server_id,
                 user_name,
                 custom_gb=PROMO_GB,
                 target_chat_id=chat_id,
@@ -240,6 +295,7 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
                 "key_name": key_name,
                 "expire_date": expire_date,
                 "order_id": order_id,
+                "server": server_id,
             }
             redis_set(_CLAIMS_KEY, claims)
 
@@ -251,7 +307,7 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
                 disp_gb=f"{PROMO_GB} GB",
                 months_count=1,
                 price_str="0 Ks (Promo)",
-                server_num=PROMO_SERVER,
+                server_num=server_id,
                 expire_date=expire_date,
                 vpn_key=vpn_key,
             )
@@ -263,12 +319,12 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
                 chat_id,
                 "promo",
                 "အခမဲ့ Promo Key ရပါပြီ 🎉",
-                f"{PROMO_GB} GB · {PROMO_DAYS} Days · Server {PROMO_SERVER}"
+                f"{PROMO_GB} GB · {PROMO_DAYS} Days · {_server_label(server_id)}"
                 f" · Expire {expire_date}",
             )
         except Exception:
             pass
-        _dm_key(chat_id, vpn_key, expire_date)
+        _dm_key(chat_id, vpn_key, expire_date, server_id)
 
         return {
             "ok": True,
@@ -277,7 +333,7 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
             "expire_date": expire_date,
             "gb": PROMO_GB,
             "days": PROMO_DAYS,
-            "server": PROMO_SERVER,
+            "server": server_id,
             "claimed_count": len(claims),
         }
     finally:

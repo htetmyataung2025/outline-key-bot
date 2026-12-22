@@ -1,8 +1,8 @@
 """Payment-slip OCR via OCR.space + transaction-id extraction."""
 
 import base64
-import random
 import re
+import secrets
 import string
 
 import requests
@@ -159,7 +159,7 @@ def extract_transaction_ref(ocr_text):
 def extract_transaction_last6(ocr_text):
     """Last six digits of the transaction reference, or None.
 
-    Display / slip-id use only — duplicate detection must use the full
+    Display only — duplicate detection must use the full
     reference from :func:`extract_transaction_ref` (audit M5).
     """
     ref = extract_transaction_ref(ocr_text)
@@ -348,26 +348,39 @@ def slip_photo_is_probable(ocr_text):
     return any(marker in lowered for marker in SLIP_BRAND_MARKERS)
 
 
+def generate_slip_id():
+    """A fresh random slip / Top-Up ID in the familiar ``#XXXXXX`` shape.
+
+    The ID is deliberately NOT derived from the transaction reference:
+    two different payments can share the same last six digits, and a
+    tx-derived ID made those slips collide (one overwriting / shadowing
+    the other) and let a re-used receipt guess the original slip's ID.
+    ``secrets`` over A-Z0-9 keeps the display format customers and
+    admins already know (``#`` + 6 chars) with ~2.1 billion values;
+    ``services.slips.generate_unique_slip_id`` additionally checks the
+    ID against the stored slips before recording.
+    """
+    chars = string.ascii_uppercase + string.digits
+    return "#" + "".join(secrets.choice(chars) for _ in range(6))
+
+
 def extract_slip_facts(file_path=None):
     """One OCR pass returning ``(order_id, tx_last6, tx_ref, amount, probable)``.
 
     ``amount`` is the transfer amount read off the slip (int Ks) or None
     when OCR could not read one confidently. ``tx_ref`` is the FULL
     transaction reference (``tx_last6`` is its last six digits, for
-    display and slip-id use only — audit M5). ``probable`` is the Bot
-    Update #21 gate verdict: whether the photo looks like a payment
-    slip at all.
+    display / duplicate detection only — never the slip ID). ``probable``
+    is the Bot Update #21 gate verdict: whether the photo looks like a
+    payment slip at all. ``order_id`` is a fresh random ID (see
+    :func:`generate_slip_id`), unrelated to the transaction reference.
     """
     ocr_text = parse_slip_ocr(file_path) if file_path else ""
     amount = extract_slip_amount(ocr_text)
     tx_ref = extract_transaction_ref(ocr_text)
-    last6 = tx_ref[-6:] if tx_ref else None
+    last6 = tx_ref[-6:] if tx_ref else ""
     probable = slip_photo_is_probable(ocr_text)
-    if last6 and len(last6) == 6:
-        return f"#{last6}", last6, tx_ref, amount, probable
-    chars = string.ascii_uppercase + string.digits
-    rand_part = ''.join(random.choices(chars, k=6))
-    return f"#{rand_part}", "", tx_ref or "", amount, probable
+    return generate_slip_id(), last6, tx_ref or "", amount, probable
 
 
 def extract_amount_and_tx_from_bytes(img_bytes):

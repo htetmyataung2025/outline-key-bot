@@ -6,7 +6,8 @@ PREP ONLY — do not copy into the live repo until the 23:30 cutover
 so no other file needs to change.
 
 Public interface (identical to the Upstash ``kv.py`` it replaces):
-  redis_get(key) / redis_set(key, value) / redis_delete(key)
+  redis_get(key) / redis_get_strict(key) / redis_set(key, value)
+  redis_delete(key) / redis_delete_if_value(key, value)
   redis_increment_with_expiry(key, ttl_seconds)
   redis_incrby_with_expiry(key, amount, ttl_seconds)
   redis_set_nx(key, ttl_seconds, value="1")
@@ -45,6 +46,7 @@ exactly like the Redis client did: reads return None, writes return
 False, locks return None — and callers fall back to the /tmp JSON files.
 """
 
+import json
 import time
 from datetime import datetime, timezone
 
@@ -55,6 +57,16 @@ _KV_TABLE = "kv_store"
 _SB_CACHE = {}
 _SB_CACHE_TTL = 20.0
 _SB_DISABLED_UNTIL = 0.0
+
+
+class KvUnavailableError(RuntimeError):
+    """A KV read could not be completed (transport/HTTP/config error).
+
+    Raised only by ``redis_get_strict`` so money-moving callers can tell
+    a genuine miss (``None``) from "the store is unreachable" — treating
+    the latter as an empty blob and writing it back would erase every
+    customer's wallet/credits.
+    """
 
 
 def _is_sb_available():
@@ -177,6 +189,62 @@ def redis_get(key):
     except Exception:
         pass
     return None
+
+
+def redis_get_strict(key):
+    """Fail-closed read: value, or ``None`` ONLY for a genuine miss.
+
+    Unlike ``redis_get`` (which returns ``None`` for miss, outage and
+    unconfigured alike), any transport error, non-200 response,
+    circuit-breaker window or missing configuration raises
+    ``KvUnavailableError``. Money-moving callers must use this so an
+    outage can never be mistaken for an empty wallet blob and written
+    back over the real one.
+
+    A fresh (<=20 s) cache entry is served as-is — it only ever holds
+    values/misses from a successful 200 read or write. Callers doing a
+    read-modify-write under a lock clear the cache first
+    (``clear_kv_cache(key)``) to force a fresh read.
+    """
+    if not _is_sb_available():
+        raise KvUnavailableError(f"kv circuit breaker open reading {key!r}")
+    url, token = _sb_config()
+    if not url or not token:
+        raise KvUnavailableError(f"kv not configured reading {key!r}")
+    now = time.time()
+    cached = _SB_CACHE.get(key)
+    if cached and now < cached[1]:
+        return cached[0]
+    try:
+        res = get_session().get(
+            f"{_rest_url()}/{_KV_TABLE}",
+            headers=_headers(),
+            params={"key": f"eq.{key}", "select": "value,expires_at", "limit": 1},
+            timeout=5,
+        )
+    except Exception as exc:
+        raise KvUnavailableError(f"kv read failed for {key!r}: {exc}") from exc
+    if res.status_code in (401, 403, 429):
+        _disable_sb_temporary(600)
+        raise KvUnavailableError(
+            f"kv read for {key!r} rejected with HTTP {res.status_code}")
+    if res.status_code != 200:
+        raise KvUnavailableError(
+            f"kv read for {key!r} failed with HTTP {res.status_code}")
+    try:
+        rows = res.json() or []
+    except Exception as exc:
+        raise KvUnavailableError(f"kv read for {key!r} returned bad JSON") from exc
+    if not rows:
+        _SB_CACHE[key] = (None, now + _SB_CACHE_TTL)
+        return None
+    row = rows[0]
+    if _is_expired(row):
+        _delete_row_best_effort(key)
+        return None
+    parsed = row.get("value")
+    _SB_CACHE[key] = (parsed, now + _SB_CACHE_TTL)
+    return parsed
 
 
 def redis_set(key, value):
@@ -325,6 +393,45 @@ def redis_delete(key):
         return False
 
 
+def redis_delete_if_value(key, value):
+    """DEL ``key`` only if its stored value still equals ``value``.
+
+    Lock-release primitive: a holder whose TTL expired mid-work must
+    never delete the lock a later acquirer now owns. The value filter
+    rides in the same PostgREST DELETE (``value`` is JSONB, so the
+    comparison value is its JSON encoding), making check-and-delete a
+    single atomic statement. Returns True only when a row was actually
+    deleted; False on mismatch, unconfigured or unreachable backend.
+    """
+    if not _is_sb_available():
+        return False
+    url, token = _sb_config()
+    if not url or not token:
+        return False
+    try:
+        res = get_session().delete(
+            f"{_rest_url()}/{_KV_TABLE}",
+            headers=_headers("return=representation"),
+            params={"key": f"eq.{key}", "value": f"eq.{json.dumps(value)}"},
+            timeout=5,
+        )
+        if res.status_code in (401, 403, 429):
+            _disable_sb_temporary(600)
+            return False
+        if not (200 <= res.status_code < 300):
+            return False
+        try:
+            rows = res.json() or []
+        except Exception:
+            rows = []
+        deleted = bool(rows)
+        if deleted:
+            _SB_CACHE.pop(key, None)
+        return deleted
+    except Exception:
+        return False
+
+
 def _set_nx_insert(key, ttl_seconds, value):
     """One atomic acquire attempt. True/False, or None on transport error."""
     try:
@@ -341,9 +448,12 @@ def _set_nx_insert(key, ttl_seconds, value):
         )
         if res.status_code in (401, 403, 429):
             _disable_sb_temporary(600)
-            return False
+            return None
         if not (200 <= res.status_code < 300):
-            return False
+            # A held lock is a 2xx with zero rows (ignore-duplicates);
+            # any HTTP error means the lock service itself failed, which
+            # callers must see as None (fail closed), not False (busy).
+            return None
         rows = res.json() or []
         return bool(rows)
     except Exception:
@@ -384,7 +494,7 @@ def redis_set_nx(key, ttl_seconds, value="1"):
             timeout=5,
         )
         if res.status_code != 200:
-            return False
+            return None
         rows = res.json() or []
         if not rows:
             return _set_nx_insert(key, ttl_seconds, value)
@@ -393,4 +503,4 @@ def redis_set_nx(key, ttl_seconds, value="1"):
             return _set_nx_insert(key, ttl_seconds, value)
         return False
     except Exception:
-        return False
+        return None

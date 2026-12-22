@@ -13,7 +13,9 @@ from bot_app.handlers.common import send_force_join_message
 from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.helpers.deeplink import get_key_delivery_markup
 from bot_app.keyboards import get_back_inline_keyboard, get_plan_keyboard
-from bot_app.services.billing import get_user_balance, get_user_balance_breakdown, update_user_balance
+from bot_app.services.billing import (get_user_balance, get_user_balance_breakdown,
+                                      refund_deduction, update_user_balance,
+                                      update_user_balance_detailed)
 from bot_app.services.orders import (
     load_orders, load_sales_history,
     save_key_mapping, save_sale_transaction, save_user_purchase_record,
@@ -345,10 +347,11 @@ def _renew_choice_impl(call):
 
         order_id = _new_unique_order_id()
         try:
-            new_bal, used_bonus_days = update_user_balance(
+            _deduction = update_user_balance_detailed(
                 chat_id, -amount, allow_bonus=(is_admin or not is_renewal))
+            new_bal, used_bonus_days = _deduction["new_balance"], _deduction["bonus_days"]
         except RuntimeError as exc:
-            if str(exc) == "insufficient_main_balance":
+            if str(exc) in ("insufficient_main_balance", "insufficient_balance"):
                 bot.send_message(chat_id, "❌ Renew အတွက် လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ — ငွေအရင်ဖြည့်ပေးပါ။", reply_markup=get_back_inline_keyboard())
                 return
             # Wallet lock/persistence failed (audit C4): fail closed — no
@@ -380,7 +383,7 @@ def _renew_choice_impl(call):
 
         if not vpn_key:
             try:
-                update_user_balance(chat_id, amount)
+                refund_deduction(chat_id, _deduction)
             except RuntimeError:
                 # Refund could not be persisted (audit C4) — say so plainly
                 # instead of claiming the money is back; an admin must fix it.
@@ -517,10 +520,11 @@ def _buy_with_wallet_impl(call):
 
         order_id = _new_unique_order_id()
         try:
-            new_bal, used_bonus_days = update_user_balance(
+            _deduction = update_user_balance_detailed(
                 chat_id, -amount, allow_bonus=(is_admin or not is_renewal))
+            new_bal, used_bonus_days = _deduction["new_balance"], _deduction["bonus_days"]
         except RuntimeError as exc:
-            if str(exc) == "insufficient_main_balance":
+            if str(exc) in ("insufficient_main_balance", "insufficient_balance"):
                 bot.send_message(chat_id, "❌ Renew အတွက် လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ — ငွေအရင်ဖြည့်ပေးပါ။", reply_markup=get_back_inline_keyboard())
                 return
             # Wallet lock/persistence failed (audit C4): fail closed — no
@@ -580,7 +584,7 @@ def _buy_with_wallet_impl(call):
 
         if not vpn_key:
             try:
-                update_user_balance(chat_id, amount)
+                refund_deduction(chat_id, _deduction)
             except RuntimeError:
                 # Refund could not be persisted (audit C4) — say so plainly
                 # instead of claiming the money is back; an admin must fix it.

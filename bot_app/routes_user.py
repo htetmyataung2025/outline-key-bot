@@ -27,7 +27,9 @@ from bot_app.storage.versioning import get_data_version
 from bot_app.services.billing import (
     add_expiring_bonus_to_wallet,
     get_user_balance_breakdown,
+    refund_deduction,
     update_user_balance,
+    update_user_balance_detailed,
 )
 from bot_app.services.orders import (
     get_user_combined_purchase_records,
@@ -905,10 +907,11 @@ def purchase_plan():
             new_bal, used_bonus_days = total_bal, None
         else:
             try:
-                new_bal, used_bonus_days = update_user_balance(
+                _deduction = update_user_balance_detailed(
                     uid, -amount, allow_bonus=not is_renewal)
+                new_bal, used_bonus_days = _deduction["new_balance"], _deduction["bonus_days"]
             except RuntimeError as exc:
-                if str(exc) == "insufficient_main_balance":
+                if str(exc) in ("insufficient_main_balance", "insufficient_balance"):
                     return jsonify({
                         "success": False,
                         "error": "insufficient_balance",
@@ -1011,7 +1014,7 @@ def purchase_plan():
             # Automatic fail-safe refund (admins were never charged — no refund)
             if not is_admin_user:
                 try:
-                    update_user_balance(uid, amount)
+                    refund_deduction(uid, _deduction)
                 except RuntimeError as exc:
                     if str(exc) == "wallet_unavailable":
                         # Key was NOT minted, but the refund could not be
@@ -1204,12 +1207,9 @@ def upload_topup_slip():
             "ပုံကို သေချာ စစ်ပေးပါ။</i>"
         )
 
-    if tx_ref:
-        # Bot Update #20.1: prefer the transaction-derived Top-Up ID
-        # (same rule as the app flow); random id stays if it is taken.
-        candidate = f"#{tx_ref}"
-        if candidate not in load_all_slips():
-            slip_id = candidate
+    # Critical fix: random+unique slip id, never tx-derived.
+    from bot_app.services.slips import generate_unique_slip_id
+    slip_id = generate_unique_slip_id()
 
     admin_alert_text = (
         f"📥 <b>Mini App Top-Up Slip အသစ် ရောက်ရှိပါသည်!</b>\n\n"

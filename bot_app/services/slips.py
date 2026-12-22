@@ -2,6 +2,8 @@
 
 import json
 import os
+import secrets
+import string
 from datetime import datetime, timedelta
 
 from bot_app.timeutil import myanmar_now
@@ -109,6 +111,57 @@ def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="") -> dict |
     return None
 
 
+def generate_unique_slip_id(existing_ids=None) -> str:
+    """A random ``#XXXXXX`` slip ID that no stored slip already uses.
+
+    Slip IDs used to be ``#<tx-last-6>``, so two different payments
+    sharing their last six digits collided on one ID (and a re-used
+    receipt landed on the original slip's ID). IDs are now random
+    (``secrets``, A-Z0-9 — the display shape is unchanged) and checked
+    against the stored slips; after repeated collisions the ID grows
+    to 8, then 10 chars rather than ever re-using one.
+    """
+    taken = set(existing_ids) if existing_ids is not None else set(load_all_slips())
+    chars = string.ascii_uppercase + string.digits
+    for length in (6, 6, 6, 6, 6, 8, 8, 10):
+        candidate = "#" + "".join(secrets.choice(chars) for _ in range(length))
+        if candidate not in taken:
+            return candidate
+    # Practically unreachable; still never return a taken ID.
+    while True:
+        candidate = "#" + "".join(secrets.choice(chars) for _ in range(12))
+        if candidate not in taken:
+            return candidate
+
+
+def find_duplicate_transaction(tx_ref_full="", tx_ref="", exclude_slip_id=None,
+                               statuses=("PENDING", "APPROVED")) -> dict | None:
+    """An existing slip (any customer) for the same payment, or ``None``.
+
+    Same transaction reference — full reference when both sides have
+    one, last-6 otherwise (see ``_same_transaction``) — on a slip in
+    one of ``statuses``. Used to flag a re-used receipt at record time
+    and to block a second credit at review time: one bank transaction
+    must only ever credit one wallet once, whoever submits it. A
+    REJECTED original does not count, so a customer whose slip was
+    rejected (blurry photo, wrong amount picked) can legitimately
+    submit the same receipt again.
+    """
+    tx_ref_full = (tx_ref_full or "").strip()
+    tx_ref = (tx_ref or "").strip()
+    if not tx_ref_full and not tx_ref:
+        return None
+    wanted = {str(s).upper() for s in statuses}
+    for slip in load_all_slips().values():
+        if exclude_slip_id is not None and str(slip.get("id")) == str(exclude_slip_id):
+            continue
+        if str(slip.get("status", "")).upper() not in wanted:
+            continue
+        if _same_transaction(tx_ref_full, tx_ref, slip):
+            return slip
+    return None
+
+
 def record_slip(
     slip_id: str,
     chat_id: int | str,
@@ -126,18 +179,29 @@ def record_slip(
     extracted_tx_ref: str = "",
 ) -> dict:
     slips = load_all_slips()
+    # No ID supplied: mint a random unique one (never tx-derived).
+    if not str(slip_id or "").strip():
+        slip_id = generate_unique_slip_id(slips.keys())
+    slip_id_changed = False
     # Audit C2: never overwrite a slip that is already decided. A reused
     # slip photo (same #<tx-last-6> id) used to wipe the original APPROVED
     # record and re-queue it as PENDING for a second credit. Return the
     # existing record UNCHANGED, flagged on the returned dict only, so
     # the caller can tell the customer the slip was already processed.
     # A still-PENDING record keeps the old overwrite behaviour (a
-    # resubmission updates the queued slip).
+    # resubmission updates the queued slip) — but only for the SAME
+    # customer: a pending ID belonging to someone else is an ID
+    # collision, so this slip is recorded under a fresh unique ID
+    # (flagged ``slip_id_changed``) instead of wiping theirs.
     existing = slips.get(str(slip_id))
     if existing is not None and str(existing.get("status", "")).upper() != "PENDING":
         duplicate = dict(existing)
         duplicate["duplicate_of_existing"] = True
         return duplicate
+    if existing is not None and str(existing.get("chat_id")) != str(chat_id):
+        slip_id = generate_unique_slip_id(slips.keys())
+        slip_id_changed = True
+        existing = None
     # Bot Update #33 backstop: a NEW slip id that duplicates the same
     # customer's still-PENDING slip is not recorded — the intakes check
     # first and reply before alerting admins; this catches intake
@@ -154,6 +218,15 @@ def record_slip(
             duplicate = dict(pending_dup)
             duplicate["duplicate_pending"] = True
             return duplicate
+    # Duplicate-transaction flag: the same payment already sits on a
+    # PENDING/APPROVED slip (possibly another customer's — a re-used
+    # receipt). The slip is still recorded so an admin can see and
+    # reject it, but it is flagged here and review_slip refuses to
+    # credit it if the original was already approved.
+    tx_duplicate_of = find_duplicate_transaction(
+        tx_ref_full=extracted_tx_ref, tx_ref=extracted_tx_id,
+        exclude_slip_id=str(slip_id),
+    )
     now = myanmar_now()
     slip_record = {
         "id": str(slip_id),
@@ -187,9 +260,17 @@ def record_slip(
         # so a dashboard-side review can edit those messages too.
         "admin_messages": admin_messages or [],
         "admin_caption": admin_caption,
+        "tx_duplicate": tx_duplicate_of is not None,
+        "duplicate_of_slip_id": (
+            str(tx_duplicate_of.get("id")) if tx_duplicate_of else None
+        ),
     }
     slips[str(slip_id)] = slip_record
     save_all_slips(slips)
+    if slip_id_changed:
+        returned = dict(slip_record)
+        returned["slip_id_changed"] = True
+        return returned
     return slip_record
 
 
@@ -369,9 +450,30 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
     if lock is None and kv_configured():
         return {"success": False, "error": "service_unavailable", "code": 503}
     acquired = lock is True
+    # Per-transaction lock on APPROVE: two DIFFERENT slips carrying the
+    # same payment hold different per-slip locks, so without this both
+    # could pass the duplicate-credit check before either is marked
+    # APPROVED and credit twice. Same lock semantics as above.
+    tx_lock_key = None
+    tx_acquired = False
     try:
+        if str(action).upper() == "APPROVE":
+            peek = load_all_slips().get(str(slip_id)) or {}
+            tx_key = _tx_duplicate_key(peek)
+            if tx_key:
+                tx_lock_key = f"slip_tx_lock:{tx_key}"
+                tx_lock = redis_set_nx(tx_lock_key, 60)
+                if tx_lock is False:
+                    return {"success": False, "error": "review_in_progress",
+                            "code": 409}
+                if tx_lock is None and kv_configured():
+                    return {"success": False, "error": "service_unavailable",
+                            "code": 503}
+                tx_acquired = tx_lock is True
         return _review_slip_locked(slip_id, action, reviewed_by, reason)
     finally:
+        if tx_acquired and tx_lock_key:
+            redis_delete(tx_lock_key)
         if acquired:
             redis_delete(lock_key)
 
@@ -397,6 +499,31 @@ def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Adm
     amount = slip.get("amount", 0)
 
     if action_upper == "APPROVE":
+        # 0. Duplicate-credit guard: the same bank transaction must
+        # never credit twice. If another slip carrying this payment
+        # (full tx reference, last-6 fallback) is already APPROVED —
+        # whoever submitted it — refuse and leave this slip PENDING
+        # for the admin to reject. Approving the FIRST copy while a
+        # duplicate is still PENDING is fine; the second copy is the
+        # one blocked here.
+        already_approved = find_duplicate_transaction(
+            tx_ref_full=slip.get("extracted_tx_ref") or "",
+            tx_ref=slip.get("extracted_tx_id") or "",
+            exclude_slip_id=str(slip_id),
+            statuses=("APPROVED",),
+        )
+        if already_approved is not None:
+            return {
+                "success": False,
+                "error": "duplicate_transaction",
+                "message": (
+                    "ဒီ Transaction ကို အရင် Approve လုပ်ပြီး ငွေထည့်ပြီးသား "
+                    f"ဖြစ်ပါတယ် (Slip {already_approved.get('id')}) — "
+                    "နှစ်ခါ ငွေမထည့်ပါ။ ဒီ Slip ကို Reject လုပ်ပေးပါ။"
+                ),
+                "duplicate_of_slip_id": str(already_approved.get("id")),
+                "code": 409,
+            }
         # 1. Credit the wallet FIRST. On failure the slip stays PENDING
         # so it can be reviewed again once the wallet is back.
         try:

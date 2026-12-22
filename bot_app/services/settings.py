@@ -25,6 +25,12 @@ _SETTINGS_CACHE: dict | None = None
 _LAST_CACHE_TIME: float = 0.0
 _CACHE_TTL_SECONDS: float = 45.0
 _FALLBACK_SETTINGS: dict | None = None
+# Last settings successfully read from the backend (or just saved) in
+# this process. On a backend read ERROR this is served (flagged
+# ``_settings_error``/``_settings_stale``) instead of env defaults —
+# defaults would silently turn maintenance OFF and resurrect servers
+# the owner switched Off (e.g. SG-2) for every buy path.
+_LAST_KNOWN_GOOD: dict | None = None
 
 # KV key holding the whole settings dict when running KV-only (no Supabase).
 _KV_SETTINGS_KEY = "system_settings_data"
@@ -86,15 +92,64 @@ def _get_default_settings() -> dict:
 
 def invalidate_settings_cache(reset_fallback: bool = False):
     """Clear memory cache forcing next read to sync with Supabase or defaults."""
-    global _SETTINGS_CACHE, _LAST_CACHE_TIME, _FALLBACK_SETTINGS
+    global _SETTINGS_CACHE, _LAST_CACHE_TIME, _FALLBACK_SETTINGS, _LAST_KNOWN_GOOD
     _SETTINGS_CACHE = None
     _LAST_CACHE_TIME = 0.0
     if reset_fallback:
         _FALLBACK_SETTINGS = None
+        _LAST_KNOWN_GOOD = None
+
+
+def _remember_good(settings: dict) -> dict:
+    """Cache a successfully-read settings dict as last-known-good."""
+    global _SETTINGS_CACHE, _LAST_CACHE_TIME, _LAST_KNOWN_GOOD
+    clean = {k: v for k, v in settings.items()
+             if k not in ("_settings_error", "_settings_stale")}
+    _SETTINGS_CACHE = clean
+    _LAST_CACHE_TIME = time.time()
+    _LAST_KNOWN_GOOD = clean
+    return _SETTINGS_CACHE
+
+
+def _settings_error_result(defaults: dict) -> dict:
+    """Fail-closed result for a backend read error.
+
+    Last-known-good wins when this process has ever read (or saved)
+    real settings: it is returned flagged ``_settings_error`` +
+    ``_settings_stale`` so buy paths keep the owner's real
+    maintenance/server choices. With no last-known copy, env defaults
+    are returned for display purposes but with maintenance forced ON
+    and ``_settings_error`` set — an outage must never silently
+    re-open sales on default servers. The error result is NOT cached
+    for the TTL (``_LAST_CACHE_TIME`` stays 0) so the next read
+    retries the backend immediately.
+    """
+    global _SETTINGS_CACHE, _LAST_CACHE_TIME
+    if _LAST_KNOWN_GOOD is not None:
+        result = dict(_LAST_KNOWN_GOOD)
+        result["_settings_error"] = True
+        result["_settings_stale"] = True
+    else:
+        result = dict(defaults)
+        result["maintenance_mode"] = True
+        result["_settings_error"] = True
+        result["_settings_stale"] = False
+    _SETTINGS_CACHE = result
+    _LAST_CACHE_TIME = 0.0
+    return _SETTINGS_CACHE
 
 
 def get_system_settings(force_refresh: bool = False) -> dict:
-    """Fetch all dynamic settings from Supabase (or memory cache/defaults)."""
+    """Fetch all dynamic settings from Supabase (or memory cache/defaults).
+
+    Fail-closed on a backend read ERROR (``supabase_get`` returns None
+    for transport/HTTP errors vs ``[]`` for a genuinely empty table):
+    the last-known-good settings are served flagged
+    ``_settings_error``/``_settings_stale``, or — with no last-known
+    copy in this process — env defaults with maintenance forced ON.
+    Defaults must never silently replace real settings, or an outage
+    would turn maintenance off and resurrect Off servers (SG-2).
+    """
     global _SETTINGS_CACHE, _LAST_CACHE_TIME
 
     now = time.time()
@@ -104,6 +159,13 @@ def get_system_settings(force_refresh: bool = False) -> dict:
     defaults = _get_default_settings()
 
     if not is_supabase_configured():
+        # Supabase env present but unusable (bad URL / missing key) is
+        # a misconfiguration, not local dev: fail closed like a read
+        # error instead of serving maintenance-off defaults.
+        if ((os.environ.get("SUPABASE_URL") or os.environ.get("SUPABASE_KEY"))
+                and os.environ.get("LOCAL_SANDBOX") != "1"
+                and os.environ.get("DISABLE_REMOTE_DB") != "1"):
+            return _settings_error_result(defaults)
         # KV-only mode: settings persist in the same Redis store as everything
         # else. In local sandbox mode, fall back to SETTINGS_FILE so Admin
         # Dashboard edits survive local restarts.
@@ -116,57 +178,62 @@ def get_system_settings(force_refresh: bool = False) -> dict:
                 kv_data = None
         if isinstance(kv_data, dict) and kv_data:
             merged = {k: kv_data.get(k, defaults[k]) for k in defaults}
-            _SETTINGS_CACHE = merged
-            _LAST_CACHE_TIME = now
-            return _SETTINGS_CACHE
+            return _remember_good(merged)
         _SETTINGS_CACHE = defaults
         _LAST_CACHE_TIME = now
         return _SETTINGS_CACHE
 
     try:
         rows = supabase_get("system_settings", {"select": "*"})
-        if rows and isinstance(rows, list):
-            settings_map = {r["key"]: r["value"] for r in rows if "key" in r and "value" in r}
-            merged = {
-                "servers": settings_map.get("servers", defaults["servers"]),
-                "payment_phones": settings_map.get("payment_phones", defaults["payment_phones"]),
-                "payment_accounts": settings_map.get("payment_accounts", defaults["payment_accounts"]),
-                "required_channel": settings_map.get("required_channel", defaults["required_channel"]),
-                "ocr_api_key": settings_map.get("ocr_api_key", defaults["ocr_api_key"]),
-                "plans": settings_map.get("plans", defaults["plans"]),
-                "points": settings_map.get("points", defaults["points"]),
-                "next_server_id": settings_map.get("next_server_id", defaults["next_server_id"]),
-                "maintenance_mode": settings_map.get("maintenance_mode", defaults["maintenance_mode"]),
-                "server_alert_enabled": settings_map.get("server_alert_enabled", defaults["server_alert_enabled"]),
-                "payment_qr": settings_map.get("payment_qr", defaults["payment_qr"]),
-                "vps_costs": settings_map.get("vps_costs", defaults["vps_costs"]),
-                "maintenance_message": settings_map.get("maintenance_message", defaults["maintenance_message"]),
-            }
-            _SETTINGS_CACHE = merged
-            _LAST_CACHE_TIME = now
-            return _SETTINGS_CACHE
-        elif rows == []:
-            # Seed initial defaults to Supabase so table is populated
-            seed_rows = [
-                {"key": k, "value": v, "description": f"Initial {k} config", "updated_by": "System"}
-                for k, v in defaults.items()
-            ]
-            supabase_upsert("system_settings", seed_rows, on_conflict="key")
-            _SETTINGS_CACHE = defaults
-            _LAST_CACHE_TIME = now
-            return _SETTINGS_CACHE
     except Exception:
-        pass
-
-    _SETTINGS_CACHE = defaults
-    _LAST_CACHE_TIME = now
-    return _SETTINGS_CACHE
+        return _settings_error_result(defaults)
+    if rows is None or not isinstance(rows, list):
+        # None = transport/HTTP error in supabase_get; [] below is the
+        # genuinely-empty table. Only the latter may seed defaults.
+        return _settings_error_result(defaults)
+    if rows:
+        settings_map = {r["key"]: r["value"] for r in rows
+                        if isinstance(r, dict) and "key" in r and "value" in r}
+        if not settings_map:
+            return _settings_error_result(defaults)
+        merged = {
+            "servers": settings_map.get("servers", defaults["servers"]),
+            "payment_phones": settings_map.get("payment_phones", defaults["payment_phones"]),
+            "payment_accounts": settings_map.get("payment_accounts", defaults["payment_accounts"]),
+            "required_channel": settings_map.get("required_channel", defaults["required_channel"]),
+            "ocr_api_key": settings_map.get("ocr_api_key", defaults["ocr_api_key"]),
+            "plans": settings_map.get("plans", defaults["plans"]),
+            "points": settings_map.get("points", defaults["points"]),
+            "next_server_id": settings_map.get("next_server_id", defaults["next_server_id"]),
+            "maintenance_mode": settings_map.get("maintenance_mode", defaults["maintenance_mode"]),
+            "server_alert_enabled": settings_map.get("server_alert_enabled", defaults["server_alert_enabled"]),
+            "payment_qr": settings_map.get("payment_qr", defaults["payment_qr"]),
+            "vps_costs": settings_map.get("vps_costs", defaults["vps_costs"]),
+            "maintenance_message": settings_map.get("maintenance_message", defaults["maintenance_message"]),
+        }
+        return _remember_good(merged)
+    # rows == []: genuinely empty table — seed initial defaults so the
+    # table is populated. This is first-boot, not an outage.
+    seed_rows = [
+        {"key": k, "value": v, "description": f"Initial {k} config", "updated_by": "System"}
+        for k, v in defaults.items()
+    ]
+    supabase_upsert("system_settings", seed_rows, on_conflict="key")
+    return _remember_good(defaults)
 
 
 def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
-    """Save updated configurations to Supabase and invalidate cache."""
+    """Save updated configurations to Supabase and invalidate cache.
+
+    Raises ``RuntimeError("settings_unavailable")`` when the current
+    settings could not be read from the backend: merging into
+    stale/default values and writing the whole set back would clobber
+    the owner's real servers/plans/maintenance choices.
+    """
     now_str = myanmar_now().strftime("%Y-%m-%d %H:%M:%S")
     current = get_system_settings()
+    if current.get("_settings_error"):
+        raise RuntimeError("settings_unavailable")
 
     # Merge incoming keys
     servers = new_settings.get("servers", current.get("servers"))
@@ -232,6 +299,9 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
             except Exception:
                 pass
 
+    # The just-saved values are last-known-good even if the refresh
+    # read below hits a transient backend error.
+    _remember_good(dict(_FALLBACK_SETTINGS))
     invalidate_settings_cache()
     return get_system_settings(force_refresh=True)
 
@@ -267,18 +337,27 @@ def test_outline_server(api_url: str) -> dict:
 
 
 def maintenance_status():
-    """(enabled, message) for maintenance mode; fail open.
+    """(enabled, message) for maintenance mode; fail CLOSED.
 
     Force-refresh: the 45 s in-memory cache is per Vercel instance, so a
     toggle saved on one instance stayed invisible to buy requests landing
     on another (owner 2026-12-22: ON but keys still buyable). Buy paths
     are low-frequency, so a fresh settings read there is cheap.
+
+    On a backend read error with no last-known settings in this
+    process, maintenance reports ON — an outage must not silently
+    re-open sales (the defaults would also resurrect Off servers).
+    With last-known settings, their real maintenance value is used.
     """
+    default_message = "🔧 ခဏတာ ပြင်ဆင်နေပါတယ် — မကြာခင် ပြန်ဝယ်လို့ရပါမယ်။"
     try:
         s = get_system_settings(force_refresh=True)
-        return bool(s.get("maintenance_mode")), str(s.get("maintenance_message") or "🔧 ခဏတာ ပြင်ဆင်နေပါတယ်။")
     except Exception:
-        return False, ""
+        return True, default_message
+    message = str(s.get("maintenance_message") or default_message)
+    if s.get("_settings_error") and not s.get("_settings_stale"):
+        return True, message
+    return bool(s.get("maintenance_mode")), message
 
 
 def maintenance_block_message(chat_id):

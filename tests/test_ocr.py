@@ -74,7 +74,7 @@ def test_kpay_15_digit_statement_ref():
 def test_extract_order_id_returns_tx_ref(monkeypatch):
     monkeypatch.setattr(ocr, "parse_slip_ocr", lambda fp: "Transaction ID: 123456789012")
     order_id, tx = extract_order_id_and_tx("photos/x.jpg")
-    assert order_id == "#789012"
+    assert order_id.startswith("#") and len(order_id)==7 and order_id != "#789012"  # random, never tx-derived
     assert tx == "789012"
 
 

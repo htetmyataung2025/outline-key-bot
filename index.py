@@ -156,7 +156,8 @@ def main() -> None:
         if args.webhook_url:
             try:
                 bot.remove_webhook()
-                bot.set_webhook(url=args.webhook_url.rstrip("/"))
+                bot.set_webhook(url=args.webhook_url.rstrip("/"),
+                            secret_token=(os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip() or None))
                 print(f"✅ Webhook set: {args.webhook_url.rstrip('/')}")
             except Exception as e:
                 print(f"⚠️ setWebhook မအောင်မြင်ပါ: {e}")

@@ -214,7 +214,7 @@ def test_app_intake_blocks_resubmission(client, isolated_state, mock_bot, monkey
     assert data["success"] is False
     assert data["error"] == "duplicate_pending"
     assert "စစ်ဆေးနေဆဲ" in data["message"]
-    assert data["slip_id"] == "#181406"
+    assert data["slip_id"] == first.get_json()["slip_id"]  # random unique id
     assert len(load_all_slips()) == 1
     # Admin alert went out once per admin, not for the duplicate.
     assert len(mock_bot.calls["send_photo"]) == 2
@@ -224,8 +224,9 @@ def test_app_intake_allows_after_approval(client, isolated_state, mock_bot, monk
     monkeypatch.setattr(
         ra, "extract_amount_and_tx_from_bytes", lambda b: ("181406", 3000, True)
     )
-    assert _app_post(client, 555000791).status_code == 200
-    review_slip("#181406", "APPROVE", reviewed_by=ADMIN_ID)
+    _first = _app_post(client, 555000791)
+    assert _first.status_code == 200
+    review_slip(_first.get_json()["slip_id"], "APPROVE", reviewed_by=ADMIN_ID)
     # A genuine second top-up of the same amount flows once the first
     # slip is decided.
     monkeypatch.setattr(

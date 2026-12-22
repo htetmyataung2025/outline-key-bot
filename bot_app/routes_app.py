@@ -909,7 +909,9 @@ from bot_app.services.app_notify import (
     mark_app_notifications_read,
     push_app_notification,
 )
-from bot_app.services.billing import get_user_balance, update_user_balance
+from bot_app.services.billing import (get_user_balance, refund_deduction,
+                                      update_user_balance,
+                                      update_user_balance_detailed)
 from bot_app.services.orders import (
     load_orders,
     load_sales_history,
@@ -940,8 +942,131 @@ def _is_admin(chat_id) -> bool:
     return str(chat_id) in [str(a) for a in ADMIN_CHAT_IDS]
 
 
+# --- idempotency pre-reserve -------------------------------------------------
+# The idempotency record used to be written only AFTER a buy/topup/redeem
+# succeeded, so two concurrent retries with the same key could both pass
+# the replay check and both process (double charge / double slip /
+# double points key) — the per-user locks narrowed but did not close
+# that window (lock TTL expiry, lock-busy 409s the app retries). Now the
+# key is reserved BEFORE processing with a short-lived "pending" marker
+# (atomic redis_set_nx on the same record key):
+#   * replay while pending  -> 409 in-progress, never re-processed;
+#   * success               -> the impl overwrites the marker with the
+#                              result record, replayed as before;
+#   * definitive failure    -> the marker is cleared, so a retry with
+#                              the same key is allowed;
+#   * crash mid-processing  -> the marker expires after the TTL below.
+# A completed record already present is left alone (replay / M11
+# mismatch handling stays in the impl); an expired record is replaced
+# by the reservation. Lock semantics match _lock_status: None with KV
+# configured fails closed (503), None without KV (dev/tests) proceeds
+# unreserved.
+_IDEM_PENDING_TTL_S = 300
+
+
+def _idem_reserve(record_key):
+    """Reserve ``record_key`` for processing.
+
+    Returns ``"reserved"`` (we hold the pending marker),
+    ``"existing"`` (a completed record is already there — the impl
+    decides replay vs new), ``"pending"`` (another request with this
+    key is in flight), ``"unavailable"`` (KV configured but the lock
+    service is down), or ``"unreserved"`` (no KV backend: dev/tests).
+    """
+    for _attempt in range(2):
+        prior = redis_get(record_key)
+        if isinstance(prior, dict):
+            expires_at = prior.get("_idem_expires_at")
+            try:
+                expired = expires_at is not None and int(time.time()) > int(expires_at)
+            except (TypeError, ValueError):
+                expired = False
+            if expired:
+                # Stale pending marker / expired result: clear it and
+                # race for the reservation like a fresh key.
+                redis_delete(record_key)
+            elif prior.get("_idem_status") == "pending":
+                return "pending"
+            else:
+                return "existing"
+        marker = {
+            "_idem_status": "pending",
+            "_idem_expires_at": int(time.time()) + _IDEM_PENDING_TTL_S,
+        }
+        reserved = redis_set_nx(record_key, _IDEM_PENDING_TTL_S, marker)
+        if reserved is True:
+            return "reserved"
+        if reserved is None:
+            return "unavailable" if kv_configured() else "unreserved"
+        # False: someone else holds the record. Loop once to re-read it
+        # (pending vs completed vs expired); if it still cannot be read
+        # (20 s read cache), treat it as in-flight — never re-process.
+    prior = redis_get(record_key)
+    if isinstance(prior, dict) and prior.get("_idem_status") != "pending":
+        return "existing"
+    return "pending"
+
+
+def _idem_response_succeeded(response) -> bool:
+    """True when an impl response is the stored-success shape."""
+    resp = response[0] if isinstance(response, tuple) else response
+    try:
+        body = resp.get_json(silent=True)
+    except Exception:
+        body = None
+    return isinstance(body, dict) and (
+        body.get("status") == "ok" or body.get("success") is True)
+
+
+def _run_idempotent(record_prefix, pending_error, error_fields, impl):
+    """Run ``impl`` under an idempotency pre-reservation (see above).
+
+    Requests without a usable idempotency key or auth are passed
+    straight through so the impl returns its usual validation errors.
+    """
+    body = request.get_json(silent=True) or {}
+    idem = str(body.get("idempotency_key") or "").strip()
+    chat_id = _bearer_chat_id() if idem and len(idem) <= 64 else None
+    if not chat_id:
+        return impl()
+    record_key = f"{record_prefix}:{chat_id}:{idem}"
+    state = _idem_reserve(record_key)
+    if state == "pending":
+        return jsonify({
+            **error_fields,
+            "error": pending_error,
+            "idempotency_pending": True,
+            "message": "Request is already being processed — please retry in a moment.",
+            "retry_after_seconds": 5,
+        }), 409
+    if state == "unavailable":
+        return jsonify({
+            **error_fields,
+            "error": "service_unavailable",
+            "message": "Service is temporarily unavailable — please try again.",
+        }), 503
+    try:
+        response = impl()
+    except Exception:
+        if state == "reserved":
+            redis_delete(record_key)
+        raise
+    if state == "reserved" and not _idem_response_succeeded(response):
+        # Definitive failure (incl. the buy "choose" prompt): clear the
+        # reservation so the same key may be retried. Unconditional
+        # delete — we own the marker, and the impl only overwrites it
+        # on success; a read-back could hit the 20 s KV read cache.
+        redis_delete(record_key)
+    return response
+
+
 @app_bp.route("/topup", methods=["POST"])
 def app_topup():
+    return _run_idempotent(
+        "app_topup", "topup_in_progress", {"success": False}, _app_topup_impl)
+
+
+def _app_topup_impl():
     """Submit a payment slip from the app into the admin review queue."""
     if _rate_limited(_client_bucket("topup"), 10):
         return _rate_limit_response()
@@ -1038,16 +1163,10 @@ def app_topup():
             "ပုံကို သေချာ စစ်ပေးပါ။</i>"
         )
 
-    slip_id = "".join(_random.choices(_string.ascii_uppercase + _string.digits, k=8))
-    if tx_ref:
-        # Bot Update #20.1: like the Telegram-bot flow, prefer the id
-        # derived from the slip's transaction reference so the admin can
-        # match the alert to the receipt at a glance. The random id stays
-        # when the derived one is already taken — a record is never
-        # overwritten.
-        candidate = f"#{tx_ref}"
-        if candidate not in load_all_slips():
-            slip_id = candidate
+    # Critical fix: slip ids are random+unique, never tx-derived (a
+    # tx-last-6 id collides across customers and overwrites pending slips).
+    from bot_app.services.slips import generate_unique_slip_id
+    slip_id = generate_unique_slip_id()
     admin_alert_text = (
         f"📥 <b>H&E VPN App Top-Up Slip အသစ် ရောက်ရှိပါသည်!</b>\n\n"
         f"🧾 <b>Top-Up ID:</b> <code>{slip_id}</code>\n"
@@ -1232,6 +1351,11 @@ def _idem_replay(prior, plan_code, server_num, amount):
 
 @app_bp.route("/buy", methods=["POST"])
 def app_buy():
+    return _run_idempotent(
+        "app_buy", "purchase_in_progress", {}, _app_buy_impl)
+
+
+def _app_buy_impl():
     """Buy a plan with the wallet; returns the new key for instant saving."""
     if _rate_limited(_client_bucket("buy"), 30):
         return _rate_limit_response()
@@ -1400,10 +1524,11 @@ def app_buy():
 
         order_id = _unique_order_id()
         try:
-            new_bal, used_bonus_days = update_user_balance(
+            _deduction = update_user_balance_detailed(
                 chat_id, -amount, allow_bonus=(is_admin or not is_renewal))
+            new_bal, used_bonus_days = _deduction["new_balance"], _deduction["bonus_days"]
         except RuntimeError as exc:
-            if str(exc) == "insufficient_main_balance":
+            if str(exc) in ("insufficient_main_balance", "insufficient_balance"):
                 return jsonify({
                     "error": "insufficient_balance",
                     "message": "လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။",
@@ -1434,7 +1559,7 @@ def app_buy():
 
         if not vpn_key:
             try:
-                update_user_balance(chat_id, amount)  # refund, as the bot does
+                refund_deduction(chat_id, _deduction)  # exact main+bonus refund
             except RuntimeError as exc:
                 if str(exc) == "wallet_unavailable":
                     # Key was NOT minted, but the refund could not be
@@ -1555,6 +1680,12 @@ def app_points_claim():
 
 @app_bp.route("/points/redeem", methods=["POST"])
 def app_points_redeem():
+    return _run_idempotent(
+        "app_redeem", "redeem_in_progress", {"ok": False},
+        _app_points_redeem_impl)
+
+
+def _app_points_redeem_impl():
     """Redeem points for a Starter key on the customer's chosen server.
 
     Mirrors ``handlers/points.py``: deduct via ``redeem_starter`` (gate:
@@ -2068,6 +2199,7 @@ def app_support_agent_promo_key():
         "cap_reached": 409,
         "busy": 409,
         "key_creation_failed": 502,
+        "no_server_available": 503,
     }.get(res.get("error"), 400)
     return jsonify(res), status
 

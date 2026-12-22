@@ -255,7 +255,8 @@ def test_photo_handler_records_admin_message_ids(mock_bot, isolated_state, monke
     )
     topup.handle_photo_messages(message)
 
-    slip = get_slip_by_id("#777001")
+    from bot_app.services.slips import load_all_slips
+    slip = next(iter(load_all_slips().values()))
     assert slip is not None
     assert slip["admin_caption"] and "Top-Up Request" in slip["admin_caption"]
     assert [str(m["chat_id"]) for m in slip["admin_messages"]] == [str(ADMIN_ID), str(ADMIN_ID_2)]

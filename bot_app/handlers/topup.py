@@ -214,8 +214,10 @@ def _unique_slip_id(candidate):
     random 8-character id when that id is already taken — a record is
     never overwritten (audit C2).
     """
-    if candidate and str(candidate) not in load_all_slips():
-        return str(candidate)
+    # Critical fix: never keep a tx-derived candidate id (collides
+    # across customers); always mint a random unique id.
+    from bot_app.services.slips import generate_unique_slip_id
+    return generate_unique_slip_id()
     chars = string.ascii_uppercase + string.digits
     slips = load_all_slips()
     while True:

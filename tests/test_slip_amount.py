@@ -112,7 +112,7 @@ def test_extract_slip_facts_single_ocr_pass(monkeypatch):
     assert calls == ["photos/slip.jpg"]
     assert tx == "157230"  # last 6 of the receipt's transaction reference
     assert tx_ref == "01004342000400157230"  # the FULL reference (audit M5)
-    assert order_id == "#157230"
+    assert order_id.startswith("#") and len(order_id)==7 and order_id != "#157230"
     assert amount == 4000
     assert probable is True
 
@@ -139,9 +139,9 @@ def test_app_topup_autofills_amount_from_slip(client, isolated_state, mock_bot, 
     assert data["amount"] == 5000
     assert data["amount_corrected"] is True
     assert data["ocr_amount"] == 5000
-    # Bot Update #20.1: the Top-Up ID comes from the slip's transaction
-    # reference, like the Telegram-bot flow — not a random string.
-    assert data["slip_id"] == "#001572"
+    # Critical fix: Top-Up ID is random+unique, never tx-derived.
+    assert data["slip_id"].startswith("#") and len(data["slip_id"]) == 7
+    assert data["slip_id"] != "#001572"
 
     slips = load_all_slips()
     assert len(slips) == 1
@@ -160,7 +160,7 @@ def test_app_topup_id_collision_falls_back_to_random(client, isolated_state, moc
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["slip_id"] != "#001572"
-    assert len(data["slip_id"]) == 8
+    assert len(data["slip_id"]) == 7
     # Both records survive — the new slip never overwrites the old one.
     assert len(load_all_slips()) == 2
 
@@ -197,7 +197,7 @@ def test_miniapp_topup_autofills_amount_from_slip(client, isolated_state, mock_b
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["amount"] == 5000
-    assert data["slip_id"] == "#778899"
+    assert data["slip_id"].startswith("#") and data["slip_id"] != "#778899"
 
     slip = next(iter(load_all_slips().values()))
     assert slip["amount"] == 5000

@@ -523,3 +523,48 @@ def reminder_cron_secret() -> str:
     return os.environ.get("REMINDER_CRON_SECRET", "").strip()
 
 
+# --- Webhook / Vercel-cron secrets (two-stage rollout) ----------------------
+# All three are read at call time, like ``reminder_cron_secret`` above, so a
+# value added on Vercel after import (or monkeypatched in tests) is honoured.
+#
+# TELEGRAM_WEBHOOK_SECRET: when set, ``ensure_webhook`` registers it with
+# Telegram via setWebhook(secret_token=...) and Telegram then sends it back
+# on every update as the X-Telegram-Bot-Api-Secret-Token header. A header
+# that is present must match (hmac) or the update is rejected 403. A
+# *missing* header is still accepted until enforcement is switched on —
+# otherwise the window between setting the env var and the next cron
+# re-registering the webhook (Telegram not sending the header yet) would
+# 403 every real update.
+#
+# TELEGRAM_WEBHOOK_SECRET_ENFORCE=1: stage two. Only flip this AFTER the
+# webhook has been re-registered with the secret (next daily cron, or a
+# manual authenticated /cron-check ping) and updates are arriving with the
+# header. From then on a missing header is also 403. Unset/anything else
+# (including a typo) means not enforced, so a bad value can never take the
+# bot deaf; ENFORCE without a secret is a no-op for the same reason.
+#
+# CRON_SECRET: when set, Vercel automatically sends
+# ``Authorization: Bearer $CRON_SECRET`` on cron invocations, and the cron
+# branch then requires that bearer on top of the cron user-agent/header
+# (the user-agent alone is spoofable by anyone). Unset keeps the legacy
+# user-agent-only behaviour, so deploying this code before setting the env
+# var changes nothing live.
+
+
+def telegram_webhook_secret() -> str:
+    """Secret token registered with Telegram's setWebhook ('' = disabled)."""
+    return os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+
+
+def telegram_webhook_secret_enforced() -> bool:
+    """True only for an explicit opt-in value (1/true/yes/on)."""
+    return os.environ.get("TELEGRAM_WEBHOOK_SECRET_ENFORCE", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def cron_secret() -> str:
+    """Vercel cron bearer secret ('' = legacy user-agent-only cron auth)."""
+    return os.environ.get("CRON_SECRET", "").strip()
+
+

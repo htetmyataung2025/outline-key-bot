@@ -7,8 +7,10 @@ from bot_app.extensions import bot
 from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.helpers.deeplink import get_key_delivery_markup
 from bot_app.services.outline import (_parse_expiry_from_name, create_outline_key,
-                                      get_server_label, resolve_server_api_url)
+                                      get_enabled_servers, get_server_label,
+                                      resolve_server_api_url)
 from bot_app.services.registry import load_persistent_keys
+from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
 from bot_app.timeutil import myanmar_now
 from bot_app.utils import extract_chat_id_from_key_name
 
@@ -18,8 +20,52 @@ def _reject_replace(call, message):
     bot.answer_callback_query(call.id, message, show_alert=True)
 
 
+# Atomic replacement claim: one old key can be replaced by exactly one
+# admin. The claim is held for an hour after a successful mint (the old
+# key is deleted by then, so a second approval must never mint again)
+# and released on every non-mint outcome so a failed attempt can be
+# retried. The in-memory callback guard alone could not do this: each
+# admin gets their own alert message (different message_id) and
+# serverless instances share no memory.
+_REPLACE_CLAIM_TTL_S = 3600
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith("replace_"))
 def handle_admin_replace_callback(call):
+    parts = str(call.data or "").split("_")
+    is_approve = len(parts) >= 5 and parts[1] != "reject"
+    is_admin = str(call.message.chat.id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    if not (is_approve and is_admin):
+        _handle_admin_replace_callback_inner(call)
+        return
+    old_server_num, old_key_id = parts[2], parts[3]
+    claim_key = f"replace_claim:{old_server_num}:{old_key_id}"
+    claim = redis_set_nx(claim_key, _REPLACE_CLAIM_TTL_S)
+    if claim is False:
+        bot.answer_callback_query(
+            call.id,
+            "⏳ ဒီ Key ကို Admin တစ်ယောက် လဲလှယ်နေဆဲ / လဲပြီးသား ဖြစ်ပါတယ် — ထပ်မထုတ်ပါ။",
+            show_alert=True,
+        )
+        return
+    if claim is None and kv_configured():
+        bot.answer_callback_query(
+            call.id,
+            "❌ Service ယာယီ မရပါ — Key အသစ် မထုတ်ထားပါ။ ခဏနေမှ ထပ်ကြိုးစားပါ။",
+            show_alert=True,
+        )
+        return
+    minted = False
+    try:
+        minted = bool(_handle_admin_replace_callback_inner(call))
+    finally:
+        if claim is True and not minted:
+            redis_delete(claim_key)
+
+
+def _handle_admin_replace_callback_inner(call):
+    """Approve/reject one replacement. Returns True iff a new key was
+    minted (the claim wrapper then keeps the claim held)."""
     bot.answer_callback_query(call.id)
     lock_key = f"repl_{call.message.message_id}_{call.data}"
     if is_callback_processed(lock_key):
@@ -58,6 +104,20 @@ def handle_admin_replace_callback(call):
     # recompute. The approval-time value comes from live metrics below.
     callback_rem_gb = float(parts[5])
     exp_date = parts[6]
+
+    # Target server must be On (Bot Update #57): a replacement mints a
+    # NEW key, so it must never land on an Off/unknown server. An empty
+    # enabled list means no servers are configured in Settings at all
+    # (env-only / test setups) — create_outline_key then decides by
+    # whether the server resolves; a configured fleet is enforced.
+    enabled_ids = {str(s.get("id")) for s in get_enabled_servers()}
+    if enabled_ids and str(new_server_num) not in enabled_ids:
+        _reject_replace(
+            call,
+            "❌ ရွေးထားတဲ့ Server က ပိတ်ထားပါတယ် (Off) — အဲ့ Server ပေါ် Key အသစ် မထုတ်ပါ။ "
+            "Key အဟောင်း မထိထားပါ။",
+        )
+        return False
 
     # Audit H10: the expiry must parse as a real date BEFORE anything is
     # created. An unparseable value ("မသိရှိပါ", garbage, a hard-coded stale
@@ -155,6 +215,7 @@ def handle_admin_replace_callback(call):
         )
         return
 
+    minted = False
     try:
         chat_info = bot.get_chat(target_chat_id)
         user_first = chat_info.first_name if chat_info.first_name else ""
@@ -175,7 +236,8 @@ def handle_admin_replace_callback(call):
                 call,
                 "❌ Key အသစ် ထုတ်မရပါ (server error) — လဲလှယ်မှု မအောင်မြင်ပါ။ Key အဟောင်း မထိထားပါ။",
             )
-            return
+            return False
+        minted = True
 
         # Delete the old key and VERIFY the delete status — never silent.
         delete_failed = False
@@ -232,6 +294,7 @@ def handle_admin_replace_callback(call):
             pass
     except Exception as e:
         bot.answer_callback_query(call.id, f"❌ Error: {str(e)}", show_alert=True)
+    return minted
 
 # ----------------- MAIN MESSAGE DISPATCHER -----------------
 

@@ -92,8 +92,12 @@ def cmd_check(token, url):
 
 def cmd_set(token, url):
     # allowed_updates=[] means Telegram default = all update types.
-    ok, result = api_call(token, "setWebhook",
-                          {"url": url, "allowed_updates": "[]"})
+    import os
+    payload = {"url": url, "allowed_updates": "[]"}
+    _secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    if _secret:
+        payload["secret_token"] = _secret
+    ok, result = api_call(token, "setWebhook", payload)
     if not ok:
         print(f"FAIL: {result}")
         return 1

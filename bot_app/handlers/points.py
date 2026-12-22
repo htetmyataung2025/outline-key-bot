@@ -12,7 +12,7 @@ import string
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telebot.apihelper import ApiTelegramException
 
-from bot_app.config import PLANS, points_enabled, points_settings
+from bot_app.config import PLANS, is_admin, points_enabled, points_settings
 from bot_app.extensions import bot
 from bot_app.handlers.common import send_force_join_message
 from bot_app.helpers.callback_guard import is_callback_processed
@@ -28,6 +28,8 @@ from bot_app.services.points import (
     get_points, redeem_starter, refund_starter, try_claim,
 )
 from bot_app.services.profiles import touch_user
+from bot_app.services.stock import record_stock_sale, stock_available, stock_out_message
+from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
 from bot_app.utils import is_user_subscribed
 
 _STARTER_VALID_DAYS = 30
@@ -191,6 +193,9 @@ def handle_points_redeem_confirm(call):
         f"👇 Key ထုတ်မည့် Server ကို ရွေးပါ:"
     )
     markup = InlineKeyboardMarkup()
+    if not get_enabled_servers():
+        markup.row(InlineKeyboardButton(
+            "❌ Server မရနိုင်သေးပါ", callback_data="points_view"))
     for srv in get_enabled_servers():
         sid = str(srv.get("id"))
         markup.row(InlineKeyboardButton(
@@ -221,14 +226,76 @@ def handle_points_redeem_do(call):
         send_force_join_message(chat_id)
         return
 
-    # One redemption per tap: guard the deduction against a double-fire.
-    lock_key = f"points_redeem_{call.message.message_id}_{chat_id}"
-    if is_callback_processed(lock_key):
+    # Enabled-server validation (mirrors app /points/redeem): a
+    # disabled/unknown server must NEVER silently fall back to SG-1 —
+    # the customer picked a server, and SG-1 may be Off/full. The
+    # no-suffix legacy callback defaults to "1" but is validated the
+    # same way. Only in dev/tests (no KV backend, enabled servers
+    # unknowable) does an empty enabled list not block the flow.
+    server_id = call.data.split(":", 1)[1] if ":" in call.data else "1"
+    enabled_ids = {str(s.get("id")) for s in get_enabled_servers()}
+    if server_id not in enabled_ids and (enabled_ids or kv_configured()):
+        bot.answer_callback_query(
+            call.id,
+            "❌ ရွေးထားသော Server မရနိုင်တော့ပါ — တခြား Server ရွေးပါ။",
+            show_alert=True)
+        _refresh_panel(chat_id, call.message.message_id)
         return
 
-    server_id = call.data.split(":", 1)[1] if ":" in call.data else "1"
-    if server_id not in {str(s.get("id")) for s in get_enabled_servers()}:
-        server_id = "1"
+    plan = PLANS.get("starter") or {"name": "Starter Plan", "data": "25 GB", "bytes": 25 * 1000**3}
+
+    # Monthly stock cap (mirrors app /points/redeem): JP/US points keys
+    # count toward the 2,500 GB/month cap. The per-server stock lock is
+    # acquired BEFORE the cap check and held until after
+    # record_stock_sale(), so two redeemers cannot both pass the cap.
+    # Admins are exempt and uncounted, as in every buy channel.
+    admin = False
+    try:
+        admin = bool(is_admin(chat_id))
+    except Exception:
+        admin = False
+    stock_lock = None
+    stock_key = f"stock_lock:{server_id}"
+    if not admin:
+        stock_lock = redis_set_nx(stock_key, 120)
+        if stock_lock is False:
+            bot.answer_callback_query(
+                call.id, "⏳ Stock စစ်နေပါတယ် — ခဏစောင့်ပြီး ထပ်ကြိုးစားပါ။",
+                show_alert=True)
+            return
+        if stock_lock is None and kv_configured():
+            bot.answer_callback_query(
+                call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။",
+                show_alert=True)
+            return
+        if not stock_available(server_id, plan):
+            if stock_lock is True:
+                redis_delete(stock_key)
+            bot.answer_callback_query(
+                call.id, stock_out_message(server_id), show_alert=True)
+            _refresh_panel(chat_id, call.message.message_id)
+            return
+    # One redemption per tap: guard the deduction against a double-fire.
+    # Checked only once validation/stock pass, so a refused tap does not
+    # burn the guard and trap the refreshed panel.
+    lock_key = f"points_redeem_{call.message.message_id}_{chat_id}"
+    if is_callback_processed(lock_key):
+        if stock_lock is True:
+            redis_delete(stock_key)
+        return
+    try:
+        _redeem_do_after_checks(call, chat_id, server_id, plan, admin)
+    finally:
+        if stock_lock is True:
+            redis_delete(stock_key)
+
+
+def _redeem_do_after_checks(call, chat_id, server_id, plan, admin):
+    """Deduct points, mint the Starter key, refund points on failure.
+
+    Runs under the caller's per-server stock lock (non-admin), which
+    is released only after record_stock_sale() below.
+    """
     res = redeem_starter(chat_id)
     if not res.get("ok"):
         reason = {
@@ -242,7 +309,6 @@ def handle_points_redeem_do(call):
     # Points already deducted — now mint the Starter key; refund on any failure.
     order_id = "PTS-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
     user_name = _display_name(chat_id)
-    plan = PLANS.get("starter") or {"name": "Starter Plan", "data": "25 GB", "bytes": 25 * 1000**3}
     vpn_key = key_name = expire_date = None
     try:
         vpn_key, key_name, expire_date = create_outline_key(
@@ -268,6 +334,8 @@ def handle_points_redeem_do(call):
         disp_gb=plan.get("data", "25 GB"), months_count=1, price_str="0 Ks (Points)",
         server_num=server_id, expire_date=expire_date, vpn_key=vpn_key,
     )
+    if not admin:
+        record_stock_sale(server_id, plan)
     save_key_mapping(user_name.strip().lower(), chat_id)
 
     success_text = (

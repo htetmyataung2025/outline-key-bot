@@ -15,8 +15,11 @@ created successfully, and only for non-admin sales (admin purchases
 are exempt and uncounted, mirroring the promo-cap rule in #18.1).
 Renewals count (they sell another month of quota); key replacements
 do not (the same quota moves server — they never pass through the buy
-flows anyway). Points redemption and promo keys are unaffected: they
-mint on Server 1 / Server 2, which are uncapped.
+flows anyway). Points redemption counts too, in every channel (bot,
+app, Mini App): the customer chooses the server, so a JP/US points
+key consumes capped stock exactly like a paid Starter. Promo keys
+mint on the first enabled server (preferring Server 1) and are not
+stock-checked.
 
 Caps come from the system settings key ``server_stock_gb``
 (e.g. ``{"3": 2500, "4": 2500}``) when present, else the defaults

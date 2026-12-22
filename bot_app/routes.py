@@ -30,8 +30,9 @@ from bot_app.icon_assets import (
 
 from bot_app.config import (
     MY_PAYMENT_PHONES, OCR_API_KEY, REQUIRED_CHANNEL, TELEGRAM_TOKEN,
-    admin_chat_ids, admin_env_sources, admin_ids_masked, is_telegram_configured,
-    outline_api_urls, reminder_cron_secret,
+    admin_chat_ids, admin_env_sources, admin_ids_masked, cron_secret,
+    is_telegram_configured, outline_api_urls, reminder_cron_secret,
+    telegram_webhook_secret, telegram_webhook_secret_enforced,
 )
 from bot_app.extensions import bot
 from bot_app.extensions import flask_app as app
@@ -47,6 +48,45 @@ def diag_key():
     return hashlib.sha256((TELEGRAM_TOKEN or "").encode()).hexdigest()[:16]
 
 
+def _secret_matches(provided, secret):
+    """Constant-time secret compare (bytes, so non-ASCII input can't raise)."""
+    if not provided or not secret:
+        return False
+    return hmac.compare_digest(str(provided).encode("utf-8"),
+                               str(secret).encode("utf-8"))
+
+
+def _bearer_matches(secret):
+    """True when ``Authorization: Bearer <secret>`` matches (hmac)."""
+    auth = request.headers.get("Authorization", "")
+    scheme, _, provided = auth.partition(" ")
+    if scheme.lower() != "bearer" or not provided:
+        return False
+    return _secret_matches(provided.strip(), secret)
+
+
+def _webhook_secret_ok():
+    """Verify Telegram's secret-token header (two-stage rollout).
+
+    - ``TELEGRAM_WEBHOOK_SECRET`` unset: allow (legacy behaviour; deploying
+      this code before setting the env var changes nothing live).
+    - Secret set, header present: must match (hmac), else reject. This
+      already blocks forged updates that guess a wrong token.
+    - Secret set, header missing: allow UNTIL
+      ``TELEGRAM_WEBHOOK_SECRET_ENFORCE=1``. Between setting the env var
+      and the next cron re-registering the webhook with
+      ``setWebhook(secret_token=...)``, real Telegram updates carry no
+      header yet — rejecting them would take the bot deaf. Enforce only
+      after that re-registration has happened (see config.py).
+    """
+    secret = telegram_webhook_secret()
+    if not secret:
+        return True
+    provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not provided:
+        return not telegram_webhook_secret_enforced()
+    return _secret_matches(provided, secret)
+
 
 def _process_update():
     """Parse and dispatch one Telegram update (always ACK 200)."""
@@ -61,8 +101,26 @@ def _process_update():
 
 
 def _is_cron_request():
+    """True for an authorised Vercel cron invocation.
+
+    The cron user-agent / ``x-vercel-cron`` header alone is spoofable by
+    anyone who can reach the URL, so when ``CRON_SECRET`` is set the
+    request must ALSO carry ``Authorization: Bearer $CRON_SECRET`` (Vercel
+    sends it automatically on cron invocations once the env var exists —
+    no vercel.json change needed). When ``CRON_SECRET`` is unset the
+    legacy user-agent-only behaviour is kept, so deploying this code
+    before setting the env var cannot break the nightly cron. A failed
+    check falls through to the plain health response; the cron body
+    (expiry, webhook guard, backup) simply never runs.
+    """
     ua = request.headers.get("User-Agent", "")
-    return ua.startswith(CRON_USER_AGENT) or request.headers.get("x-vercel-cron") == "1"
+    if not (ua.startswith(CRON_USER_AGENT)
+            or request.headers.get("x-vercel-cron") == "1"):
+        return False
+    secret = cron_secret()
+    if not secret:
+        return True
+    return _bearer_matches(secret)
 
 
 def _is_reminder_request():
@@ -76,10 +134,9 @@ def _is_reminder_request():
     secret = reminder_cron_secret()
     if not secret:
         return False
-    auth = request.headers.get("Authorization", "")
-    if auth == f"Bearer {secret}":
+    if _bearer_matches(secret):
         return True
-    return request.args.get("key") == secret
+    return _secret_matches(request.args.get("key", ""), secret)
 
 
 def _notify_webhook_restore(guard):
@@ -158,6 +215,11 @@ def _diag_payload():
         "webhook_url": live_webhook,
         "webhook_ok": (live_webhook.rstrip("/") == expected_webhook.rstrip("/")
                        if expected_webhook else None),
+        # Booleans only (never values): lets the owner confirm which
+        # rollout stage the live deployment is in before enforcing.
+        "webhook_secret_configured": bool(telegram_webhook_secret()),
+        "webhook_secret_enforced": telegram_webhook_secret_enforced(),
+        "cron_secret_configured": bool(cron_secret()),
     }
 
 
@@ -333,6 +395,9 @@ def entry(path=""):
         return jsonify({"error": "Admin endpoint not found"}), 404
 
     if request.method == "POST":
+        if not _webhook_secret_ok():
+            # Forged/unregistered update: reject without processing.
+            return jsonify({"error": "forbidden"}), 403
         return _process_update()
 
     # Protected self-check: GET /diag?key=<sha256(TELEGRAM_TOKEN)[:16]>

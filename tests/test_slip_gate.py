@@ -117,7 +117,7 @@ def test_bot_escape_hatch_records_unverified_slip(mock_bot, isolated_state, monk
     )
     topup.handle_slip_gate_send(call)
 
-    slip = get_slip_by_id("#RAND42")
+    slip = next(iter(load_all_slips().values()))  # id re-minted random
     assert slip is not None
     assert slip["amount"] == 2000
     assert slip["unverified_photo"] is True
