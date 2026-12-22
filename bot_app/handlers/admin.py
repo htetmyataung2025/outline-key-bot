@@ -19,7 +19,7 @@ from bot_app.services.orders import get_order_id_for_key, load_redeem_codes, sav
 from bot_app.services.registry import load_persistent_keys
 from bot_app.services.slips import record_audit_log
 from bot_app.services.states import clear_all_states, set_manual_dispatch_state
-from bot_app.storage.kv import redis_set
+from bot_app.storage.kv import clear_kv_cache, redis_set
 from bot_app.utils import bytes_to_gb, generate_random_redeem_code
 
 
@@ -317,6 +317,7 @@ def handle_admin_del_key(call):
         bot.send_message(call.message.chat.id, f"⚠️ <b>သတိပေးချက်:</b> {get_server_label(server_num)} ပေါ်မှ ID ({key_id}) ရှိသော Key ကို အပြီးတိုင် ဖျက်ရန် သေချာပါသလား?", parse_mode="HTML", reply_markup=markup)
 
     elif action == "confirm":
+        clear_kv_cache("persistent_keys_registry")  # writer load
         persistent_registry = load_persistent_keys()
         uid = f"{server_num}_{key_id}"
         if uid in persistent_registry:

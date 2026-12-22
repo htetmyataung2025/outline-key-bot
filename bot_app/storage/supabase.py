@@ -30,7 +30,11 @@ def _headers() -> dict:
         "apikey": key,
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-        "Prefer": "return=representation",
+        # return=minimal: never echo written rows back. The default
+        # representation response re-downloaded every written value
+        # (settings incl. the payment QR image) and counted against
+        # the Supabase egress quota; no caller reads the echo.
+        "Prefer": "return=minimal",
     }
 
 
@@ -59,7 +63,7 @@ def supabase_upsert(table: str, data: dict | list, on_conflict: str = "", timeou
         return None
     url, _ = get_supabase_config()
     headers = _headers()
-    headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+    headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
     params = {}
     if on_conflict:
         params["on_conflict"] = on_conflict
@@ -73,7 +77,13 @@ def supabase_upsert(table: str, data: dict | list, on_conflict: str = "", timeou
             timeout=timeout,
         )
         if 200 <= resp.status_code < 300:
-            return resp.json()
+            # return=minimal => empty body on success. Report [] (the
+            # old representation list, now empty) so callers can still
+            # tell success (list) from failure (None).
+            try:
+                return resp.json() or []
+            except Exception:
+                return []
     except Exception:
         return None
     return None

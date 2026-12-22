@@ -14,15 +14,15 @@ or break a real request.
 
 import time
 
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import redis_get, redis_get_field, redis_set
 
 _KEY = "app_versions"
 _WRITE_THROTTLE_S = 3600
 _DAY_S = 24 * 3600
 
 
-def _load() -> dict:
-    data = redis_get(_KEY)
+def _load(fresh=False) -> dict:
+    data = redis_get(_KEY, fresh=fresh)
     return data if isinstance(data, dict) else {}
 
 
@@ -32,15 +32,21 @@ def record_seen(chat_id, version, now=None) -> None:
     if not version or chat_id is None:
         return
     now = int(now if now is not None else time.time())
-    data = _load()
     key = str(chat_id)
-    entry = data.get(key)
+    # Called on every authenticated app request: check this user's
+    # entry as a slice instead of downloading every user's version
+    # record. Only an actual write loads the whole blob (fresh, so
+    # the 60 s display cache cannot overwrite newer entries).
+    ok, entry = redis_get_field(_KEY, key)
+    if not ok:
+        entry = _load().get(key)
     if (
         isinstance(entry, dict)
         and entry.get("v") == version
         and now - int(entry.get("ts") or 0) < _WRITE_THROTTLE_S
     ):
         return
+    data = _load(fresh=True)
     data[key] = {"v": version, "ts": now}
     redis_set(_KEY, data)
 

@@ -20,7 +20,18 @@ Backend: Supabase PostgREST against a ``kv_store`` table::
     expires_at TIMESTAMPTZ        -- NULL = no expiry (plain redis_set)
 
 Semantics preserved from the Redis client:
-  * 20 s in-process read cache (same TTL, same invalidation on set/delete).
+  * In-process read cache (20 s default; 60 s for the large read-mostly
+    history blobs in ``_CACHE_TTL_BY_KEY``), invalidated on set/delete.
+    Writers of those blobs clear the cache before loading to mutate
+    (or load with ``fresh=True``) so a longer display cache can never
+    make a read-modify-write overwrite newer records.
+  * Writes ask PostgREST for ``return=minimal``: echoing the stored
+    value back (``return=representation``) re-downloaded the whole
+    blob on every write and was a major Supabase egress cost.
+  * ``redis_get_field(key, field)`` reads one top-level field of a
+    dict blob server-side (JSONB ``->`` extraction) so per-user
+    display paths (purchase history, balance, points, profile) stop
+    downloading every customer's records.
   * Circuit breaker: 401/403/429 from the backend disables the store for
     600 s (same as the Redis client).
   * Every shared-state write bumps the dashboard data-version via
@@ -46,7 +57,9 @@ exactly like the Redis client did: reads return None, writes return
 False, locks return None — and callers fall back to the /tmp JSON files.
 """
 
+import copy
 import json
+import re
 import time
 from datetime import datetime, timezone
 
@@ -57,6 +70,59 @@ _KV_TABLE = "kv_store"
 _SB_CACHE = {}
 _SB_CACHE_TTL = 20.0
 _SB_DISABLED_UNTIL = 0.0
+
+# Large, read-mostly history blobs: display paths (app sync, dashboard)
+# re-read these constantly and each whole-blob download counts against
+# the Supabase egress quota, so they cache for 60 s in-process. Money
+# blobs (wallets/credits/points/slips/redeem codes) deliberately stay
+# at the 20 s default (as does the key registry, whose sync writer
+# runs on admin read paths), and writers of the blobs below clear the
+# cache before loading to mutate, so the longer cache only ever delays a
+# *display* by up to a minute across instances — it can never feed a
+# stale copy into a whole-blob overwrite. A write through this process
+# still invalidates/refreshes the entry immediately (redis_set).
+_CACHE_TTL_BY_KEY = {
+    "sales_history": 60.0,
+    "user_purchases_data": 60.0,
+    "key_orders": 60.0,
+    "user_profiles": 60.0,
+    "all_users": 60.0,
+    "app_versions": 60.0,
+}
+
+# Per-field slice cache for redis_get_field: (key, field) -> (value, expiry).
+# Invalidated whenever the parent key is written/deleted/cleared here.
+_SB_FIELD_CACHE = {}
+_FIELD_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _cache_ttl(key):
+    return _CACHE_TTL_BY_KEY.get(key, _SB_CACHE_TTL)
+
+
+def _copy(value):
+    """Deep-copy dict/list cache values.
+
+    Callers routinely mutate what a loader returns before saving it
+    back; handing out the cached object itself would let an unsaved
+    (or failed-save) mutation poison every later read in this
+    process. Scalars pass through untouched.
+    """
+    if isinstance(value, (dict, list)):
+        return copy.deepcopy(value)
+    return value
+
+
+def _store_cache(key, value, now=None):
+    _SB_CACHE[key] = (_copy(value), (now or time.time()) + _cache_ttl(key))
+
+
+def _invalidate_field_cache(key=None):
+    if key is None:
+        _SB_FIELD_CACHE.clear()
+    else:
+        for cache_key in [k for k in _SB_FIELD_CACHE if k[0] == key]:
+            _SB_FIELD_CACHE.pop(cache_key, None)
 
 
 class KvUnavailableError(RuntimeError):
@@ -81,8 +147,10 @@ def _disable_sb_temporary(seconds=600):
 def clear_kv_cache(key=None):
     if key:
         _SB_CACHE.pop(key, None)
+        _invalidate_field_cache(key)
     else:
         _SB_CACHE.clear()
+        _invalidate_field_cache()
 
 
 def _sb_config():
@@ -151,16 +219,25 @@ def _delete_row_best_effort(key):
         pass
 
 
-def redis_get(key):
+def redis_get(key, fresh=False):
+    """Read ``key`` (None on miss/outage/unconfigured).
+
+    ``fresh=True`` bypasses the in-process cache and re-reads from
+    Supabase (refreshing the cache). Read-modify-write callers of the
+    long-TTL history blobs must use it (or clear_kv_cache first):
+    serving them a 60 s-old copy to mutate and write back whole
+    would erase records another instance added meanwhile.
+    """
     if not _is_sb_available():
         return None
     url, token = _sb_config()
     if not url or not token:
         return None
     now = time.time()
-    cached = _SB_CACHE.get(key)
-    if cached and now < cached[1]:
-        return cached[0]
+    if not fresh:
+        cached = _SB_CACHE.get(key)
+        if cached and now < cached[1]:
+            return _copy(cached[0])
     try:
         res = get_session().get(
             f"{_rest_url()}/{_KV_TABLE}",
@@ -172,16 +249,18 @@ def redis_get(key):
             rows = res.json() or []
             if not rows:
                 # Cache the miss too: the Redis client caches a None
-                # result for 20 s on a 200, and callers (e.g. lock and
+                # result for the TTL on a 200, and callers (e.g. lock and
                 # idempotency checks) rely on that read pattern.
-                _SB_CACHE[key] = (None, now + _SB_CACHE_TTL)
+                _store_cache(key, None, now)
                 return None
             row = rows[0]
             if _is_expired(row):
                 _delete_row_best_effort(key)
+                _SB_CACHE.pop(key, None)
+                _invalidate_field_cache(key)
                 return None
             parsed = row.get("value")
-            _SB_CACHE[key] = (parsed, now + _SB_CACHE_TTL)
+            _store_cache(key, parsed, now)
             return parsed
         if res.status_code in (401, 403, 429):
             _disable_sb_temporary(600)
@@ -189,6 +268,76 @@ def redis_get(key):
     except Exception:
         pass
     return None
+
+
+def redis_get_field(key, field):
+    """Read one top-level ``field`` of a dict-valued blob, server-side.
+
+    Returns ``(True, value)`` when the slice was read successfully —
+    ``value`` is None when the row or the field does not exist — and
+    ``(False, None)`` when the slice could not be read (unconfigured,
+    transport/HTTP error, unsafe field name), in which case the
+    caller must fall back to its normal whole-blob loader (which owns
+    the dev/file fallback and any fail-closed behaviour).
+
+    Why: blobs like ``user_purchases_data`` / ``user_wallets_data`` /
+    ``points_data`` hold every customer in one JSONB value, so a
+    per-user display read used to download all of it (Supabase
+    egress). PostgREST JSONB extraction (``value->"field"``) returns
+    only that customer's slice. Display paths only — money mutations
+    keep loading the whole blob fresh under their locks.
+
+    Cached per (key, field) for the key's cache TTL and invalidated
+    by any write/delete/clear of the parent key in this process. A
+    fresh whole-blob cache entry also answers the slice with no
+    network call. Expired rows (locks/TTL keys are never sliced in
+    practice) report as missing via the expires_at check.
+    """
+    field = str(field)
+    if not _FIELD_RE.match(field):
+        return False, None
+    if not _is_sb_available():
+        return False, None
+    url, token = _sb_config()
+    if not url or not token:
+        return False, None
+    now = time.time()
+    cached = _SB_FIELD_CACHE.get((key, field))
+    if cached and now < cached[1]:
+        return True, _copy(cached[0])
+    whole = _SB_CACHE.get(key)
+    if whole and now < whole[1] and isinstance(whole[0], dict):
+        value = whole[0].get(field)
+        _SB_FIELD_CACHE[(key, field)] = (_copy(value), now + _cache_ttl(key))
+        return True, _copy(value)
+    try:
+        res = get_session().get(
+            f"{_rest_url()}/{_KV_TABLE}",
+            headers=_headers(),
+            params={
+                "key": f"eq.{key}",
+                "select": f'slice:value->"{field}",expires_at',
+                "limit": 1,
+            },
+            timeout=5,
+        )
+    except Exception:
+        return False, None
+    if res.status_code in (401, 403, 429):
+        _disable_sb_temporary(600)
+        return False, None
+    if res.status_code != 200:
+        return False, None
+    try:
+        rows = res.json() or []
+    except Exception:
+        return False, None
+    if not rows or _is_expired(rows[0]):
+        value = None
+    else:
+        value = rows[0].get("slice")
+    _SB_FIELD_CACHE[(key, field)] = (_copy(value), now + _cache_ttl(key))
+    return True, value
 
 
 def redis_get_strict(key):
@@ -214,7 +363,7 @@ def redis_get_strict(key):
     now = time.time()
     cached = _SB_CACHE.get(key)
     if cached and now < cached[1]:
-        return cached[0]
+        return _copy(cached[0])
     try:
         res = get_session().get(
             f"{_rest_url()}/{_KV_TABLE}",
@@ -236,14 +385,16 @@ def redis_get_strict(key):
     except Exception as exc:
         raise KvUnavailableError(f"kv read for {key!r} returned bad JSON") from exc
     if not rows:
-        _SB_CACHE[key] = (None, now + _SB_CACHE_TTL)
+        _store_cache(key, None, now)
         return None
     row = rows[0]
     if _is_expired(row):
         _delete_row_best_effort(key)
+        _SB_CACHE.pop(key, None)
+        _invalidate_field_cache(key)
         return None
     parsed = row.get("value")
-    _SB_CACHE[key] = (parsed, now + _SB_CACHE_TTL)
+    _store_cache(key, parsed, now)
     return parsed
 
 
@@ -285,7 +436,7 @@ def redis_set(key, value):
     try:
         res = get_session().post(
             f"{_rest_url()}/{_KV_TABLE}",
-            headers=_headers("resolution=merge-duplicates,return=representation"),
+            headers=_headers("resolution=merge-duplicates,return=minimal"),
             params={"on_conflict": "key"},
             json={"key": key, "value": value, "expires_at": None},
             timeout=5,
@@ -295,7 +446,8 @@ def redis_set(key, value):
             return False
         ok = 200 <= res.status_code < 300
         if ok:
-            _SB_CACHE[key] = (value, time.time() + _SB_CACHE_TTL)
+            _store_cache(key, value)
+            _invalidate_field_cache(key)
         return ok
     except Exception:
         return False
@@ -349,6 +501,8 @@ def redis_incrby_with_expiry(key, amount, ttl_seconds):
             # not applied). Fail closed: callers treat None as "counter
             # service down" (stock sales abort, rate limits degrade).
             return None
+        _SB_CACHE.pop(key, None)
+        _invalidate_field_cache(key)
         data = res.json()
         if isinstance(data, (int, float)) and not isinstance(data, bool):
             return int(data)
@@ -373,6 +527,7 @@ def redis_incrby_with_expiry(key, amount, ttl_seconds):
 def redis_delete(key):
     """DEL ``key``. True on success, False when unconfigured/unreachable."""
     _SB_CACHE.pop(key, None)
+    _invalidate_field_cache(key)
     if not _is_sb_available():
         return False
     url, token = _sb_config()
@@ -427,6 +582,7 @@ def redis_delete_if_value(key, value):
         deleted = bool(rows)
         if deleted:
             _SB_CACHE.pop(key, None)
+            _invalidate_field_cache(key)
         return deleted
     except Exception:
         return False
@@ -481,6 +637,9 @@ def redis_set_nx(key, ttl_seconds, value="1"):
     if not url or not token:
         return None
     acquired = _set_nx_insert(key, ttl_seconds, value)
+    if acquired is True:
+        _SB_CACHE.pop(key, None)
+        _invalidate_field_cache(key)
     if acquired is not False:
         return acquired
     # Conflict: someone holds the key. It may be an expired lock row that
@@ -497,10 +656,18 @@ def redis_set_nx(key, ttl_seconds, value="1"):
             return None
         rows = res.json() or []
         if not rows:
-            return _set_nx_insert(key, ttl_seconds, value)
+            acquired = _set_nx_insert(key, ttl_seconds, value)
+            if acquired is True:
+                _SB_CACHE.pop(key, None)
+                _invalidate_field_cache(key)
+            return acquired
         if _is_expired(rows[0]):
             _delete_row_best_effort(key)
-            return _set_nx_insert(key, ttl_seconds, value)
+            acquired = _set_nx_insert(key, ttl_seconds, value)
+            if acquired is True:
+                _SB_CACHE.pop(key, None)
+                _invalidate_field_cache(key)
+            return acquired
         return False
     except Exception:
         return None

@@ -33,7 +33,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.services.app_notify import push_app_notification
 from bot_app.services.orders import load_all_users
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import clear_kv_cache, redis_get, redis_set
 
 _JOB_KEY = "broadcast_job"
 _CHUNK_CAP = 120  # sends per advance — mirrors points_reminder's cap
@@ -158,6 +158,7 @@ def start_broadcast(admin_id, kind: str, text: str, photo_id=None):
     admins = {str(a) for a in ADMIN_CHAT_IDS}
     seen = set()
     recipients = []
+    clear_kv_cache("all_users")  # one fresh read per broadcast; never miss a just-joined user to the display cache
     for uid in load_all_users() or []:
         s = str(uid)
         if s in admins or s in seen:

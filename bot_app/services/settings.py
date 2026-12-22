@@ -184,7 +184,7 @@ def get_system_settings(force_refresh: bool = False) -> dict:
         return _SETTINGS_CACHE
 
     try:
-        rows = supabase_get("system_settings", {"select": "*"})
+        rows = supabase_get("system_settings", {"select": "key,value"})
     except Exception:
         return _settings_error_result(defaults)
     if rows is None or not isinstance(rows, list):

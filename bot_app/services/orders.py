@@ -9,14 +9,17 @@ from datetime import datetime, timedelta
 from bot_app.timeutil import myanmar_now, myanmar_today
 
 from bot_app.config import PLANS
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import clear_kv_cache, redis_get, redis_get_field, redis_set
 from bot_app.storage.paths import (ADMIN_MSG_MAP_FILE, KEY_ORDERS_FILE, MAPPING_FILE,
                              ORDERS_FILE, REDEEM_FILE, REPLACEMENT_MSG_MAP_FILE,
                              SALES_FILE, STATE_FILE, USER_HISTORY_FILE)
 
 
-def load_all_user_history():
-    data = redis_get("user_purchases_data")
+def load_all_user_history(fresh=False):
+    # Read-modify-write callers clear_kv_cache() first (or pass
+    # fresh=True): the 60 s display cache must never feed a
+    # whole-blob overwrite (see kv._CACHE_TTL_BY_KEY).
+    data = redis_get("user_purchases_data", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(USER_HISTORY_FILE):
@@ -28,6 +31,7 @@ def load_all_user_history():
     return {}
 
 def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_count, price_str, server_num, expire_date, vpn_key, plan_code=None):
+    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
     history_data = load_all_user_history()
     uid = str(chat_id)
     if uid not in history_data:
@@ -60,6 +64,7 @@ def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_s
     marked replacement — so the app auto-swaps My Keys and History
     shows "Replacement", never "Free". Returns True when a record matched."""
     from bot_app.utils import clean_ss_url
+    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
     history_data = load_all_user_history()
     records = history_data.get(str(chat_id), [])
     old_clean = clean_ss_url(old_vpn_key or "")
@@ -153,6 +158,7 @@ def cleanup_expired_purchase_records(today=None):
     (accounting/stock) is untouched. Writes back only when something
     was removed. Returns the number of records removed.
     """
+    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
     history_data = load_all_user_history()
     if not isinstance(history_data, dict):
         return 0
@@ -212,30 +218,43 @@ def cleanup_expired_purchase_records(today=None):
 def get_user_combined_purchase_records(chat_id):
     from bot_app.services.registry import is_phantom_registry_entry, load_persistent_keys
     from bot_app.utils import clean_ss_url, bytes_to_gb
-    # Sync speed (owner 2026-12-21): the four KV blobs below are
-    # independent read-only loads, each a Supabase round-trip. Reading
-    # them sequentially made /api/app/purchases pay 4 round-trips in a
-    # row; fetch them in parallel instead. Safe because the HTTP
+    # Sync speed (owner 2026-12-21): the KV loads below are
+    # independent read-only loads, each a Supabase round-trip; fetch
+    # them in parallel instead of sequentially. Safe because the HTTP
     # session is thread-local (helpers/http_session.py), the KV read
     # cache is plain dict get/set, and none of these loaders writes.
-    # Results are collected in the original order, so behaviour —
-    # including which loader's exception surfaces first — is unchanged.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        f_history = pool.submit(load_all_user_history)
+    # Egress: the purchases blob holds EVERY customer's history, so
+    # read only this customer's slice server-side (redis_get_field).
+    # On any slice failure fall back to the whole-blob loader, which
+    # also owns the dev/file fallback. key_orders is only needed to
+    # correlate a legacy sale whose order is not already in the
+    # customer's records, so it is loaded lazily below instead of on
+    # every history sync.
+    def _own_records():
+        ok, own = redis_get_field("user_purchases_data", str(chat_id))
+        if ok:
+            return list(own) if isinstance(own, list) else []
+        return list(load_all_user_history().get(str(chat_id), []))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_records = pool.submit(_own_records)
         f_sales = pool.submit(load_sales_history)
         f_registry = pool.submit(load_persistent_keys)
-        f_key_orders = pool.submit(load_key_orders)
-        history_data = f_history.result()
+        records = f_records.result()
         sales = f_sales.result()
         persistent_registry = f_registry.result()
-        key_orders_map = f_key_orders.result()
-    records = list(history_data.get(str(chat_id), []))
     known_orders = set(r.get("order_id") for r in records if r.get("order_id") and r.get("order_id") != "N/A")
     known_keys = set(clean_ss_url(r.get("vpn_key", "")) for r in records if r.get("vpn_key") and r.get("vpn_key") != "N/A")
 
     user_sales = [s for s in sales if str(s.get("chat_id")) == str(chat_id)]
     # key_orders map: key name (lower) -> order id, for correlating a
     # legacy sale row with the registry entry minted for that order.
+    # Loaded only when a legacy sale actually needs correlating.
+    if any(s.get("order_id", "N/A") != "N/A"
+           and s.get("order_id") not in known_orders for s in user_sales):
+        key_orders_map = load_key_orders()
+    else:
+        key_orders_map = {}
     order_to_key_name = {str(v): k for k, v in key_orders_map.items() if v}
 
     for s in user_sales:
@@ -358,8 +377,8 @@ def get_user_combined_purchase_records(chat_id):
 
 # 🔍 OCR Space Helper Functions
 
-def load_orders():
-    data = redis_get("orders_data")
+def load_orders(fresh=False):
+    data = redis_get("orders_data", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(ORDERS_FILE):
@@ -371,6 +390,7 @@ def load_orders():
     return {}
 
 def save_order(order_id, order_data):
+    clear_kv_cache("orders_data")  # writer: never mutate a cached copy
     orders = load_orders()
     orders[str(order_id)] = order_data
     redis_set("orders_data", orders)
@@ -380,8 +400,8 @@ def save_order(order_id, order_data):
     except:
         pass
 
-def load_key_orders():
-    data = redis_get("key_orders")
+def load_key_orders(fresh=False):
+    data = redis_get("key_orders", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(KEY_ORDERS_FILE):
@@ -395,6 +415,7 @@ def load_key_orders():
 def map_key_to_order(key_name, order_id):
     if not order_id or not key_name:
         return
+    clear_kv_cache("key_orders")  # writer: never mutate a cached copy
     data = load_key_orders()
     clean_k = key_name.strip().lower()
     data[clean_k] = str(order_id)
@@ -411,19 +432,27 @@ def get_order_id_for_key(key_name):
     return data.get(clean_k, "N/A")
 
 def save_user_id(chat_id):
+    # Called on most bot interactions. A cached list that already
+    # contains the id proves membership (ids are only ever appended),
+    # so the common case costs no Supabase read at all; only a
+    # possibly-new id pays a fresh whole-blob load before appending.
+    users = redis_get("all_users") or []
+    if str(chat_id) in [str(u) for u in users]:
+        return
+    clear_kv_cache("all_users")
     users = redis_get("all_users") or []
     if str(chat_id) not in [str(u) for u in users]:
         users.append(str(chat_id))
         redis_set("all_users", users)
 
-def load_all_users():
-    data = redis_get("all_users")
+def load_all_users(fresh=False):
+    data = redis_get("all_users", fresh=fresh)
     if data is not None:
         return data
     return []
 
-def load_user_plans():
-    data = redis_get("user_plans")
+def load_user_plans(fresh=False):
+    data = redis_get("user_plans", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(STATE_FILE):
@@ -435,6 +464,7 @@ def load_user_plans():
     return {}
 
 def save_user_plan(chat_id, plan_data):
+    clear_kv_cache("user_plans")  # writer: never mutate a cached copy
     plans = load_user_plans()
     plans[str(chat_id)] = plan_data
     redis_set("user_plans", plans)
@@ -444,8 +474,8 @@ def save_user_plan(chat_id, plan_data):
     except:
         pass
 
-def load_key_mappings():
-    data = redis_get("key_mappings")
+def load_key_mappings(fresh=False):
+    data = redis_get("key_mappings", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(MAPPING_FILE):
@@ -457,6 +487,7 @@ def load_key_mappings():
     return {}
 
 def save_key_mapping(clean_name, chat_id):
+    clear_kv_cache("key_mappings")  # writer: never mutate a cached copy
     mappings = load_key_mappings()
     mappings[clean_name.strip().lower()] = str(chat_id)
     redis_set("key_mappings", mappings)
@@ -466,8 +497,8 @@ def save_key_mapping(clean_name, chat_id):
     except:
         pass
 
-def load_sales_history():
-    data = redis_get("sales_history")
+def load_sales_history(fresh=False):
+    data = redis_get("sales_history", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(SALES_FILE):
@@ -479,6 +510,7 @@ def load_sales_history():
     return []
 
 def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_count, price_int, order_id=None):
+    clear_kv_cache("sales_history")  # writer: never mutate a cached copy
     sales = load_sales_history()
     now = myanmar_now()
     sale_data = {
@@ -505,6 +537,7 @@ def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_coun
 
 def save_admin_msg_map(target_chat_id, admin_msg_dict):
     try:
+        clear_kv_cache("admin_msg_map")
         data = redis_get("admin_msg_map") or {}
         data[str(target_chat_id)] = admin_msg_dict
         redis_set("admin_msg_map", data)
@@ -523,6 +556,7 @@ def get_admin_msg_map(target_chat_id):
 
 def save_replacement_msg_map(request_key, admin_msg_dict):
     try:
+        clear_kv_cache("replacement_msg_map")
         data = redis_get("replacement_msg_map") or {}
         data[str(request_key)] = admin_msg_dict
         redis_set("replacement_msg_map", data)

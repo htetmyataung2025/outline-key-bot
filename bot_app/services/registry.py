@@ -7,7 +7,8 @@ import time
 from contextlib import contextmanager
 
 from bot_app.services.orders import load_key_orders, load_orders, load_sales_history
-from bot_app.storage.kv import kv_configured, redis_delete, redis_get, redis_set, redis_set_nx
+from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
+                                redis_get, redis_set, redis_set_nx)
 from bot_app.storage.paths import PERSISTENT_KEYS_FILE
 from bot_app.utils import extract_chat_id_from_key_name
 
@@ -109,8 +110,10 @@ def clean_key_label(name: str) -> str:
     return label.strip() or name.strip()
 
 
-def load_persistent_keys():
-    data = redis_get("persistent_keys_registry")
+def load_persistent_keys(fresh=False):
+    # Read-modify-write callers clear_kv_cache() first (60 s display
+    # cache must never feed a whole-blob overwrite).
+    data = redis_get("persistent_keys_registry", fresh=fresh)
     if data is not None:
         return data
     if os.path.exists(PERSISTENT_KEYS_FILE):
@@ -129,6 +132,7 @@ def save_persistent_key(server_num, key_id, name, access_url, limit_bytes=None, 
 
 
 def _save_persistent_key_locked(server_num, key_id, name, access_url, limit_bytes=None, order_id=None, chat_id=None):
+    clear_kv_cache("persistent_keys_registry")  # writer load
     registry = load_persistent_keys()
     uid = f"{server_num}_{key_id}"
 
@@ -175,6 +179,10 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
     if keys_data is None:
         return
     with _registry_lock():
+        # Cached load on purpose: this runs per-server on admin read
+        # paths, and the registry stays at the 20 s default TTL.
+        # Fresh-loading the whole registry for every server would
+        # cost more egress than the display cache saves.
         registry = load_persistent_keys()
         key_orders_map = load_key_orders()
         changed = False
@@ -196,6 +204,7 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
 
             exp_date = _extract_trailing_expiry(k_name) or "မသိရှိပါ"
 
+            existing = registry.get(uid) or {}
             entry = {
                 "server": str(server_num),
                 "key_id": k_id,
@@ -203,8 +212,11 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
                 "access_url": full_url,
                 "limit_bytes": l_bytes,
                 "expire_date": exp_date,
-                "order_id": ord_id,
-                "chat_id": cid
+                # A stale key_orders cache must not erase a known
+                # order id, nor a name without (chat_id) a known owner.
+                "order_id": ord_id if ord_id != "N/A"
+                            else existing.get("order_id", "N/A"),
+                "chat_id": cid or existing.get("chat_id", "")
             }
             if registry.get(uid) != entry:
                 registry[uid] = entry
@@ -229,6 +241,7 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
 def delete_persistent_key(server_num, key_id):
     """Remove a key from the persistent registry. Returns True if an entry was removed."""
     with _registry_lock():
+        clear_kv_cache("persistent_keys_registry")  # writer load
         registry = load_persistent_keys()
         uid = f"{server_num}_{key_id}"
         removed = registry.pop(uid, None)
@@ -253,6 +266,7 @@ def delete_persistent_key(server_num, key_id):
 
 
 def sync_legacy_redis_data_to_registry():
+    clear_kv_cache("persistent_keys_registry")  # writer load
     registry = load_persistent_keys()
     changed = False
     

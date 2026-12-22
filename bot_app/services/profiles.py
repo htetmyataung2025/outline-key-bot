@@ -9,13 +9,13 @@ import json
 import os
 import time
 
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import clear_kv_cache, redis_get, redis_get_field, redis_set
 from bot_app.storage.paths import USER_PROFILES_FILE
 from bot_app.timeutil import myanmar_now
 
 
-def load_all_profiles() -> dict:
-    data = redis_get("user_profiles")
+def load_all_profiles(fresh=False) -> dict:
+    data = redis_get("user_profiles", fresh=fresh)
     local_data = {}
     if os.path.exists(USER_PROFILES_FILE):
         try:
@@ -57,12 +57,21 @@ def _compose_name(first_name: str, last_name: str) -> str:
 
 def save_user_profile(chat_id, username="", first_name="", last_name="", full_name=""):
     """Merge a profile update. Never blanks out a known field with an empty
-    value, so a later interaction that lacks (e.g.) a username keeps the old one."""
-    profiles = load_all_profiles()
-    uid = str(chat_id)
-    now = myanmar_now().strftime("%Y-%m-%d %H:%M:%S")
-    existing = profiles.get(uid, {})
+    value, so a later interaction that lacks (e.g.) a username keeps the old one.
 
+    Egress: the existing profile is read as a per-user slice, and when
+    nothing but ``last_seen`` would change and it was refreshed within
+    the last hour the whole-blob write is skipped entirely (dashboard
+    last-seen is day-granularity). A real write still loads the whole
+    blob fresh first, so the 60 s display cache can never overwrite
+    another instance's newer profiles.
+    """
+    uid = str(chat_id)
+    ok, existing = redis_get_field("user_profiles", uid)
+    if not ok or not isinstance(existing, dict):
+        existing = load_all_profiles().get(uid, {}) if not ok else {}
+    now_dt = myanmar_now()
+    now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     name = (full_name or _compose_name(first_name, last_name)).strip()
 
     profile = {
@@ -74,12 +83,38 @@ def save_user_profile(chat_id, username="", first_name="", last_name="", full_na
         "first_seen": existing.get("first_seen") or now,
         "last_seen": now,
     }
+    if existing:
+        unchanged = all(profile[k] == existing.get(k, "")
+                        for k in ("username", "first_name", "last_name",
+                                  "full_name", "first_seen"))
+        if unchanged:
+            try:
+                from datetime import datetime
+                last = datetime.strptime(existing.get("last_seen") or "",
+                                         "%Y-%m-%d %H:%M:%S")
+                if (now_dt - last).total_seconds() < 3600:
+                    return {**existing, "chat_id": uid}
+            except Exception:
+                pass
+    clear_kv_cache("user_profiles")  # writer load
+    profiles = load_all_profiles()
+    # Re-merge against the fresh copy: another instance may have
+    # filled a field since the slice read.
+    fresh_existing = profiles.get(uid, {})
+    for k in ("username", "first_name", "last_name", "full_name", "first_seen"):
+        if not profile[k]:
+            profile[k] = fresh_existing.get(k, "")
     profiles[uid] = profile
     save_all_profiles(profiles)
     return profile
 
 
 def get_user_profile(chat_id) -> dict:
+    # Per-user slice instead of downloading every profile; fall back
+    # to the whole-blob loader (dev/file merge) when unavailable.
+    ok, profile = redis_get_field("user_profiles", str(chat_id))
+    if ok:
+        return profile if isinstance(profile, dict) else {}
     return load_all_profiles().get(str(chat_id), {})
 
 
@@ -149,6 +184,7 @@ def backfill_profiles_from_history() -> dict:
     from bot_app.services.orders import load_orders
     from bot_app.services.slips import load_all_slips
 
+    clear_kv_cache("user_profiles")  # writer load
     profiles = load_all_profiles()
     changed = False
 

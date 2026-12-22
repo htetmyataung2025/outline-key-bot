@@ -21,6 +21,7 @@ from bot_app.helpers.rate_limit import (
 from bot_app.helpers.sse import consume_ticket, issue_ticket
 from bot_app.services.admin_telemetry import get_admin_overview_telemetry, reset_telemetry_cache
 from bot_app.storage import versioning
+from bot_app.storage.kv import clear_kv_cache
 from bot_app.storage.versioning import get_data_version
 from bot_app.services.billing import load_all_wallets, update_user_balance
 from bot_app.services.orders import (
@@ -503,6 +504,7 @@ def _extend_key(server_id, key_id, data):
     add_days = int(data.get("add_days", 30))
     add_gb = float(data.get("add_gb") or 0)  # optional data top-up
 
+    clear_kv_cache("persistent_keys_registry")  # writer load
     registry = load_persistent_keys()
     matched_entry = None
     matched_key = None

@@ -1,9 +1,10 @@
-"""Sync speed: /api/app/purchases KV blobs are read in parallel.
+"""Sync speed + egress: /api/app/purchases reads run in parallel.
 
-get_user_combined_purchase_records loads four independent KV blobs
-(user_purchases_data, sales_history, persistent_keys_registry,
-key_orders). They must be fetched concurrently (one Supabase
-round-trip each) and merged exactly as before.
+get_user_combined_purchase_records reads the customer's own purchase
+slice (redis_get_field, whole-blob fallback), sales_history and
+persistent_keys_registry concurrently. key_orders is loaded lazily
+only when a legacy sale needs correlating, so the common sync does
+not download it at all.
 """
 import threading
 
@@ -22,10 +23,10 @@ REC = {
 }
 
 
-def test_four_kv_loads_run_concurrently(monkeypatch):
-    # Every loader blocks on a 4-party barrier: if the loads ran
+def test_kv_loads_run_concurrently(monkeypatch):
+    # Every loader blocks on a 3-party barrier: if the loads ran
     # sequentially the barrier would never trip and would time out.
-    barrier = threading.Barrier(4, timeout=10)
+    barrier = threading.Barrier(3, timeout=10)
 
     def gated(value):
         def loader():
@@ -36,7 +37,10 @@ def test_four_kv_loads_run_concurrently(monkeypatch):
     monkeypatch.setattr(orders, "load_all_user_history",
                         gated({"42": [dict(REC)]}))
     monkeypatch.setattr(orders, "load_sales_history", gated([]))
-    monkeypatch.setattr(orders, "load_key_orders", gated({}))
+    # No legacy sale to correlate -> key_orders must not be read.
+    monkeypatch.setattr(orders, "load_key_orders",
+                        lambda fresh=False: (_ for _ in ()).throw(
+                            AssertionError("key_orders read unnecessarily")))
     monkeypatch.setattr(registry, "load_persistent_keys", gated({}))
 
     records = orders.get_user_combined_purchase_records(42)

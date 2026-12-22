@@ -20,6 +20,7 @@ from bot_app.storage.kv import (
     kv_configured,
     redis_delete,
     redis_get,
+    redis_get_field,
     redis_set,
     redis_set_nx,
 )
@@ -105,9 +106,18 @@ def save_all_points(data: dict) -> None:
 
 
 def get_points(chat_id) -> dict:
-    """Points record for ``chat_id`` with all keys present (safe defaults)."""
+    """Points record for ``chat_id`` with all keys present (safe defaults).
+
+    Display/pre-check read: fetch only this user's slice instead of
+    every customer's points blob. Mutations (claim/redeem/credit)
+    still load the whole blob under their locks, and their writes
+    invalidate slice entries, so a just-spent balance cannot be
+    served stale to the next display read in this process.
+    """
     rec = _default_record()
-    stored = load_all_points().get(str(chat_id))
+    ok, stored = redis_get_field(_POINTS_KV_KEY, str(chat_id))
+    if not ok:
+        stored = load_all_points().get(str(chat_id))
     if isinstance(stored, dict):
         rec.update(stored)
     return rec

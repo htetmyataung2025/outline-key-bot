@@ -52,6 +52,7 @@ from bot_app.storage.kv import (
     redis_delete,  # noqa: F401  (kept importable for lock-release callers/tests)
     redis_delete_if_value,
     redis_get,
+    redis_get_field,
     redis_get_strict,
     redis_set,
     redis_set_nx,
@@ -305,11 +306,24 @@ def _valid_grants(user_grants, now=None):
 
 def get_user_balance_breakdown(chat_id):
     uid = str(chat_id)
-    wallets = load_all_wallets()
-    main_bal = int(wallets.get(uid, 0))
+    # Display/pre-check read: fetch only this user's wallet + grants
+    # slices instead of both whole-customer-base blobs. This never
+    # decides a deduction — update_user_balance_detailed re-reads
+    # both blobs fresh under the wallet locks and enforces the
+    # insufficient-balance checks there. On slice failure fall back
+    # to the whole-blob loaders, preserving their fail-closed
+    # wallet_unavailable behaviour in production.
+    ok_main, main_slice = redis_get_field("user_wallets_data", uid)
+    if ok_main:
+        main_bal = int(main_slice or 0)
+    else:
+        main_bal = int(load_all_wallets().get(uid, 0))
 
-    expiring_data = load_expiring_credits()
-    user_grants = expiring_data.get(uid, [])
+    ok_grants, grants_slice = redis_get_field("user_expiring_credits", uid)
+    if ok_grants:
+        user_grants = grants_slice if isinstance(grants_slice, list) else []
+    else:
+        user_grants = load_expiring_credits().get(uid, [])
     clean_grants = _valid_grants(user_grants)
     valid_bonus = sum(int(g["remaining"]) for g in clean_grants)
 
