@@ -27,8 +27,11 @@ async function loadTools(){ try{ profit.value = await fetchProfit(); const s = a
 const bcMode=ref<'all'|'single'>('all'); const bcUsers=ref<any[]>([]); const bcSearch=ref(''); const bcUser=ref<any>(null)
 async function loadBcUsers(){ if(bcUsers.value.length) return; try{ const r=await fetchCustomers(); bcUsers.value=r.customers||[] }catch(e){} }
 const bcFiltered=computed(()=>{ const q=bcSearch.value.trim().toLowerCase(); const list=q?bcUsers.value.filter((u:any)=>String(u.full_name||'').toLowerCase().includes(q)||String(u.username||'').toLowerCase().includes(q)||String(u.chat_id).includes(q)):bcUsers.value; return list.slice(0,30) })
-async function doBroadcast(){ if(!bcText.value.trim()) return; const single=bcMode.value==='single'; if(single&&!bcUser.value){ toolMsg.value='User အရင်ရွေးပါ'; return } const who=single?(bcUser.value.full_name||bcUser.value.username||bcUser.value.chat_id):'Customer အားလုံး'; if(!confirm(who+' ကို ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ const r=await sendBroadcast(bcText.value, single?String(bcUser.value.chat_id):undefined); toolMsg.value=single?'ပို့ပြီးပြီ — '+who:`Broadcast စပြီ — ${r.recipients} ယောက်`; bcText.value='' }catch(e:any){ toolMsg.value=e?.response?.data?.error||'Failed' } bcBusy.value=false }
-async function toggleMaint(){ maint.value=!maint.value; await updateSettings({maintenance_mode: maint.value}); toolMsg.value=maint.value?'Maintenance ON — ဝယ်လို့မရတော့ဘူး':'Maintenance OFF' }
+const bcPhoto=ref(''); const bcPhotoName=ref('')
+function onBcPhoto(e:any){ const f=e.target.files?.[0]; e.target.value=''; if(!f) return; const img=new Image(); const url=URL.createObjectURL(f); img.onload=()=>{ const max=1280; const scale=Math.min(1,max/Math.max(img.width,img.height)); const c=document.createElement('canvas'); c.width=Math.round(img.width*scale); c.height=Math.round(img.height*scale); c.getContext('2d')?.drawImage(img,0,0,c.width,c.height); bcPhoto.value=c.toDataURL('image/jpeg',0.85); bcPhotoName.value=f.name; URL.revokeObjectURL(url) }; img.onerror=()=>{ toolMsg.value='ပုံ ဖတ်မရပါ'; URL.revokeObjectURL(url) }; img.src=url }
+function bcError(e:any):string{ const d=e?.response?.data; if(d?.error) return '❌ '+d.error; if(e?.code==='ECONNABORTED'||/timeout/i.test(e?.message||'')) return '❌ အချိန်ကြာလွန်းလို့ timeout ဖြစ်သွားပါတယ် — Broadcast က နောက်ကွယ်မှာ ဆက်ပို့နေနိုင်ပါတယ်၊ ထပ်မပို့ခင် ခဏစောင့်ပါ'; if(e?.response?.status) return `❌ Server error ${e.response.status}${e.message?': '+e.message:''}`; return '❌ '+(e?.message||'Failed') }
+async function doBroadcast(){ if(!bcText.value.trim()&&!bcPhoto.value){ toolMsg.value='စာ သို့မဟုတ် ပုံ တစ်ခုခု ထည့်ပါ'; return } const single=bcMode.value==='single'; if(single&&!bcUser.value){ toolMsg.value='User အရင်ရွေးပါ'; return } const who=single?(bcUser.value.full_name||bcUser.value.username||bcUser.value.chat_id):'Customer အားလုံး'; if(!confirm(who+' ကို '+(bcPhoto.value?'ပုံနှင့်အတူ ':'')+'ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ if(single){ const r=await sendBroadcast({text:bcText.value,chat_id:String(bcUser.value.chat_id),...(bcPhoto.value?{image_base64:bcPhoto.value}:{})}); if(!r.success) throw new Error(r.error||'Telegram ပို့မရပါ'); toolMsg.value='✅ ပို့ပြီးပြီ — '+who } else { let r=await sendBroadcast({text:bcText.value,...(bcPhoto.value?{image_base64:bcPhoto.value}:{})}); while(r.status==='running'){ toolMsg.value=`📢 ပို့နေဆဲ… ${r.cursor}/${r.recipients} (ကျန် ${r.remaining})`; r=await sendBroadcast({text:bcText.value,continue:true}) } toolMsg.value=`✅ Broadcast ပြီးပြီ — Telegram ရောက် ${r.sent}/${r.recipients} · App ${r.app_sent} · ပိတ်ထား ${r.blocked} · မအောင်မြင် ${r.failed}` } bcText.value=''; bcPhoto.value=''; bcPhotoName.value='' }catch(e:any){ toolMsg.value=bcError(e) } bcBusy.value=false }
+async function toggleMaint(){ const next=!maint.value; try{ const r=await updateSettings({maintenance_mode: next}); const saved=!!r?.settings?.maintenance_mode; if(saved!==next) throw new Error('setting မသိမ်းရပါ'); maint.value=saved; toolMsg.value=saved?'🔧 Maintenance ON — Customer ဝယ်လို့မရတော့ဘူး (Admin ရတယ်)':'Maintenance OFF — ပြန်ဝယ်လို့ရပြီ' }catch(e:any){ toolMsg.value='❌ Maintenance ပြောင်းမရပါ: '+(e?.response?.data?.error||e?.message||'Failed') } }
 async function doAlertCheck(){ const r=await checkServerAlert(); toolMsg.value=r.down?.length?('Down: '+r.down.join(', ')):'Server အားလုံး OK' }
 async function onQr(e:any){ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=async()=>{ qrPreview.value=String(r.result); await updateSettings({payment_qr: qrPreview.value}); toolMsg.value='QR ပြောင်းပြီးပြီ' }; r.readAsDataURL(f) }
 const costName=ref(''); const costAmt=ref('')
@@ -364,6 +367,11 @@ defineExpose({
           </div>
         </div>
         <textarea v-model="bcText" class="tool-input" rows="3" placeholder="📢 Broadcast message..."></textarea>
+        <div class="tool-row">
+          <label class="tool-btn file-btn">🖼 ပုံတွဲရန်<input type="file" accept="image/*" hidden @change="onBcPhoto"></label>
+          <button v-if="bcPhoto" class="tool-btn" @click="bcPhoto='';bcPhotoName=''">✕ ပုံဖြုတ်</button>
+        </div>
+        <div v-if="bcPhoto" class="bc-photo-preview"><img :src="bcPhoto" alt=""><small>{{ bcPhotoName }}</small></div>
         <div class="tool-row">
           <button class="tool-btn primary" :disabled="bcBusy" @click="doBroadcast">📢 Broadcast</button>
           <button class="tool-btn" :class="{danger: maint}" @click="toggleMaint">{{ maint ? '🔧 Maintenance ON' : 'Maintenance' }}</button>
@@ -1299,6 +1307,7 @@ textarea.tool-input { resize: vertical; min-height: 64px; }
 .bc-selected{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.4)}
 .bc-selected span{opacity:.6}.bc-selected button{margin-left:auto;background:none;border:none;color:inherit;cursor:pointer}
 .bc-empty{opacity:.6;text-align:center}
+.bc-photo-preview{display:flex;align-items:center;gap:10px}.bc-photo-preview img{width:72px;height:72px;object-fit:cover;border-radius:12px;border:1px solid rgba(255,255,255,.15)}.bc-photo-preview small{opacity:.65;word-break:break-all}
 </style>
 
 .ins-exp-today{background:rgba(239,68,68,.1)!important;border:1px solid rgba(239,68,68,.35)}

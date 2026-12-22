@@ -781,9 +781,9 @@ def purchase_plan():
 
     if not plan:
         return jsonify({"success": False, "error": "Invalid plan selected"}), 400
-    from bot_app.services.settings import maintenance_status
-    _maint, _maint_msg = maintenance_status()
-    if _maint and str(uid) not in [str(a) for a in ADMIN_CHAT_IDS]:
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(uid)
+    if _maint_msg:
         return jsonify({"success": False, "error": "maintenance", "message": _maint_msg}), 503
 
     # The idempotency match uses the server the client ASKED for: the
@@ -1442,6 +1442,10 @@ def redeem_points():
         return jsonify({"success": False, "error": "Points system is disabled", "message": "Points စနစ်ကို ယာယီ ပိတ်ထားပါသည်။"}), 400
 
     uid = current_user_id()
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(uid)
+    if _maint_msg:
+        return jsonify({"success": False, "error": "maintenance", "message": _maint_msg}), 503
     res = redeem_starter(uid)
     if not res.get("ok"):
         error = res.get("error")

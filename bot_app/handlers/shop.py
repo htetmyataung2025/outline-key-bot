@@ -27,6 +27,16 @@ from bot_app.services.stock import record_stock_sale, stock_available, stock_out
 from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
 from bot_app.utils import is_user_subscribed
 
+def _maintenance_block(call) -> bool:
+    """True (and alert shown) when maintenance blocks this buyer."""
+    from bot_app.services.settings import maintenance_block_message
+    msg = maintenance_block_message(call.message.chat.id)
+    if msg:
+        bot.answer_callback_query(call.id, msg, show_alert=True)
+        return True
+    return False
+
+
 # Audit H1/H2: per-user buy lock + per-server stock lock (both TTL 120 s),
 # held across balance-check → debit → key creation → stock record.
 _SHOP_BUY_LOCK_TTL_S = 120
@@ -249,11 +259,7 @@ def handle_renew_choice(call):
     KV-configured environment (audit H9); in dev/test (no KV) the lock
     degrades to best-effort and the flow proceeds."""
     chat_id = call.message.chat.id
-    from bot_app.services.settings import maintenance_status
-    from bot_app.config import ADMIN_CHAT_IDS as _ADM
-    _maint, _maint_msg = maintenance_status()
-    if _maint and str(chat_id) not in [str(a) for a in _ADM]:
-        bot.answer_callback_query(call.id, _maint_msg, show_alert=True)
+    if _maintenance_block(call):
         return
     lock_key = f"shop_buy_lock:{chat_id}"
     lock = redis_set_nx(lock_key, _SHOP_BUY_LOCK_TTL_S)
@@ -433,6 +439,8 @@ def handle_buy_with_wallet(call):
     debit → key creation; the in-memory ``is_callback_processed`` guard
     inside the impl stays as a fast path only."""
     chat_id = call.message.chat.id
+    if _maintenance_block(call):
+        return
     lock_key = f"shop_buy_lock:{chat_id}"
     lock = redis_set_nx(lock_key, _SHOP_BUY_LOCK_TTL_S)
     if lock is False:

@@ -208,6 +208,11 @@ def handle_points_redeem_do(call):
     touch_user(getattr(call, "from_user", None))
     bot.answer_callback_query(call.id)
     chat_id = call.message.chat.id
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(chat_id)
+    if _maint_msg:
+        bot.answer_callback_query(call.id, _maint_msg, show_alert=True)
+        return
 
     if _reward_disabled():
         bot.answer_callback_query(call.id, _DISABLED_NOTICE, show_alert=True)

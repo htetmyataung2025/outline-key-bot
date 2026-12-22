@@ -1256,9 +1256,9 @@ def app_buy():
     if not idem or len(idem) > 64:
         return jsonify({"error": "idempotency_key required"}), 400
 
-    from bot_app.services.settings import maintenance_status
-    _maint, _maint_msg = maintenance_status()
-    if _maint and str(chat_id) not in [str(a) for a in ADMIN_CHAT_IDS]:
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(chat_id)
+    if _maint_msg:
         return jsonify({"error": "maintenance", "message": _maint_msg}), 503
     plan = PLANS.get(plan_code)
     if not plan:
@@ -1569,6 +1569,11 @@ def app_points_redeem():
     chat_id = _bearer_chat_id()
     if not chat_id:
         return jsonify({"error": "unauthorized"}), 401
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(chat_id)
+    if _maint_msg:
+        return jsonify({"ok": False, "error": "maintenance",
+                        "message": _maint_msg}), 503
     try:
         from bot_app.config import points_enabled
         if not points_enabled():

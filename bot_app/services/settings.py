@@ -267,9 +267,24 @@ def test_outline_server(api_url: str) -> dict:
 
 
 def maintenance_status():
-    """(enabled, message) for maintenance mode; fail open."""
+    """(enabled, message) for maintenance mode; fail open.
+
+    Force-refresh: the 45 s in-memory cache is per Vercel instance, so a
+    toggle saved on one instance stayed invisible to buy requests landing
+    on another (owner 2026-12-22: ON but keys still buyable). Buy paths
+    are low-frequency, so a fresh settings read there is cheap.
+    """
     try:
-        s = get_system_settings()
+        s = get_system_settings(force_refresh=True)
         return bool(s.get("maintenance_mode")), str(s.get("maintenance_message") or "🔧 ခဏတာ ပြင်ဆင်နေပါတယ်။")
     except Exception:
         return False, ""
+
+
+def maintenance_block_message(chat_id):
+    """Maintenance message if this user is blocked, else None (admins exempt)."""
+    from bot_app.config import ADMIN_CHAT_IDS
+    if str(chat_id) in [str(a) for a in ADMIN_CHAT_IDS]:
+        return None
+    enabled, message = maintenance_status()
+    return message if enabled else None

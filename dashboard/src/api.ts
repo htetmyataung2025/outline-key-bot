@@ -228,7 +228,10 @@ export const testOutlineServer = (apiUrl: string) => api.post('/settings/test-se
 // Configured Outline servers (id + name) — the only ones UI dropdowns may offer.
 export const fetchServers = () => api.get('/servers').then((r) => r.data)
 
-export const sendBroadcast = (text: string, chatId?: string) => api.post('/broadcast', { text, confirm: true, ...(chatId ? { chat_id: chatId } : {}) }).then((r) => r.data)
+// Broadcast advances in ~35s server chunks; the default 10s axios timeout
+// made the UI show "Failed" while the job was actually sending.
+export const sendBroadcast = (payload: { text: string; chat_id?: string; image_base64?: string; continue?: boolean }) =>
+  api.post('/broadcast', { confirm: true, ...payload }, { timeout: 55000 }).then((r) => r.data)
 export const fetchProfit = () => api.get('/profit').then((r) => r.data)
 export const checkServerAlert = () => api.post('/server-alert/check').then((r) => r.data)
 export const moveKey = (payload: any) => api.post('/keys/move', payload).then((r) => r.data)

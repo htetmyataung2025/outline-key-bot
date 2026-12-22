@@ -1422,36 +1422,105 @@ def test_server_endpoint():
 # --- Control Center extras (owner 2026-12-22) -------------------------------
 @admin_bp.route("/broadcast", methods=["POST"])
 def admin_broadcast():
+    """Control Center broadcast (all / single, optional photo).
+
+    All-users sends run through the resumable job engine in chunks.
+    The dashboard calls repeatedly with ``continue`` until status=done
+    (each call advances one ~35 s chunk) — a single synchronous call
+    outlived the dashboard's old 10 s axios timeout, so the UI showed
+    "Failed" even though the job was sending (owner 2026-12-22).
+    Photo: dashboard sends a compressed ``image_base64`` data URI; it is
+    uploaded once to the admin chat to mint a Telegram file_id, then the
+    job reuses that file_id for every recipient (caption = text).
+    """
+    import base64 as _b64
+    import html as _html
+    import io as _io
+
     data = request.get_json(silent=True) or {}
     text = str(data.get("text") or "").strip()
-    if not text:
-        return jsonify({"error": "text required"}), 400
+    image_b64 = str(data.get("image_base64") or "")
+    cont = data.get("continue") is True
+    if not text and not image_b64 and not cont:
+        return jsonify({"error": "စာ သို့မဟုတ် ပုံ တစ်ခုခု ထည့်ပါ"}), 400
+    if image_b64 and len(text) > 1024:
+        return jsonify({"error": "ပုံနှင့်အတူ ပို့ရင် စာ 1024 လုံးထက် မကျော်ရပါ"}), 400
     if data.get("confirm") is not True:
         return jsonify({"error": "confirm required"}), 400
     from bot_app.extensions import bot as _bot
+
+    photo_bytes = None
+    if image_b64:
+        try:
+            raw = image_b64.split(",", 1)[-1]
+            photo_bytes = _b64.b64decode(raw, validate=True)
+            if not photo_bytes or len(photo_bytes) > 9 * 1024 * 1024:
+                raise ValueError("size")
+        except Exception:
+            return jsonify({"error": "ပုံ ဖတ်မရပါ — တခြားပုံ ရွေးကြည့်ပါ"}), 400
+
     chat_id = str(data.get("chat_id") or "").strip()
     if chat_id:
         # Single-user send (owner 2026-12-22): chosen from saved users.
-        sent = False
+        sent, err = False, ""
         try:
-            _bot.send_message(int(chat_id), text)
+            if photo_bytes:
+                _bot.send_photo(int(chat_id), _io.BytesIO(photo_bytes),
+                                caption=text or None)
+            else:
+                _bot.send_message(int(chat_id), text)
             sent = True
-        except Exception:
-            pass
+        except Exception as exc:
+            err = str(exc)
         try:
             from bot_app.services.app_notify import push_app_notification
-            push_app_notification(chat_id, "broadcast", "H&E VPN", text)
+            push_app_notification(
+                chat_id, "broadcast", "H&E VPN",
+                text or "📷 ပုံနှင့်အတူ ကြေညာချက်အသစ် ရောက်ပါတယ် — အသေးစိတ်ကို Bot တွင် ကြည့်ပါ။")
         except Exception:
             pass
         return jsonify({"success": sent, "recipients": 1 if sent else 0,
-                        "status": "sent" if sent else "failed"}), 200
-    from bot_app.services.broadcast import advance_broadcast, start_broadcast
-    job, created = start_broadcast(current_admin_id(), "text", text)
-    if created:
-        advance_broadcast(_bot, job)
-    return jsonify({"success": True, "created": created,
-                    "recipients": len(job.get("recipients", [])),
-                    "status": job.get("status")}), 200
+                        "status": "sent" if sent else "failed",
+                        **({"error": err} if err else {})}), 200
+
+    from bot_app.services.broadcast import (
+        advance_broadcast, get_active_job, remaining, start_broadcast)
+    # CC text is plain text; the engine sends with parse_mode=HTML.
+    safe_text = _html.escape(text)
+    existing = get_active_job()
+    if existing and not cont and existing.get("text") != safe_text:
+        return jsonify({
+            "error": "Broadcast တစ်ခု ပို့နေဆဲ ရှိပါတယ် — ပြီးအောင် စောင့်ပြီးမှ အသစ်ပို့ပါ",
+            "status": "running",
+            "cursor": existing.get("cursor", 0),
+            "recipients": len(existing.get("recipients", [])),
+        }), 409
+    if existing:
+        job, created = existing, False
+    else:
+        if cont:
+            return jsonify({"success": True, "created": False, "status": "done",
+                            "cursor": 0, "recipients": 0, "remaining": 0}), 200
+        photo_id = None
+        if photo_bytes:
+            try:
+                msg = _bot.send_photo(current_admin_id(), _io.BytesIO(photo_bytes),
+                                      caption="📷 Broadcast ပုံ (preview)")
+                photo_id = msg.photo[-1].file_id
+            except Exception as exc:
+                return jsonify({"error": f"ပုံ upload မရပါ: {exc}"}), 502
+        job, created = start_broadcast(
+            current_admin_id(), "photo" if photo_id else "text",
+            safe_text, photo_id=photo_id)
+    job = advance_broadcast(_bot, job=job, budget_s=35.0, cap=120)
+    total = len(job.get("recipients", []))
+    return jsonify({
+        "success": True, "created": created, "status": job.get("status"),
+        "recipients": total, "cursor": job.get("cursor", 0),
+        "sent": job.get("sent", 0), "blocked": job.get("blocked", 0),
+        "failed": job.get("failed", 0), "app_sent": job.get("app_sent", 0),
+        "remaining": remaining(job),
+    }), 200
 
 
 @admin_bp.route("/backup/download", methods=["GET"])
