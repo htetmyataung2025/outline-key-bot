@@ -754,7 +754,7 @@ def _live_purchase_key_fields(records, chat_id):
     try:
         entries = list(load_persistent_keys().values())
     except Exception:
-        return {}
+        return None
     by_password = {}
     for entry in entries:
         if str(entry.get("server") or "").strip() == "?":
@@ -817,6 +817,33 @@ def app_purchases():
     # filter before selection so gone records never fill the window.
     records = [r for r in records if not purchase_record_is_gone(r)]
     live_fields = _live_purchase_key_fields(records, chat_id)
+    if live_fields is not None:
+        # Owner 2026-12-22: keys deleted manually on the server (expiry
+        # still future) must vanish from History too. A key with no
+        # registry entry is gone; keep only very recent records whose
+        # registry write may not have landed yet.
+        from datetime import datetime as _dt, timedelta as _td
+        from bot_app.utils import clean_ss_url
+        _latest = {}
+        for _i, _r in enumerate(records):
+            _k = clean_ss_url(_r.get("vpn_key") or "")
+            if _k:
+                _latest[_k] = _i
+        _gone = set()
+        for _k, _i in _latest.items():
+            if _i in live_fields:
+                continue
+            _ts = str(records[_i].get("timestamp") or "")
+            try:
+                _when = _dt.strptime(_ts[:19], "%Y-%m-%d %H:%M:%S")
+            except Exception:
+                _when = None
+            if _when is None or _when < _dt.now() - _td(minutes=10):
+                _gone.add(_k)
+        if _gone:
+            records = [r for r in records
+                       if clean_ss_url(r.get("vpn_key") or "") not in _gone]
+            live_fields = _live_purchase_key_fields(records, chat_id) or {}
     index_of = {id(r): i for i, r in enumerate(records)}
     out = []
     for r in _select_purchase_records(records):
