@@ -13,8 +13,7 @@ import {
 import { KeyOutline, LockClosedOutline, PersonOutline } from '@vicons/ionicons5'
 import { themeOverrides } from '@/theme'
 import AppHeader from '@/components/layout/AppHeader.vue'
-import AppSidebar from '@/components/layout/AppSidebar.vue'
-import MobileNav from '@/components/layout/MobileNav.vue'
+import PillNav from '@/components/layout/PillNav.vue'
 import { adminLogin, fetchSlips, fetchDataVersion, openVersionStream } from '@/api'
 
 const pendingSlipsCount = ref(0)
@@ -232,7 +231,7 @@ onUnmounted(() => {
   <NConfigProvider :theme="darkTheme" :theme-overrides="themeOverrides">
     <NMessageProvider>
       <NDialogProvider>
-        <div class="app-layout">
+        <div class="app-layout"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
           <AppHeader
             :pending-slips-count="pendingSlipsCount"
             :refreshing="globalRefreshing"
@@ -241,12 +240,8 @@ onUnmounted(() => {
             @logout="handleLogout"
           />
 
+          <PillNav :pending-slips-count="pendingSlipsCount" />
           <div class="layout-main">
-            <!-- Desktop Sidebar -->
-            <AppSidebar
-              class="desktop-only"
-              :pending-slips-count="pendingSlipsCount"
-            />
 
             <!-- Router View Content Container -->
             <main class="page-content">
@@ -258,8 +253,6 @@ onUnmounted(() => {
             </main>
           </div>
 
-          <!-- Mobile / Telegram Mini App Bottom Navigation -->
-          <MobileNav class="mobile-only" />
 
           <!-- Admin Login Modal (browser + Telegram Mini App) -->
           <NModal v-model:show="showLoginModal" :mask-closable="false" :close-on-esc="false">
@@ -387,7 +380,7 @@ body {
   max-width: 1440px;
   margin: 0 auto;
   width: 100%;
-  padding-bottom: 80px; /* Space for mobile bottom nav */
+  padding-bottom: 24px;
 }
 
 .admin-page-enter-active {

@@ -1,0 +1,50 @@
+/* Owner exact design 2026-12-22 — values copied from his CSS.
+   Numbers in his mock were demo only; all data stays real backend. */
+:root{
+  --bg:#070814; --surface:rgba(255,255,255,.065); --surface-hover:rgba(255,255,255,.09);
+  --surface-2:rgba(255,255,255,.04);
+  --border-subtle:rgba(255,255,255,.08); --border:rgba(255,255,255,.11); --border-strong:rgba(255,255,255,.14);
+  --text-1:#eef0ff; --text-2:#dbe2ff; --text-3:#c4b5fd; --text-4:#9aa3c7;
+  --accent:#34d399; --accent-hover:#34d399; --accent-press:#059669; --accent-soft:rgba(52,211,153,.15);
+  --accent-soft-border:rgba(52,211,153,.35);
+  --radius-sm:12px; --radius:18px; --radius-lg:18px;
+  --font-sans:system-ui,sans-serif;
+}
+*{box-sizing:border-box;font-family:system-ui,sans-serif}
+body{background:#070814;color:#eef0ff}
+.app-layout{background:#070814!important;color:#eef0ff;position:relative;overflow-x:clip}
+.blob{position:fixed;border-radius:50%;filter:blur(44px);opacity:.8;pointer-events:none;z-index:0}
+.b1{width:285px;height:285px;background:radial-gradient(circle,#7c3aed,transparent 65%);top:-105px;left:-80px}
+.b2{width:265px;height:265px;background:radial-gradient(circle,#06b6d4,transparent 65%);top:130px;right:-120px}
+.b3{width:245px;height:245px;background:radial-gradient(circle,#db2777,transparent 65%);bottom:-120px;left:5px;opacity:.55}
+.layout-main,.page-content{position:relative;z-index:1}
+.page-content{padding:0 18px 24px!important;max-width:1100px}
+/* glass cards everywhere */
+.kpi-card,.node-row-card,.panel-card,.side-panel,.filter-card,.key-card,.code-card,
+.server-card,.plan-card,.settings-card,.info-panel,.records-panel,.ins-stat,
+.stat-chip,.footer-card,.n-card{
+  background:rgba(255,255,255,.065)!important;
+  border:1px solid rgba(255,255,255,.11)!important;
+  border-radius:18px!important;
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  transition:transform .18s cubic-bezier(.34,1.6,.64,1);
+}
+.kpi-card:active,.node-row-card:active,.key-card:active,.code-card:active,
+.server-card:active,.plan-card:active,.ins-stat:active{transform:scale(.982)}
+/* labels / numbers / delta */
+.kpi-label,.ins-stat-label,.stat-label,.m-label,.lab{font-size:11px!important;color:#c4b5fd!important;font-weight:700!important}
+.kpi-value,.ins-stat-value,.num{font-size:24px;font-weight:900}
+.kpi-sub,.ins-stat-sub,.delta{font-size:11px;color:#34d399;font-weight:800}
+/* progress bars */
+.progress-wrap,.bar{background:rgba(255,255,255,.1)!important;border-radius:99px!important;overflow:hidden}
+.progress-wrap>* ,.bar i{background:linear-gradient(90deg,#8b5cf6,#06b6d4,#34d399)!important;border-radius:99px}
+/* rows */
+.row{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.08);font-size:13px}
+/* buttons press spring */
+button{transition:transform .18s cubic-bezier(.34,1.6,.64,1)}
+button:active{transform:scale(.92)}
+.n-button--primary-type{background:linear-gradient(135deg,#8b5cf6,#06b6d4)!important;border:none!important;color:#fff!important}
+/* inputs glass */
+.n-input,.n-input__input-el{background:rgba(255,255,255,.06)!important;border-radius:12px!important}
+/* tables */
+.n-data-table{background:rgba(255,255,255,.04)!important;border:1px solid rgba(255,255,255,.11)!important;border-radius:18px!important;overflow:hidden}
