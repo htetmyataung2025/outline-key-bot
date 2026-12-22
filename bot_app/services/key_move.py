@@ -27,6 +27,17 @@ snapshot of the source server's keys, advanced in bounded chunks by
 whoever calls (Control Center start/continue, page reopen), with
 progress, cancel and resume. A second start while one is running is
 refused, and a chunk lock stops two advancers minting in parallel.
+
+The snapshot is built from the source server's LIVE ``/access-keys``
+list, never from the registry alone: the registry also holds legacy
+sales/order mirror rows (``sale_*`` / ``ord_*``, no access URL) and
+stale rows for keys deleted on the server, and counting those once
+showed 130 keys for a server that really had 53. Preview and start
+both re-fetch live keys, mirror them into the registry (registering
+any live key the registry missed, pruning stale rows), and then
+count/move only non-phantom registry rows whose key id is live.
+If the source server cannot be probed, both fail closed — a bulk
+move must never be sized or started from stale registry data.
 """
 
 import time
@@ -79,7 +90,8 @@ def move_one_key(src, kid, dst, admin_id, metrics_cache=None):
         get_server_label,
     )
     from bot_app.services.registry import (
-        clean_key_label, delete_persistent_key, load_persistent_keys,
+        clean_key_label, delete_persistent_key, is_phantom_registry_entry,
+        load_persistent_keys,
     )
     from bot_app.storage import kv
 
@@ -102,7 +114,9 @@ def move_one_key(src, kid, dst, admin_id, metrics_cache=None):
             if str(e.get("server")) == src and str(e.get("key_id")) == kid:
                 entry = e
                 break
-        if not entry:
+        if not entry or is_phantom_registry_entry(entry):
+            # Legacy sales/order mirror rows are not real Outline keys;
+            # never mint a copy for one.
             return {"error": "key not found in registry"}, 404
 
         api_url = get_server_api_url(src)
@@ -282,14 +296,64 @@ def get_active_bulk_job():
     return None
 
 
-def _source_entries(src):
-    from bot_app.services.registry import load_persistent_keys
-    entries = [e for e in load_persistent_keys().values()
-               if str(e.get("server")) == str(src) and e.get("key_id")]
+def _live_source_entries(src):
+    """Registry entries for keys that exist on the source server NOW.
+
+    Returns ``(entries, live_total, error)`` where ``error`` is an
+    ``(payload, status)`` tuple (entries/live_total then None) when
+    the live list cannot be fetched or mirrored — callers fail
+    closed instead of trusting the registry, which contains legacy
+    sales/order mirror rows and stale deleted-key rows on top of the
+    real keys (the 130-vs-53 preview bug).
+
+    The live list is mirrored into the registry first (the same sync
+    the Keys page runs): live keys the registry never saw get
+    registered so they are actually movable, and stale non-phantom
+    rows for this server are pruned. Phantom mirror rows are kept in
+    the registry for customer search but excluded here, as are
+    duplicate registry rows for the same key id.
+    """
+    src = str(src)
+    from bot_app.services.outline import get_live_keys_by_server
+    from bot_app.services.registry import (
+        is_phantom_registry_entry, load_persistent_keys,
+        sync_keys_to_persistent_registry,
+    )
+    try:
+        live_by_server = get_live_keys_by_server([src], force=True)
+    except Exception:
+        live_by_server = {}
+    if src not in live_by_server:
+        return None, None, ({
+            "error": "source_server_unreachable",
+            "message": "Source server ကို စစ်မရပါ — live key စာရင်း "
+                       "မရဘဲ Bulk Move မစပါ။ Server ပြန်ရမှ "
+                       "Preview ပြန်နှိပ်ပါ။",
+        }, 502)
+    live_keys = [k for k in (live_by_server.get(src) or [])
+                 if isinstance(k, dict) and k.get("id") is not None]
+    live_ids = {str(k["id"]) for k in live_keys}
+    try:
+        sync_keys_to_persistent_registry(src, live_keys)
+    except Exception:
+        return None, None, ({
+            "error": "registry_sync_failed",
+            "message": "Live key စာရင်းကို registry ထဲ sync လုပ်မရပါ — "
+                       "ခဏနေမှ ပြန်စမ်းပါ။",
+        }, 503)
+    entries = []
+    seen = set()
+    for e in load_persistent_keys().values():
+        kid = str(e.get("key_id") or "")
+        if (str(e.get("server")) != src or not kid or kid in seen
+                or kid not in live_ids or is_phantom_registry_entry(e)):
+            continue
+        seen.add(kid)
+        entries.append(e)
     # Stable order so progress/resume is predictable.
     entries.sort(key=lambda e: (str(e.get("expire_date") or ""),
                                 str(e.get("key_id"))))
-    return entries
+    return entries, len(live_ids), None
 
 
 def validate_bulk_move(src, dst):
@@ -307,19 +371,27 @@ def validate_bulk_move(src, dst):
 
 
 def bulk_preview(src, dst):
-    """Dry-run: how many keys would move, nothing is touched."""
+    """Dry-run: how many LIVE keys would move; no key is touched.
+
+    (The registry mirror is refreshed from the live list, exactly
+    like opening the Keys page — that is what makes the count match
+    the server instead of the stale registry.)
+    """
     src, dst = str(src or ""), str(dst or "")
     err, status = validate_bulk_move(src, dst)
     if err:
         return err, status
     from bot_app.services.outline import get_server_label
-    entries = _source_entries(src)
+    entries, live_total, live_err = _live_source_entries(src)
+    if live_err:
+        return live_err
     return {
         "success": True, "dry_run": True,
         "server_id": src, "target_server_id": dst,
         "source_label": get_server_label(src),
         "target_label": get_server_label(dst),
         "total": len(entries),
+        "live_total": live_total,
         "with_customer": sum(1 for e in entries if e.get("chat_id")),
         "unlimited": sum(1 for e in entries if not e.get("limit_bytes")),
         "limited": sum(1 for e in entries if e.get("limit_bytes")),
@@ -334,16 +406,22 @@ def bulk_preview(src, dst):
 def start_bulk_move(admin_id, src, dst):
     """Create a job unless one is already running.
 
-    Returns ``(job, created)`` — an in-flight job comes back with
-    ``created=False`` so the caller refuses the double start and shows
-    the running progress instead. Keys that fail stay on the source
-    server, so starting again after completion naturally retries only
-    what is left.
+    Returns ``(job, created, error)`` — an in-flight job comes back
+    with ``created=False`` so the caller refuses the double start and
+    shows the running progress instead; ``error`` is an
+    ``(payload, status)`` tuple when the source server's live key
+    list cannot be fetched (no job is created from stale registry
+    data). The snapshot is re-derived from live keys at start time,
+    not reused from an earlier preview. Keys that fail stay on the
+    source server, so starting again after completion naturally
+    retries only what is left.
     """
     existing = get_active_bulk_job()
     if existing:
-        return existing, False
-    entries = _source_entries(src)
+        return existing, False, None
+    entries, _live_total, live_err = _live_source_entries(src)
+    if live_err:
+        return None, False, live_err
     job = {
         "id": uuid.uuid4().hex[:12],
         "server_id": str(src), "target_server_id": str(dst),
@@ -361,7 +439,7 @@ def start_bulk_move(admin_id, src, dst):
         "finished_at": None,
     }
     _save_job(job)
-    return job, True
+    return job, True, None
 
 
 def bulk_status(job=None) -> dict:

@@ -1633,7 +1633,10 @@ def move_bulk_start():
     err, status = validate_bulk_move(src, dst)
     if err:
         return jsonify(err), status
-    job, created = start_bulk_move(current_admin_id(), src, dst)
+    job, created, live_err = start_bulk_move(current_admin_id(), src, dst)
+    if live_err:
+        payload, status = live_err
+        return jsonify(payload), status
     if not created:
         return jsonify({"success": False, "created": False,
                         "error": "bulk_move_in_progress",
