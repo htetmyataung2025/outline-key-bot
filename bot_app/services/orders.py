@@ -160,8 +160,7 @@ def cleanup_expired_purchase_records(today=None):
     for uid in list(history_data.keys()):
         records = history_data.get(uid) or []
         kept = [r for r in records
-                if r.get("replacement")
-                or not purchase_record_is_gone(r, today=today)]
+                if not purchase_record_is_gone(r, today=today)]
         removed += len(records) - len(kept)
         if kept:
             history_data[uid] = kept
