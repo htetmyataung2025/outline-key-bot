@@ -57,13 +57,10 @@ const avgPingLatency = computed(() => {
 })
 
 // Compact 1-2 letter badge derived from a server's name (no hardcoded flag).
-function serverInitials(name?: string): string {
-  if (!name) return 'SV'
-  const words = name.trim().split(/[\s\-_]+/).filter(Boolean)
-  if (words.length >= 2) {
-    return (words[0][0] + words[1][0]).toUpperCase()
-  }
-  return name.trim().slice(0, 2).toUpperCase()
+function serverFlag(srv: any): string {
+  const m = (srv?.name || '').match(/[\u{1F1E6}-\u{1F1FF}]{2}/u)
+  if (m) return m[0]
+  return ({ '1': '🇸🇬', '2': '🇸🇬', '3': '🇯🇵', '4': '🇺🇸', '5': '🇹🇭' } as any)[String(srv?.id)] || '🌐'
 }
 
 async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: boolean }) {
@@ -279,7 +276,7 @@ defineExpose({
                 <!-- Node Header Row -->
                 <div class="node-main">
                   <div class="node-identity">
-                    <div class="flag-badge">{{ serverInitials(srv.name) }}</div>
+                    <div class="flag-badge">{{ serverFlag(srv) }}</div>
                     <div>
                       <div class="node-name-text">
                         {{ srv.name }}
