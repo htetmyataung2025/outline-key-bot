@@ -665,3 +665,115 @@ def handle_back_to_plans(call):
 
 # 🔑 Admin Manual Key Send Callback
 
+
+
+# ── 🔁 Auto Renew per-key toggle (owner 2026-12-22) ──────────────────
+# Same-plan multiple keys are separate toggles (server+key id). The
+# toggle only records opt-in; execution lives in services.lifecycle
+# (expiry-day, main wallet only, carry-over, notify success/fail).
+
+def _auto_renew_view(chat_id):
+    from bot_app.services.lifecycle import (
+        is_auto_renew_enabled, key_label, scan_customer_keys,
+    )
+    keys = [k for k in scan_customer_keys(chat_id) if k.get("plan_code")]
+    markup = InlineKeyboardMarkup()
+    if not keys:
+        text = (
+            "🔁 <b>Auto Renew</b>\n\n"
+            "လူကြီးမင်းတွင် Auto Renew ဖွင့်နိုင်သော Active Key မရှိသေးပါခင်ဗျာ။\n"
+            "Plan ဝယ်ပြီးမှ ဒီနေရာမှာ Key တစ်ခုချင်းစီ ဖွင့်/ပိတ် လုပ်နိုင်ပါမည်။"
+        )
+    else:
+        lines = [
+            "🔁 <b>Auto Renew</b>\n",
+            "ဖွင့်ထားသော Key သည် သက်တမ်းကုန်သည့်နေ့တွင် Main Wallet မှ "
+            "အလိုအလျောက် ဖြတ်ပြီး သက်တမ်းတိုးပေးပါမည် "
+            "(ကျန် GB + ရက် ဆက်ရမည်၊ Bonus ငွေဖြင့် မဖြတ်ပါ)။\n",
+            "Key တစ်ခုချင်းစီ သီးသန့် ဖွင့်/ပိတ် လုပ်နိုင်ပါသည်:\n",
+        ]
+        for idx, item in enumerate(keys, 1):
+            on = is_auto_renew_enabled(chat_id, item["server"], item["key_id"])
+            plan = PLANS.get(item["plan_code"]) or {}
+            price = int(plan.get("price") or 0)
+            lines.append(
+                f"{idx}. {key_label(item)} — "
+                f"{'🟢 ဖွင့်ထား' if on else '⚪ ပိတ်ထား'}"
+                + (f" ({price:,} Ks)" if price else ""))
+            markup.row(InlineKeyboardButton(
+                f"{'🟢' if on else '⚪'} #{idx} {key_label(item)}",
+                callback_data=(f"autorenew_toggle_{item['server']}_"
+                               f"{item['key_id']}_{item['plan_code']}")))
+        text = "\n".join(lines)
+    markup.row(InlineKeyboardButton(
+        "🔙 မူလ Menu သို့ ပြန်သွားရန်", callback_data="back_to_main"))
+    return text, markup
+
+
+@bot.message_handler(func=lambda m: (m.text or "").strip() in (
+    "🔁 Auto Renew", "Auto Renew"))
+def handle_auto_renew_menu(message):
+    touch_user(getattr(message, "from_user", None))
+    chat_id = message.chat.id
+    if not is_user_subscribed(chat_id):
+        send_force_join_message(chat_id)
+        return
+    text, markup = _auto_renew_view(chat_id)
+    bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "autorenew_list")
+def handle_auto_renew_list(call):
+    touch_user(getattr(call, "from_user", None))
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    text, markup = _auto_renew_view(chat_id)
+    try:
+        bot.edit_message_text(text, chat_id=chat_id,
+                              message_id=call.message.message_id,
+                              parse_mode="HTML", reply_markup=markup)
+    except Exception:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+
+
+@bot.callback_query_handler(
+    func=lambda call: call.data.startswith("autorenew_toggle_"))
+def handle_auto_renew_toggle(call):
+    touch_user(getattr(call, "from_user", None))
+    chat_id = call.message.chat.id
+    parts = call.data.split("_")
+    # autorenew_toggle_{server}_{key_id}_{plan_code}
+    if len(parts) != 5:
+        bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+        return
+    _a, _b, server, key_id, plan_code = parts
+    plan = PLANS.get(plan_code)
+    if not plan or not is_renewable_plan(plan_code, plan):
+        bot.answer_callback_query(
+            call.id, "❌ ဒီ Plan ကို Auto Renew လုပ်၍ မရပါ။", show_alert=True)
+        return
+    # Ownership + same-plan re-validated before recording opt-in, so a
+    # forged callback cannot toggle someone else's key.
+    owned = get_user_plan_keys(chat_id, server, plan_code, plan)
+    match = next((k for k in owned if str(k.get("id")) == str(key_id)), None)
+    if not match:
+        bot.answer_callback_query(
+            call.id, "❌ Key မတွေ့ပါ (သက်တမ်းကုန်သွားပြီ ဖြစ်နိုင်ပါသည်)။",
+            show_alert=True)
+        return
+    from bot_app.services.lifecycle import (
+        is_auto_renew_enabled, set_auto_renew,
+    )
+    new_state = not is_auto_renew_enabled(chat_id, server, key_id)
+    set_auto_renew(chat_id, server, key_id, plan_code, new_state,
+                   expire_date=match.get("expire_date"))
+    bot.answer_callback_query(
+        call.id,
+        "🟢 Auto Renew ဖွင့်ပြီးပါပြီ" if new_state else "⚪ Auto Renew ပိတ်ပြီးပါပြီ")
+    text, markup = _auto_renew_view(chat_id)
+    try:
+        bot.edit_message_text(text, chat_id=chat_id,
+                              message_id=call.message.message_id,
+                              parse_mode="HTML", reply_markup=markup)
+    except Exception:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)

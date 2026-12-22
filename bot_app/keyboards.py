@@ -31,10 +31,12 @@ def get_main_menu_keyboard(chat_id=None):
     btn_leaderboard = KeyboardButton("🏆 Leaderboard")
     btn_admin = KeyboardButton("👨‍💻 Admin ဆက်သွယ်ရန်")
     btn_refresh = KeyboardButton("🤖 Bot Refresh")
+    btn_auto_renew = KeyboardButton("🔁 Auto Renew")
 
     markup.add(btn_buy, btn_topup)
     markup.add(btn_wallet, btn_history)
     markup.add(btn_check, btn_replace)
+    markup.add(btn_auto_renew)
     # The Daily Reward / Points system can be turned off from Settings without a
     # redeploy; when off, hide its entry point entirely.
     try:

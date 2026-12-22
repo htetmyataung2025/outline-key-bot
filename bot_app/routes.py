@@ -417,6 +417,15 @@ def entry(path=""):
         guard = ensure_webhook(bot)
         if guard.get("fixed"):
             _notify_webhook_restore(guard)
+        # Lifecycle first (owner 2026-12-22): expiry-day Auto Renew
+        # must land BEFORE the expiry sweep warns/deletes, and the
+        # 3d/1d reminders + server-down probe ride the daily cron.
+        lifecycle = {}
+        try:
+            from bot_app.services.lifecycle import run_lifecycle_checks
+            lifecycle = run_lifecycle_checks(force=True)
+        except Exception:
+            lifecycle = {"error": "lifecycle_failed"}
         result = run_expiry_cron()
         # Daily Google Sheets backup of all bot records (no-op until the
         # owner configures the env vars; throttled to once per ~day).
@@ -427,7 +436,8 @@ def entry(path=""):
         except Exception:
             backup_result = {"ok": False, "reason": "error"}
         return jsonify({"status": "cron completed", "webhook_guard": guard,
-                        "sheets_backup": backup_result, **result}), 200
+                        "sheets_backup": backup_result,
+                        "lifecycle": lifecycle, **result}), 200
 
     if _is_reminder_request():
         result = run_cooldown_reminders()
@@ -440,7 +450,16 @@ def entry(path=""):
             advance_broadcast(bot, budget_s=30.0, cap=100)
         except Exception:
             pass
-        return jsonify({"status": "reminder completed", **result}), 200
+        # Server-down probe every ping (~15 min) so admins hear within
+        # minutes; reminders/auto-renew scan throttled inside.
+        lifecycle = {}
+        try:
+            from bot_app.services.lifecycle import run_lifecycle_checks
+            lifecycle = run_lifecycle_checks(force=False)
+        except Exception:
+            lifecycle = {"error": "lifecycle_failed"}
+        return jsonify({"status": "reminder completed",
+                        "lifecycle": lifecycle, **result}), 200
 
     # Hide secret-ish probe paths when the real path reaches us (dev/local).
     if path and path.rsplit("/", 1)[-1].startswith("."):

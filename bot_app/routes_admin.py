@@ -1584,33 +1584,12 @@ def profit_summary():
 
 @admin_bp.route("/server-alert/check", methods=["POST"])
 def server_alert_check():
-    """Probe servers; Telegram-alert admins about down ones (deduped 1h)."""
-    from bot_app.services.outline import get_enabled_servers, fetch_access_keys
-    from bot_app.services.settings import get_system_settings
-    if not get_system_settings().get("server_alert_enabled", True):
-        return jsonify({"success": True, "alerts": [], "disabled": True}), 200
-    from bot_app.storage.kv import redis_get, redis_set
-    down = []
-    for srv in get_enabled_servers():
-        if fetch_access_keys(srv.get("api_url", "")) is None:
-            down.append(str(srv.get("name") or srv.get("id")))
-    sent = []
-    if down:
-        last = redis_get("server_down_alerted") or {}
-        now = int(time.time())
-        fresh = [d for d in down if now - int(last.get(d, 0)) > 3600]
-        if fresh:
-            from bot_app.extensions import bot as _bot
-            for aid in ADMIN_CHAT_IDS:
-                try:
-                    _bot.send_message(aid, "⚠️ Server down: " + ", ".join(fresh))
-                except Exception:
-                    pass
-            for d in fresh:
-                last[d] = now
-            redis_set("server_down_alerted", last)
-            sent = fresh
-    return jsonify({"success": True, "down": down, "alerted": sent}), 200
+    """Manual Control Center check — same shared probe/dedupe/recovery
+    as the automatic cron+pinger alerts (services.lifecycle)."""
+    from bot_app.services.lifecycle import check_server_down_alerts
+    result = check_server_down_alerts()
+    return jsonify({"success": True, "alerts": result.get("alerted", []),
+                    **result}), 200
 
 
 @admin_bp.route("/keys/move", methods=["POST"])

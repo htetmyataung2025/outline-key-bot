@@ -75,6 +75,15 @@ def test_cron_with_no_keys(client, mock_bot, monkeypatch):
         "deleted": 0,
         # Bot Update #53: gone purchase records pruned from KV history.
         "history_removed": 0,
+        # Owner 2026-12-22: reminders + auto-renew + server-down probe
+        # ride the daily cron, before the expiry sweep.
+        "lifecycle": {
+            "server_alert": {"down": [], "alerted": [], "recovered": [],
+                             "disabled": False},
+            "auto_renewed": 0,
+            "auto_renew_failed": 0,
+            "reminders_sent": 0,
+        },
     }
     assert calls["delete"] == []
     assert mock_bot.calls["send_message"] == []
