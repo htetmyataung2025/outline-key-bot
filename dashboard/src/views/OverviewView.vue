@@ -382,6 +382,30 @@ defineExpose({
               </div>
             </div>
 
+
+            <div class="panel-card" v-if="overviewData.insights">
+              <h3 class="panel-heading">Insights</h3>
+              <div class="telemetry-items">
+                <div class="telemetry-row"><span class="t-label">Today New / Renew</span><span class="t-val font-mono">{{ overviewData.insights.today_new || 0 }} / {{ overviewData.insights.today_renew || 0 }}</span></div>
+                <div class="telemetry-row"><span class="t-label">Support Waiting</span><span class="t-val font-mono">{{ overviewData.insights.support_waiting || 0 }}</span></div>
+                <div class="telemetry-row"><span class="t-label">Expiring 7 days</span><span class="t-val font-mono">{{ (overviewData.insights.expiring_7d || []).length }}</span></div>
+                <div v-for="s in overviewData.insights.stock || []" :key="s.id" class="telemetry-row"><span class="t-label">{{ s.name }} stock left</span><span class="t-val font-mono text-emerald">{{ s.remaining_gb }} GB</span></div>
+                <div v-for="w in overviewData.insights.bandwidth_warnings || []" :key="'bw'+w.id" class="telemetry-row"><span class="t-label">⚠️ {{ w.name }} bandwidth</span><span class="t-val font-mono">{{ w.total_transferred_gb }} GB</span></div>
+                <div v-for="(c, v) in (overviewData.insights.app_versions?.counts || {})" :key="v" class="telemetry-row"><span class="t-label">App {{ v }}</span><span class="t-val font-mono">{{ c }}</span></div>
+              </div>
+              <h3 class="panel-heading" style="margin-top:14px">Daily Revenue (14d)</h3>
+              <div class="telemetry-items">
+                <div v-for="d in overviewData.insights.daily_revenue || []" :key="d.date" class="telemetry-row"><span class="t-label">{{ d.date }}</span><span class="t-val font-mono">{{ Number(d.ks).toLocaleString() }} Ks</span></div>
+              </div>
+              <h3 class="panel-heading" style="margin-top:14px">Top Customers</h3>
+              <div class="telemetry-items">
+                <div v-for="c in overviewData.insights.top_customers || []" :key="c.chat_id" class="telemetry-row"><span class="t-label">{{ c.chat_id }}</span><span class="t-val font-mono">{{ Number(c.total_ks).toLocaleString() }} Ks</span></div>
+              </div>
+              <h3 class="panel-heading" style="margin-top:14px">Expiring Soon</h3>
+              <div class="telemetry-items">
+                <div v-for="(e, i) in (overviewData.insights.expiring_7d || []).slice(0, 10)" :key="i" class="telemetry-row"><span class="t-label">{{ e.name || e.chat_id }}</span><span class="t-val font-mono">{{ e.expire_date }}</span></div>
+              </div>
+            </div>
             <!-- Quick Management Card -->
             <div class="panel-card">
               <h3 class="panel-heading">Quick Actions</h3>

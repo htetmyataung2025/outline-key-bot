@@ -293,8 +293,78 @@ def get_admin_overview_telemetry(force_refresh: bool = False) -> dict:
     points_avg_balance = points_circulation // points_holders if points_holders else 0
     points_reward_ev, points_est_days_to_starter = _reward_velocity()
 
+    # Insights (owner 2026-12-22): read-only aggregates for Control Center.
+    insights = {}
+    try:
+        daily = {}
+        top = {}
+        today_new = today_renew = 0
+        for item in sales_history:
+            d = str(item.get("date") or "")
+            price = int(item.get("price", 0) or 0)
+            if d:
+                daily[d] = daily.get(d, 0) + price
+            cid = str(item.get("chat_id") or item.get("user_id") or "")
+            if cid:
+                top[cid] = top.get(cid, 0) + price
+            if d == today_str:
+                if item.get("renew") or item.get("is_renewal"):
+                    today_renew += 1
+                else:
+                    today_new += 1
+        days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(13, -1, -1)]
+        insights["daily_revenue"] = [{"date": d, "ks": daily.get(d, 0)} for d in days]
+        insights["top_customers"] = [
+            {"chat_id": k, "total_ks": v}
+            for k, v in sorted(top.items(), key=lambda x: -x[1])[:10]]
+        insights["today_new"] = today_new
+        insights["today_renew"] = today_renew
+        expiring = []
+        for entry in (persistent_keys or {}).values():
+            if not isinstance(entry, dict):
+                continue
+            raw = str(entry.get("expire_date") or "")
+            for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+                try:
+                    exp = datetime.strptime(raw[:10], fmt).date()
+                    break
+                except Exception:
+                    exp = None
+            if exp and now.date() <= exp <= now.date() + timedelta(days=7):
+                expiring.append({"chat_id": str(entry.get("chat_id") or ""),
+                                 "name": entry.get("name") or "",
+                                 "server": str(entry.get("server") or ""),
+                                 "expire_date": raw})
+        insights["expiring_7d"] = sorted(expiring, key=lambda x: x["expire_date"])[:50]
+        from bot_app.services.stock import stock_cap_gb, stock_used_gb
+        stock = []
+        for srv in servers:
+            cap = stock_cap_gb(srv.get("id"))
+            if cap:
+                used = stock_used_gb(srv.get("id"))
+                stock.append({"id": srv.get("id"), "name": srv.get("name"),
+                              "cap_gb": cap, "used_gb": used,
+                              "remaining_gb": max(0, cap - used)})
+        insights["stock"] = stock
+        insights["bandwidth_warnings"] = [
+            {"id": s.get("id"), "name": s.get("name"),
+             "total_transferred_gb": s.get("total_transferred_gb")}
+            for s in servers if (s.get("total_transferred_gb") or 0) >= 2000]
+        try:
+            from bot_app.services.app_stats import version_stats
+            insights["app_versions"] = version_stats()
+        except Exception:
+            insights["app_versions"] = {}
+        try:
+            from bot_app.services.support_chat import pending_threads
+            insights["support_waiting"] = len(pending_threads() or [])
+        except Exception:
+            insights["support_waiting"] = 0
+    except Exception:
+        insights = {}
     return {
         "servers": servers,
+        "insights": insights,
         "metrics": {
             "total_active_keys": active_keys_count,
             "total_customers": total_customers,
