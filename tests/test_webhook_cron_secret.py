@@ -1,9 +1,9 @@
 """Webhook secret_token + Vercel cron secret (two-stage rollout).
 
 Stage 1: TELEGRAM_WEBHOOK_SECRET set -> ensure_webhook registers it with
-Telegram; a present-but-wrong header is 403, a missing header is still
-accepted (Telegram does not send it until re-registration).
-Stage 2: TELEGRAM_WEBHOOK_SECRET_ENFORCE=1 -> missing header is 403 too.
+Telegram; observe only — missing AND mismatched headers are accepted
+(rejecting a mismatch took the bot deaf live 2026-12-22).
+Stage 2: TELEGRAM_WEBHOOK_SECRET_ENFORCE=1 -> missing/mismatched is 403.
 CRON_SECRET set -> cron needs Authorization: Bearer on top of the
 spoofable cron user-agent; unset keeps the legacy behaviour.
 """
@@ -81,11 +81,15 @@ def test_webhook_correct_secret_is_processed(client, processed, monkeypatch):
     assert len(processed) == 1
 
 
-def test_webhook_wrong_secret_is_403_and_not_processed(client, processed, monkeypatch):
+def test_webhook_wrong_secret_accepted_until_enforced(client, processed, monkeypatch):
+    # Stage 1 is observe-only: a present-but-wrong header must NOT 403.
+    # Live outage 2026-12-22: Telegram's registered secret differed from
+    # the env value during rollout, so every real update was rejected
+    # and the bot went deaf while header-less probes returned 200.
     monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", SECRET)
     resp = _post(client, {HEADER: "forged"})
-    assert resp.status_code == 403
-    assert processed == []
+    assert resp.status_code == 200
+    assert len(processed) == 1
 
 
 def test_webhook_missing_header_allowed_until_enforced(client, processed, monkeypatch):

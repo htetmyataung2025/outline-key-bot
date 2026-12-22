@@ -529,17 +529,16 @@ def reminder_cron_secret() -> str:
 #
 # TELEGRAM_WEBHOOK_SECRET: when set, ``ensure_webhook`` registers it with
 # Telegram via setWebhook(secret_token=...) and Telegram then sends it back
-# on every update as the X-Telegram-Bot-Api-Secret-Token header. A header
-# that is present must match (hmac) or the update is rejected 403. A
-# *missing* header is still accepted until enforcement is switched on —
-# otherwise the window between setting the env var and the next cron
-# re-registering the webhook (Telegram not sending the header yet) would
-# 403 every real update.
+# on every update as the X-Telegram-Bot-Api-Secret-Token header. Stage 1
+# (enforce off) is OBSERVE ONLY: missing and mismatched headers are both
+# accepted (mismatch logged) — rejecting a mismatch took the bot deaf
+# live on 2026-12-22 when Telegram's registered secret differed from the
+# env value during rollout.
 #
 # TELEGRAM_WEBHOOK_SECRET_ENFORCE=1: stage two. Only flip this AFTER the
 # webhook has been re-registered with the secret (next daily cron, or a
 # manual authenticated /cron-check ping) and updates are arriving with the
-# header. From then on a missing header is also 403. Unset/anything else
+# header. From then on a missing OR mismatched header is 403. Unset/anything else
 # (including a typo) means not enforced, so a bad value can never take the
 # bot deaf; ENFORCE without a secret is a no-op for the same reason.
 #

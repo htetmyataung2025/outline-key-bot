@@ -70,22 +70,29 @@ def _webhook_secret_ok():
 
     - ``TELEGRAM_WEBHOOK_SECRET`` unset: allow (legacy behaviour; deploying
       this code before setting the env var changes nothing live).
-    - Secret set, header present: must match (hmac), else reject. This
-      already blocks forged updates that guess a wrong token.
-    - Secret set, header missing: allow UNTIL
-      ``TELEGRAM_WEBHOOK_SECRET_ENFORCE=1``. Between setting the env var
-      and the next cron re-registering the webhook with
-      ``setWebhook(secret_token=...)``, real Telegram updates carry no
-      header yet — rejecting them would take the bot deaf. Enforce only
-      after that re-registration has happened (see config.py).
+    - Stage 1 (enforce off): OBSERVE ONLY — missing AND mismatched
+      headers are both accepted (mismatch is logged). Rejecting a
+      mismatch here took the bot deaf live (2026-12-22): Telegram had
+      a secret registered that differed from the env value (typed /
+      edited during rollout), so every real update arrived with a
+      present-but-wrong header and got 403, while header-less probes
+      still returned 200 and masked the outage. The cron
+      ``ensure_webhook`` re-registration syncs Telegram to the env
+      value; only after that may stage 2 start.
+    - Stage 2 (``TELEGRAM_WEBHOOK_SECRET_ENFORCE=1``): header must be
+      present and match (hmac), else 403 unprocessed.
     """
     secret = telegram_webhook_secret()
     if not secret:
         return True
     provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-    if not provided:
-        return not telegram_webhook_secret_enforced()
-    return _secret_matches(provided, secret)
+    if _secret_matches(provided, secret):
+        return True
+    if not telegram_webhook_secret_enforced():
+        print("Webhook secret mismatch/missing (stage 1, accepting):",
+              "missing" if not provided else "mismatch")
+        return True
+    return False
 
 
 def _process_update():
@@ -96,7 +103,9 @@ def _process_update():
         if update:
             bot.process_new_updates([update])
     except Exception as e:
+        import traceback
         print("Webhook Processing Error:", e)
+        traceback.print_exc()
     return jsonify({"status": "ok"}), 200
 
 
