@@ -23,7 +23,7 @@ function go(p:string){ triggerHaptic('light'); if(route.path!==p) router.push(p)
   </nav>
 </template>
 <style scoped>
-.nav{display:flex;gap:7px;overflow:auto;margin:16px 18px;padding-bottom:4px;position:relative;z-index:1;scrollbar-width:none}
+.nav{display:flex;gap:7px;overflow:auto;margin:10px 14px 12px;padding-bottom:4px;position:relative;z-index:1;scrollbar-width:none}
 .nav::-webkit-scrollbar{display:none}
 .nav button{white-space:nowrap;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#dbe2ff;border-radius:99px;padding:9px 14px;font-weight:700;cursor:pointer;transition:transform .18s cubic-bezier(.34,1.6,.64,1);font-family:system-ui,sans-serif}
 .nav button:active{transform:scale(.92)}

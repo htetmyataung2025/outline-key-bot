@@ -360,7 +360,7 @@ body {
 </style>
 
 <style scoped>
-.shell{position:relative;z-index:1;display:flex;flex-direction:column;max-width:480px;margin:0 auto;min-height:100vh;width:100%}.app-layout {
+.shell{position:relative;z-index:1;display:flex;flex-direction:column;min-height:100vh;width:100%}.app-layout {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -370,7 +370,7 @@ body {
     radial-gradient(at 85% 85%, rgba(14, 165, 233, 0.04) 0px, transparent 45%);
 }
 
-.layout-main{min-width:0;padding:12px}.layout-main {
+.layout-main{min-width:0;padding:0}.layout-main {
   display: flex;
   flex: 1;
   min-height: calc(100vh - 64px);
@@ -378,7 +378,7 @@ body {
 
 .page-content {
   flex: 1;
-  max-width: 480px;
+  max-width: 1100px;
   margin: 0 auto;
   width: 100%;
   padding-bottom: 24px;

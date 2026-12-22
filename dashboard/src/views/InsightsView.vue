@@ -390,12 +390,12 @@ defineExpose({
 .insights-container {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 4px 0 20px;
 }
 
 @media (max-width: 767px) {
   .insights-container {
-    padding: 14px 12px 85px 12px;
+    padding: 2px 0 40px;
   }
 }
 
