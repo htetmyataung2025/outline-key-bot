@@ -235,6 +235,16 @@ export const sendBroadcast = (payload: { text: string; chat_id?: string; image_b
 export const fetchProfit = () => api.get('/profit').then((r) => r.data)
 export const checkServerAlert = () => api.post('/server-alert/check').then((r) => r.data)
 export const moveKey = (payload: any) => api.post('/keys/move', payload).then((r) => r.data)
+// Bulk move advances in ~35s server chunks (like broadcast) — long timeout.
+export const previewBulkMove = (payload: any) => api.post('/keys/move-bulk/preview', payload).then((r) => r.data)
+export const startBulkMove = (payload: any) =>
+  api.post('/keys/move-bulk', { confirm: true, ...payload }, { timeout: 55000 }).then((r) => r.data)
+export const fetchBulkMoveStatus = () => api.get('/keys/move-bulk/status').then((r) => r.data)
+export const continueBulkMove = () =>
+  api.post('/keys/move-bulk/continue', {}, { timeout: 55000 }).then((r) => r.data)
+export const cancelBulkMove = () => api.post('/keys/move-bulk/cancel', {}).then((r) => r.data)
+export const resumeBulkMove = () =>
+  api.post('/keys/move-bulk/resume', {}, { timeout: 55000 }).then((r) => r.data)
 export const downloadBackup = async () => {
   const r = await api.get('/backup/download', { responseType: 'blob' })
   const a = document.createElement('a')

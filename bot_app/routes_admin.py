@@ -1594,183 +1594,83 @@ def server_alert_check():
 
 @admin_bp.route("/keys/move", methods=["POST"])
 def move_key_endpoint():
-    """Move a key to another server, preserving what the customer has left.
+    """Move one key to another server (services.key_move.move_one_key)."""
+    data = request.get_json(silent=True) or {}
+    from bot_app.services.key_move import move_one_key
+    payload, status = move_one_key(
+        data.get("server_id"), data.get("key_id"),
+        data.get("target_server_id"), current_admin_id())
+    return jsonify(payload), status
 
-    Safety rules:
-    * Per-key lock (``key_move_lock:{src}:{kid}``) — a double-click or a
-      second admin cannot mint two copies; the loser gets 409.
-    * Target server must be On (a configured fleet is enforced; an
-      empty enabled list is the env-only/test setup, where creation
-      itself fails if the target does not resolve).
-    * Remaining quota is preserved, not re-granted: Outline cannot set
-      a used-bytes counter on a new key, so for a limited key the new
-      limit is ``old_limit - used`` (live metrics). If usage cannot be
-      read for a limited key the move fails closed — guessing used=0
-      would hand back quota the customer already spent. Unlimited
-      stays unlimited. A data-full key (remaining 0) is refused.
-    * Name/expiry/chat/order are carried over; the purchase record is
-      swapped to the new key (same helper as replacement, so the app
-      auto-swaps My Keys) and the customer is DM'd the new key
-      best-effort. The old key is deleted only after the copy exists;
-      a failed delete is reported, never silent, and its registry row
-      is kept so the admin can still see/remove it.
+
+@admin_bp.route("/keys/move-bulk/preview", methods=["POST"])
+def move_bulk_preview():
+    """Dry-run count for a whole-server move; touches nothing."""
+    data = request.get_json(silent=True) or {}
+    from bot_app.services.key_move import bulk_preview
+    payload, status = bulk_preview(
+        data.get("server_id"), data.get("target_server_id"))
+    return jsonify(payload), status
+
+
+@admin_bp.route("/keys/move-bulk", methods=["POST"])
+def move_bulk_start():
+    """Start moving every key source -> target (confirm required).
+
+    Advances the first chunk inline; the dashboard then drives
+    /continue until done (same pattern as broadcast). A second start
+    while a job runs is refused with the running progress.
     """
     data = request.get_json(silent=True) or {}
-    src, kid, dst = str(data.get("server_id") or ""), str(data.get("key_id") or ""), str(data.get("target_server_id") or "")
-    if not src or not kid or not dst or src == dst:
-        return jsonify({"error": "server_id, key_id, target_server_id required"}), 400
-    from bot_app.services.outline import (
-        create_outline_key, get_enabled_servers, get_server_api_url,
-        get_server_label,
-    )
-    from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
+    if data.get("confirm") is not True:
+        return jsonify({"error": "confirm_required",
+                        "message": "Bulk move needs confirm: true."}), 400
+    from bot_app.services.key_move import (
+        advance_bulk_move, validate_bulk_move, bulk_status, start_bulk_move)
+    src, dst = str(data.get("server_id") or ""), str(data.get("target_server_id") or "")
+    err, status = validate_bulk_move(src, dst)
+    if err:
+        return jsonify(err), status
+    job, created = start_bulk_move(current_admin_id(), src, dst)
+    if not created:
+        return jsonify({"success": False, "created": False,
+                        "error": "bulk_move_in_progress",
+                        "message": "Bulk move တစ်ခု လုပ်နေဆဲပါ — ပြီးမှ နောက်တစ်ခု စပါ။",
+                        **bulk_status(job)}), 409
+    job, busy = advance_bulk_move(job=job)
+    return jsonify({"success": True, "created": True, "busy": busy,
+                    **bulk_status(job)}), 200
 
-    enabled_ids = {str(s.get("id")) for s in get_enabled_servers()}
-    if enabled_ids and dst not in enabled_ids:
-        return jsonify({
-            "error": "target_server_disabled",
-            "message": "Target server is Off / not available — key not moved.",
-        }), 400
 
-    lock_key = f"key_move_lock:{src}:{kid}"
-    lock = redis_set_nx(lock_key, 120)
-    if lock is False:
-        return jsonify({"error": "key_move_in_progress"}), 409
-    if lock is None and kv_configured():
-        return jsonify({"error": "service_unavailable"}), 503
-    try:
-        entry = None
-        for e in load_persistent_keys().values():
-            if str(e.get("server")) == src and str(e.get("key_id")) == kid:
-                entry = e
-                break
-        if not entry:
-            return jsonify({"error": "key not found in registry"}), 404
+@admin_bp.route("/keys/move-bulk/status", methods=["GET"])
+def move_bulk_status():
+    from bot_app.services.key_move import bulk_status
+    return jsonify({"success": True, **bulk_status()}), 200
 
-        api_url = get_server_api_url(src)
-        limit = entry.get("limit_bytes")
-        used_bytes = 0
-        remaining_bytes = None
-        if limit:
-            limit = int(limit)
-            if not api_url:
-                return jsonify({
-                    "error": "usage_unavailable",
-                    "message": "Cannot read used data from the source server — "
-                               "key not moved (remaining quota must be preserved).",
-                }), 502
-            try:
-                metrics = requests.get(f"{api_url}/metrics/transfer",
-                                       verify=False, timeout=8)
-                if metrics.status_code != 200:
-                    raise RuntimeError(f"HTTP {metrics.status_code}")
-                used_bytes = int(metrics.json().get(
-                    "bytesTransferredByUserId", {}).get(str(kid), 0))
-            except Exception:
-                return jsonify({
-                    "error": "usage_unavailable",
-                    "message": "Cannot read used data from the source server — "
-                               "key not moved (remaining quota must be preserved).",
-                }), 502
-            remaining_bytes = limit - used_bytes
-            if remaining_bytes <= 0:
-                return jsonify({
-                    "error": "data_full",
-                    "message": "Key has no remaining data — nothing to move.",
-                    "used_bytes": used_bytes, "limit_bytes": limit,
-                }), 400
 
-        # Preserve the human label (strip the packed "(chat_id) date"
-        # create_outline_key re-adds), the expiry (an unknown/no-expiry
-        # key keeps the unknown marker instead of silently gaining a
-        # fresh 30 days), the owner and the order id.
-        base_name = clean_key_label(entry.get("name") or "") or "Moved Key"
-        order_id = entry.get("order_id")
-        result = create_outline_key(
-            server_num=dst, user_name=base_name,
-            custom_gb=(remaining_bytes / 1000 ** 3) if remaining_bytes else None,
-            unlimited_data=not limit,
-            target_chat_id=entry.get("chat_id") or None,
-            custom_expire_date=entry.get("expire_date") or "မသိရှိပါ",
-            order_id=order_id if order_id and order_id != "N/A" else None)
-        if not result or not result[0]:
-            return jsonify({"error": "failed to create key on target server"}), 502
-        new_key = result[0]
+@admin_bp.route("/keys/move-bulk/continue", methods=["POST"])
+def move_bulk_continue():
+    """Advance the running job one chunk (dashboard auto-continue)."""
+    from bot_app.services.key_move import advance_bulk_move, bulk_status
+    job, busy = advance_bulk_move()
+    return jsonify({"success": True, "busy": busy,
+                    **bulk_status(job)}), 200
 
-        # Delete old only after the copy exists; verify the status.
-        old_deleted = False
-        if api_url:
-            try:
-                del_resp = requests.delete(f"{api_url}/access-keys/{kid}",
-                                           verify=False, timeout=8)
-                old_deleted = del_resp.status_code in (200, 204, 404)
-            except Exception:
-                old_deleted = False
-        if old_deleted:
-            delete_persistent_key(src, kid)
 
-        # Swap the purchase record to the new key/server in place so
-        # App History / My Keys follow the move (best-effort).
-        purchase_updated = False
-        chat_id = entry.get("chat_id")
-        if chat_id:
-            try:
-                from bot_app.services.orders import (
-                    update_purchase_key_for_replacement,
-                )
-                purchase_updated = bool(update_purchase_key_for_replacement(
-                    chat_id, entry.get("access_url", ""), new_key, dst))
-            except Exception:
-                purchase_updated = False
+@admin_bp.route("/keys/move-bulk/cancel", methods=["POST"])
+def move_bulk_cancel():
+    from bot_app.services.key_move import bulk_status, cancel_bulk_move
+    return jsonify({"success": True, **bulk_status(cancel_bulk_move())}), 200
 
-        # Notify the customer with the new key (best-effort DM).
-        notified = False
-        if chat_id:
-            try:
-                from bot_app.extensions import bot as _bot
-                from bot_app.helpers.deeplink import get_key_delivery_markup
-                remaining_line = (
-                    "∞ Unlimited" if not limit
-                    else f"{remaining_bytes / 1000 ** 3:.2f} GB")
-                _bot.send_message(
-                    chat_id,
-                    f"📡 <b>လူကြီးမင်း၏ VPN Key ကို Server အသစ်သို့ "
-                    f"ပြောင်းပေးလိုက်ပါပြီခင်ဗျာ!</b>\n\n"
-                    f"📡 <b>Server အသစ်:</b> {get_server_label(dst)}\n\n"
-                    f"🧰 <b>ကျန်ရှိသော Data:</b> {remaining_line}\n\n"
-                    f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> "
-                    f"{entry.get('expire_date') or 'မသိရှိပါ'}\n\n"
-                    f"🔑 <b>VPN Key အသစ်:</b>\n\n<code>{new_key}</code>",
-                    parse_mode="HTML",
-                    reply_markup=get_key_delivery_markup(new_key))
-                notified = True
-            except Exception:
-                notified = False
 
-        record_audit_log(
-            admin_id=current_admin_id(), action="KEY_MOVE",
-            target_type="key", target_id=kid,
-            details={"from": src, "to": dst, "used_bytes": used_bytes,
-                     "remaining_bytes": remaining_bytes,
-                     "old_key_deleted": old_deleted,
-                     "purchase_updated": purchase_updated,
-                     "customer_notified": notified})
-        payload = {
-            "success": True, "new_key": new_key,
-            "used_bytes": used_bytes,
-            "old_limit_bytes": int(limit) if limit else None,
-            "remaining_bytes": remaining_bytes,
-            "new_limit_bytes": remaining_bytes,
-            "old_key_deleted": old_deleted,
-            "purchase_updated": purchase_updated,
-            "customer_notified": notified,
-        }
-        if not old_deleted:
-            payload["warning"] = (
-                "New key created, but the old key could not be deleted "
-                "from the source server — delete it manually or the "
-                "customer keeps both keys.")
-        return jsonify(payload), 200
-    finally:
-        if lock is True:
-            redis_delete(lock_key)
+@admin_bp.route("/keys/move-bulk/resume", methods=["POST"])
+def move_bulk_resume():
+    """Resume a cancelled job and advance one chunk."""
+    from bot_app.services.key_move import (
+        advance_bulk_move, bulk_status, resume_bulk_move)
+    job = resume_bulk_move()
+    busy = False
+    if job and job.get("status") == "running":
+        job, busy = advance_bulk_move(job=job)
+    return jsonify({"success": True, "busy": busy,
+                    **bulk_status(job)}), 200

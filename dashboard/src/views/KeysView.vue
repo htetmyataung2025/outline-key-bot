@@ -7,6 +7,12 @@ import {
   extendKey,
   deleteKey,
   moveKey,
+  previewBulkMove,
+  startBulkMove,
+  fetchBulkMoveStatus,
+  continueBulkMove,
+  cancelBulkMove,
+  resumeBulkMove,
   deleteExpiredKeys,
   triggerHaptic,
   triggerHapticNotification,
@@ -311,6 +317,132 @@ async function handleMove(row: any) {
   if (!target) return
   try { const r = await moveKey({server_id: row.server, key_id: row.key_id, target_server_id: target}); message.success('Moved — new key: ' + r.new_key) } catch(e:any){ message.error(e?.response?.data?.error || 'Move failed') }
 }
+// ── Bulk move: every key on a source server -> target server ────────
+// Dry-run preview first, explicit confirm, then the dashboard drives
+// the resumable backend job chunk by chunk (like broadcast) with live
+// progress; cancel stops between keys, resume continues the rest.
+const showBulkModal = ref(false)
+const bulkSrc = ref('')
+const bulkDst = ref('')
+const bulkPreview = ref<any>(null)
+const bulkJob = ref<any>(null)
+const bulkBusy = ref(false)
+const bulkDriving = ref(false)
+
+const bulkTargetOptions = computed(() =>
+  provisionServerOptions.value.filter((o) => o.value !== bulkSrc.value),
+)
+const bulkEtaText = computed(() => {
+  const eta = bulkJob.value?.eta_s
+  if (eta === null || eta === undefined) return ''
+  if (eta <= 0) return 'ပြီးခါနီးပြီ'
+  const m = Math.floor(eta / 60)
+  const sec = eta % 60
+  return m > 0 ? `ကျန်ချိန် ≈ ${m} မိနစ် ${sec} စက္ကန့်` : `ကျန်ချိန် ≈ ${sec} စက္ကန့်`
+})
+
+function bulkError(e: any, fallback: string) {
+  message.error(e?.response?.data?.message || e?.response?.data?.error || fallback)
+}
+
+async function openBulkModal() {
+  showBulkModal.value = true
+  bulkPreview.value = null
+  if (!bulkSrc.value && configuredServers.value.length) {
+    bulkSrc.value = String(configuredServers.value[0].id)
+  }
+  try {
+    const st = await fetchBulkMoveStatus()
+    if (st && st.status && st.status !== 'idle') {
+      bulkJob.value = st
+      if (st.status === 'running') driveBulkMove()
+    }
+  } catch { /* status is best-effort on open */ }
+}
+
+async function runBulkPreview() {
+  if (!bulkSrc.value || !bulkDst.value) return
+  bulkBusy.value = true
+  try {
+    bulkPreview.value = await previewBulkMove({
+      server_id: bulkSrc.value, target_server_id: bulkDst.value,
+    })
+  } catch (e: any) {
+    bulkPreview.value = null
+    bulkError(e, 'Preview failed')
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function driveBulkMove() {
+  if (bulkDriving.value) return
+  bulkDriving.value = true
+  try {
+    while (bulkJob.value?.status === 'running') {
+      const st = await continueBulkMove()
+      bulkJob.value = st
+      if (st.busy) {
+        // Another tab/request is advancing it — just poll progress.
+        await new Promise((r) => setTimeout(r, 3000))
+        bulkJob.value = await fetchBulkMoveStatus()
+      }
+    }
+    if (bulkJob.value?.status === 'done') {
+      message.success(
+        `Bulk move ပြီးပါပြီ — ပြောင်းပြီး ${bulkJob.value.moved}/${bulkJob.value.total}` +
+        (bulkJob.value.failed ? ` · မအောင်မြင် ${bulkJob.value.failed}` : ''))
+      loadKeys({ silent: true })
+    }
+  } catch (e: any) {
+    bulkError(e, 'Bulk move ဆက်လုပ်မရပါ — Resume နှိပ်ပြီး ပြန်စပါ')
+  } finally {
+    bulkDriving.value = false
+  }
+}
+
+async function confirmBulkMove() {
+  bulkBusy.value = true
+  try {
+    bulkJob.value = await startBulkMove({
+      server_id: bulkSrc.value, target_server_id: bulkDst.value,
+    })
+    bulkPreview.value = null
+    driveBulkMove()
+  } catch (e: any) {
+    if (e?.response?.status === 409 && e.response.data) {
+      bulkJob.value = e.response.data
+      message.warning('Bulk move တစ်ခု လုပ်နေဆဲပါ')
+      driveBulkMove()
+    } else {
+      bulkError(e, 'Bulk move စမရပါ')
+    }
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function cancelBulk() {
+  try {
+    bulkJob.value = await cancelBulkMove()
+    message.warning('Bulk move ရပ်လိုက်ပါပြီ — ပြောင်းပြီးသား key တွေ အတိုင်းပဲ ရှိမယ်')
+  } catch (e: any) {
+    bulkError(e, 'Cancel failed')
+  }
+}
+
+async function resumeBulk() {
+  bulkBusy.value = true
+  try {
+    bulkJob.value = await resumeBulkMove()
+    driveBulkMove()
+  } catch (e: any) {
+    bulkError(e, 'Resume failed')
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
 async function handleDelete(row: any): Promise<boolean> {
   triggerHaptic('medium')
   try {
@@ -457,9 +589,18 @@ async function handleCreateKey() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   loadKeys()
   loadServers()
+  // A bulk move left running (tab closed mid-job) resumes driving here.
+  try {
+    const st = await fetchBulkMoveStatus()
+    if (st?.status === 'running') {
+      bulkJob.value = st
+      message.info(`Bulk move လုပ်နေဆဲ — ${st.moved}/${st.total} ပြောင်းပြီး`)
+      driveBulkMove()
+    }
+  } catch { /* best-effort */ }
 })
 
 defineExpose({
@@ -480,6 +621,9 @@ defineExpose({
             <TrashOutline />
           </template>
           Delete Expired
+        </NButton>
+        <NButton class="bulk-btn" secondary size="medium" @click="openBulkModal">
+          🔀 Bulk Move
         </NButton>
         <NButton class="provision-btn" type="primary" size="medium" @click="showCreateModal = true">
           <template #icon>
@@ -653,6 +797,89 @@ defineExpose({
         <NEmpty description="No keys match the current filters" />
       </div>
     </NSpin>
+
+<!-- Bulk Move Modal -->
+    <NModal :block-scroll="false"
+      v-model:show="showBulkModal"
+      preset="card"
+      title="🔀 Bulk Key Move"
+      style="max-width: 520px; width: calc(100vw - 32px);"
+    >
+      <div class="bulk-body">
+        <p class="bulk-desc">
+          Server တစ်ခုက key <b>အကုန်လုံး</b>ကို နောက် server ကို ပြောင်းမယ်။
+          ကျန် GB / သက်တမ်း / နာမည် အတိုင်းပဲ ဆက်ပါမယ်၊ customer ဆီ
+          Telegram + App Noti နဲ့ key အသစ် အလိုလို ပို့ပေးမယ်။
+        </p>
+        <div class="bulk-row">
+          <NSelect v-model:value="bulkSrc" :options="provisionServerOptions"
+                   placeholder="Source server" @update:value="bulkPreview = null" />
+          <span class="bulk-arrow">→</span>
+          <NSelect v-model:value="bulkDst" :options="bulkTargetOptions"
+                   placeholder="Target server" @update:value="bulkPreview = null" />
+        </div>
+
+        <div v-if="bulkPreview" class="bulk-preview">
+          <div class="bulk-preview-main">
+            {{ bulkPreview.source_label }} → {{ bulkPreview.target_label }} :
+            <b>{{ bulkPreview.total }} keys</b>
+          </div>
+          <div class="bulk-preview-sub">
+            Customer ရှိ {{ bulkPreview.with_customer }} · Limited {{ bulkPreview.limited }}
+            · Unlimited {{ bulkPreview.unlimited }}
+          </div>
+          <div v-if="bulkPreview.sample?.length" class="bulk-sample">
+            <div v-for="k in bulkPreview.sample" :key="k.key_id">
+              🔑 {{ k.name || k.key_id }} · {{ k.expire_date }}
+            </div>
+            <div v-if="bulkPreview.total > bulkPreview.sample.length">
+              … နောက်ထပ် {{ bulkPreview.total - bulkPreview.sample.length }} ခု
+            </div>
+          </div>
+        </div>
+
+        <div v-if="bulkJob && bulkJob.status !== 'idle'" class="bulk-progress">
+          <div class="bulk-progress-head">
+            <b>{{ bulkJob.source_label }} → {{ bulkJob.target_label }}</b>
+            <span class="bulk-status">{{ bulkJob.status }}</span>
+          </div>
+          <NProgress type="line" :percentage="bulkJob.percent || 0"
+                     :height="10" :border-radius="5" processing />
+          <div class="bulk-counts">
+            ပြောင်းပြီး {{ bulkJob.moved }}/{{ bulkJob.total }}
+            · ကျန် {{ bulkJob.remaining }}
+            · ⏭ {{ bulkJob.skipped }} · ❌ {{ bulkJob.failed }}
+            <span v-if="bulkJob.status === 'running' && bulkEtaText">· ⏳ {{ bulkEtaText }}</span>
+          </div>
+          <div class="bulk-counts">
+            📨 Telegram {{ bulkJob.notified }} · 📱 App {{ bulkJob.app_notified }}
+            <span v-if="bulkJob.old_delete_failed">
+              · ⚠️ အဟောင်း မဖျက်နိုင်တာ {{ bulkJob.old_delete_failed }}
+            </span>
+          </div>
+          <div v-if="bulkJob.failures?.length" class="bulk-failures">
+            <div v-for="(f, i) in bulkJob.failures" :key="i">
+              {{ f.skipped ? '⏭' : '❌' }} {{ f.name || f.key_id }} — {{ f.error }}
+            </div>
+          </div>
+        </div>
+
+        <div class="bulk-actions">
+          <NButton @click="showBulkModal = false">ပိတ်မယ်</NButton>
+          <NButton v-if="bulkJob?.status === 'running'" type="error" secondary
+                   @click="cancelBulk">🛑 ရပ်မယ်</NButton>
+          <NButton v-if="bulkJob?.status === 'cancelled'" type="primary"
+                   :loading="bulkBusy" @click="resumeBulk">▶️ ဆက်ပြောင်းမယ်</NButton>
+          <NButton v-if="!bulkPreview && bulkJob?.status !== 'running'"
+                   :disabled="!bulkSrc || !bulkDst" :loading="bulkBusy"
+                   @click="runBulkPreview">👁 အရင်ကြည့်မယ် (Preview)</NButton>
+          <NButton v-if="bulkPreview && bulkPreview.total > 0"
+                   type="primary" :loading="bulkBusy" @click="confirmBulkMove">
+            ✅ သေချာတယ် — {{ bulkPreview.total }} ခု ပြောင်းမယ်
+          </NButton>
+        </div>
+      </div>
+    </NModal>
 
     <!-- Create Key Modal -->
     <NModal :block-scroll="false"
@@ -1573,6 +1800,26 @@ defineExpose({
   border-color: rgba(167, 139, 250, 0.15);
   border-radius: 16px;
 }
+
+.bulk-body { display: flex; flex-direction: column; gap: 14px; }
+.bulk-desc { margin: 0; font-size: 13px; line-height: 1.55; opacity: .85; }
+.bulk-row { display: flex; align-items: center; gap: 10px; }
+.bulk-row .n-select { flex: 1; min-width: 0; }
+.bulk-arrow { font-size: 18px; font-weight: 800; }
+.bulk-preview, .bulk-progress {
+  border: 1px solid rgba(255,255,255,.11); border-radius: 14px;
+  background: rgba(255,255,255,.05); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.bulk-preview-main { font-size: 15px; }
+.bulk-preview-sub, .bulk-counts { font-size: 12.5px; opacity: .8; }
+.bulk-sample, .bulk-failures {
+  font-size: 12px; line-height: 1.6; opacity: .75;
+  max-height: 120px; overflow-y: auto;
+}
+.bulk-progress-head { display: flex; justify-content: space-between; gap: 10px; }
+.bulk-status { text-transform: uppercase; font-size: 11px; letter-spacing: .06em; opacity: .7; }
+.bulk-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 </style>
 
 .expiry-today{color:#f87171!important;font-weight:800}
