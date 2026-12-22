@@ -60,7 +60,7 @@ img,video,canvas,svg{max-width:100%}
 .page-content>*{max-width:100%;min-width:0}
 .n-modal-container,.n-card{max-width:calc(100vw - 24px)!important}
 .n-form-item{max-width:100%}
-.n-form-item-blank,.n-input,.n-select,.n-input-number{width:100%!important;min-width:0!important}
+.n-form-item-blank,.n-form-item-blank .n-input,.n-form-item-blank .n-select,.n-form-item-blank .n-input-number{width:100%!important;min-width:0!important}
 .n-data-table-wrapper{overflow-x:auto}
 @media(max-width:640px){
   .page-content{padding:16px!important}
@@ -87,4 +87,45 @@ img,video,canvas,svg{max-width:100%}
   .status-pill{flex-shrink:0;padding:4px 9px!important}
   .status-label{font-size:10.5px!important;white-space:nowrap!important}
   .header-actions{gap:6px!important;flex-shrink:0}
+}
+
+/* Mobile compact + readable filters (owner 2026-12-22): cards were chunky,
+   filter selects shrank to chevron-only squares. Search full width, selects
+   in a 2-col grid with full labels, dropdown menus readable. */
+.n-base-select-menu,.n-dropdown-menu,.n-popover{
+  background:#151331!important;border:1px solid rgba(255,255,255,.16)!important;
+  border-radius:14px!important;box-shadow:0 18px 44px rgba(0,0,0,.55)!important;color:#eef0ff!important}
+.n-base-select-option{font-size:14px!important;color:#eef0ff!important;padding:10px 14px!important;min-height:40px}
+.n-base-select-option--selected{color:#34d399!important;font-weight:700}
+.n-base-select-option--pending{background:rgba(139,92,246,.18)!important}
+.n-base-selection-label{color:#eef0ff!important;font-size:13.5px!important}
+.n-base-selection-placeholder{color:#9aa3c7!important}
+@media(max-width:767px){
+  .page-content{padding:12px!important}
+  /* filter bars: search full width, selects 2-col */
+  .filters-row{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px!important}
+  .filters-row .search-input{grid-column:1/-1;width:100%!important;min-width:0!important;flex:none!important}
+  .filters-row .n-select,.filters-row .filter-select,.filters-row .status-select,
+  .filters-row .server-select,.filters-row .sort-select{width:100%!important;min-width:0!important;flex:none!important}
+  .filter-summary{gap:8px 12px!important;margin-top:10px!important;font-size:11.5px!important}
+  .toolbar{flex-wrap:wrap!important;gap:8px!important}
+  .toolbar .search-input,.search-input{flex:1 1 100%!important;min-width:0!important}
+  /* compact cards everywhere */
+  .kpi-card{padding:11px 12px!important;min-height:0!important}
+  .kpi-value,.ins-stat-value{font-size:18px!important}
+  .kpi-sub,.ins-stat-sub{font-size:11px!important}
+  .node-row-card,.panel-card,.side-panel,.key-card,.code-card,.server-card,
+  .plan-card,.settings-card,.info-panel,.records-panel,.ins-stat,.insights-card,
+  .summary-card,.tools-panel{padding:12px!important}
+  .n-card__content{padding:12px!important}
+  .n-card__header,.n-card__footer{padding:10px 12px!important}
+  .filter-card{margin-bottom:12px!important}
+  .stat-chip{padding:7px 10px!important;gap:6px!important}
+  .chip-num{font-size:13px!important}
+  .chip-label{font-size:11px!important}
+  .view-header,.page-header,.overview-header,.hero{padding:14px 16px!important;margin-bottom:12px!important}
+  .page-title,.hero-title{font-size:18px!important}
+  .page-subtitle,.hero-sub{font-size:12px!important}
+  .table-row{padding:11px 12px!important}
+  .n-base-select-menu{max-width:calc(100vw - 24px)!important}
 }
