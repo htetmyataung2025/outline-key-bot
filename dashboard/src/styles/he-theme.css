@@ -45,7 +45,11 @@ button{transition:transform .18s cubic-bezier(.34,1.6,.64,1)}
 button:active{transform:scale(.92)}
 .n-button--primary-type{background:linear-gradient(135deg,#8b5cf6,#06b6d4)!important;border:none!important;color:#fff!important}
 /* inputs glass */
-.n-input,.n-input__input-el{background:rgba(255,255,255,.06)!important;border-radius:12px!important}
+.n-input{background:rgba(255,255,255,.06)!important;border-radius:12px!important}
+.n-input__input-el,.n-input__textarea-el,.n-base-selection,.n-base-selection-label{background:transparent!important;border-radius:0!important}
+.n-input__border,.n-input__state-border,.n-base-selection__border,.n-base-selection__state-border{border-radius:12px!important}
+.n-select .n-base-selection{background:rgba(255,255,255,.06)!important;border-radius:12px!important}
+.n-input-number .n-input{background:transparent!important}
 /* tables */
 .n-data-table{background:rgba(255,255,255,.04)!important;border:1px solid rgba(255,255,255,.11)!important;border-radius:18px!important;overflow:hidden}
 
