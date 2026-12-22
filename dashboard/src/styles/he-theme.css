@@ -48,3 +48,26 @@ button:active{transform:scale(.92)}
 .n-input,.n-input__input-el{background:rgba(255,255,255,.06)!important;border-radius:12px!important}
 /* tables */
 .n-data-table{background:rgba(255,255,255,.04)!important;border:1px solid rgba(255,255,255,.11)!important;border-radius:18px!important;overflow:hidden}
+
+/* Mobile overflow fixes 2026-12-22 */
+html,body{max-width:100%;overflow-x:hidden}
+img,video,canvas,svg{max-width:100%}
+.layout-main,.page-content{min-width:0;width:100%}
+.page-content>*{max-width:100%;min-width:0}
+.n-modal-container,.n-card{max-width:calc(100vw - 24px)!important}
+.n-form-item{max-width:100%}
+.n-form-item-blank,.n-input,.n-select,.n-input-number{width:100%!important;min-width:0!important}
+.n-data-table-wrapper{overflow-x:auto}
+@media(max-width:640px){
+  .page-content{padding:0 12px 20px!important}
+  .app-header{padding:14px 12px 0!important}
+  .brand-text{min-width:0}
+  .app-title{font-size:17px!important;white-space:nowrap}
+  .app-subtitle{font-size:10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sync-pill,.pill,.status-label{white-space:nowrap!important;font-size:10px!important;padding:5px 8px!important}
+  .n-form-item{flex-direction:column!important;align-items:stretch!important}
+  .n-form-item-label{width:auto!important;text-align:left!important;padding-bottom:4px!important}
+  .ins-stat-grid,.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .profit-grid{grid-template-columns:1fr!important}
+  [class*="-grid"]>*{min-width:0}
+}
