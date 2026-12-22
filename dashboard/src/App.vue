@@ -13,7 +13,7 @@ import {
 import { KeyOutline, LockClosedOutline, PersonOutline } from '@vicons/ionicons5'
 import { themeOverrides } from '@/theme'
 import AppHeader from '@/components/layout/AppHeader.vue'
-import SideNav from '@/components/layout/SideNav.vue'
+import PillNav from '@/components/layout/PillNav.vue'
 import { adminLogin, fetchSlips, fetchDataVersion, openVersionStream } from '@/api'
 
 const pendingSlipsCount = ref(0)
@@ -241,7 +241,7 @@ onUnmounted(() => {
             @logout="handleLogout" @toggle="collapsed=!collapsed"
           />
 
-          <SideNav :pending-slips-count="pendingSlipsCount" :collapsed="collapsed" @toggle="collapsed=!collapsed" />
+          <PillNav :pending-slips-count="pendingSlipsCount" />
           <div class="layout-main">
 
             <!-- Router View Content Container -->
@@ -360,7 +360,7 @@ body {
 </style>
 
 <style scoped>
-.shell{position:relative;z-index:1;display:grid;grid-template-columns:250px 1fr;grid-template-rows:62px 1fr;min-height:100vh}.shell.collapsed{grid-template-columns:76px 1fr}.shell.collapsed :deep(.side .txt),.shell.collapsed :deep(.side .label),.shell.collapsed :deep(.side .sync),.shell.collapsed :deep(.side .collapse){display:none}@media(max-width:760px){.shell,.shell.collapsed{grid-template-columns:1fr;grid-template-rows:62px auto 1fr}}.app-layout {
+.shell{position:relative;z-index:1;display:flex;flex-direction:column;max-width:480px;margin:0 auto;min-height:100vh;width:100%}.app-layout {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -370,7 +370,7 @@ body {
     radial-gradient(at 85% 85%, rgba(14, 165, 233, 0.04) 0px, transparent 45%);
 }
 
-.layout-main{min-width:0;padding:22px}.layout-main {
+.layout-main{min-width:0;padding:12px}.layout-main {
   display: flex;
   flex: 1;
   min-height: calc(100vh - 64px);
@@ -378,7 +378,7 @@ body {
 
 .page-content {
   flex: 1;
-  max-width: 1440px;
+  max-width: 480px;
   margin: 0 auto;
   width: 100%;
   padding-bottom: 24px;

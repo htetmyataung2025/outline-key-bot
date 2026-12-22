@@ -75,3 +75,7 @@ img,video,canvas,svg{max-width:100%}
   .profit-grid{grid-template-columns:1fr!important}
   [class*="-grid"]>*{min-width:0}
 }
+/* Mobile-first shell (owner 2026-12-22) */
+.app-layout{max-width:480px!important;margin:0 auto!important}
+.page-content{max-width:480px!important}
+@media(min-width:481px){body{background:#04050d}}
