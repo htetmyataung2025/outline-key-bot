@@ -68,9 +68,11 @@ function handleToggle() { triggerHaptic('light'); emit('toggle') }
 .pill{background:rgba(52,211,153,.15);color:#34d399;padding:6px 12px;border-radius:99px;font-size:11px;font-weight:800;white-space:nowrap}
 .pill.gray{background:rgba(255,255,255,.07);color:#aab3d6}
 @media (max-width:760px){
-  .top{padding:0 12px;gap:9px}
-  .sub,.pill.gray{display:none}
-  .title{font-size:16px}
-  .pill{padding:5px 9px;font-size:10.5px}
+  .top{padding:0 12px;gap:10px}
+  /* Mobile topbar: hamburger + logo + title only. Sync/Admin/clock
+     pills, v2.1 and sub hidden (refresh/logout live in the drawer). */
+  .sub,.ver,.top-right{display:none}
+  .brand-text{flex:1;min-width:0;overflow:hidden}
+  .title{font-size:17px;overflow:hidden;text-overflow:ellipsis}
 }
 </style>

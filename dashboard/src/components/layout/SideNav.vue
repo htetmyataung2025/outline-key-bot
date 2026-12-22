@@ -8,8 +8,10 @@ import { triggerHaptic } from '@/api'
 const props = defineProps<{
   pendingSlipsCount?: number
   liveMode?: 'stream' | 'poll' | 'off'
+  open?: boolean
+  collapsed?: boolean
 }>()
-const emit = defineEmits(['toggle', 'navigate'])
+const emit = defineEmits(['toggle', 'navigate', 'refresh', 'logout'])
 const route = useRoute()
 const router = useRouter()
 const items = [
@@ -30,7 +32,7 @@ function go(p: string) {
 </script>
 
 <template>
-  <aside class="side">
+  <aside class="side" :class="{ open: props.open, collapsed: props.collapsed }">
     <div class="label">MANAGEMENT</div>
     <a
       v-for="i in items"
@@ -51,6 +53,10 @@ function go(p: string) {
       <small>{{ props.liveMode === 'stream' ? 'All nodes synced' : props.liveMode === 'poll' ? 'Checking every 30s' : 'Live sync offline' }}</small>
     </div>
     <button class="collapse" @click="emit('toggle')">‹ Collapse Menu</button>
+    <div class="drawer-actions">
+      <button @click="emit('refresh')">↻ Refresh</button>
+      <button @click="emit('logout')">⎋ Logout</button>
+    </div>
   </aside>
 </template>
 
@@ -70,23 +76,25 @@ function go(p: string) {
 .sync small{display:block;color:#a7b4d8;font-size:11px;margin-top:2px}
 .sync.off{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.14)}
 .sync.off b{color:#aab3d6}
+.drawer-actions{display:none;gap:8px;margin-top:10px}
+.drawer-actions button{flex:1;padding:10px;border-radius:12px;cursor:pointer;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#c9d1f2;font-weight:700}
 .collapse{margin-top:10px;width:100%;padding:10px;border-radius:12px;cursor:pointer;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#c9d1f2;font-weight:700}
 /* Collapsed desktop sidebar (76px): icons only */
-:global(.shell.collapsed) .nav-item b,
-:global(.shell.collapsed) .nav-item small,
-:global(.shell.collapsed) .label,
-:global(.shell.collapsed) .sync,
-:global(.shell.collapsed) .collapse{display:none}
+.side.collapsed .nav-item b,
+.side.collapsed .nav-item small,
+.side.collapsed .label,
+.side.collapsed .sync,
+.side.collapsed .collapse{display:none}
 @media (max-width:760px){
-  .side{position:fixed;top:0;left:0;bottom:0;width:264px;z-index:30;transform:translateX(-105%);transition:transform .32s cubic-bezier(.22,1,.36,1);background:rgba(10,10,28,.92);backdrop-filter:blur(18px);box-shadow:24px 0 60px rgba(0,0,0,.55);overflow-y:auto}
-  :global(.shell.open) .side{transform:none}
+  .side{position:fixed;top:0;left:0;bottom:0;width:264px;z-index:60;transform:translateX(-105%);transition:transform .32s cubic-bezier(.22,1,.36,1);background:rgba(10,10,28,.92);backdrop-filter:blur(18px);box-shadow:24px 0 60px rgba(0,0,0,.55);overflow-y:auto}
+  .side.open{transform:none}
   /* Drawer always shows labels, even if desktop was collapsed */
-  :global(.shell.collapsed) .nav-item b,
-  :global(.shell.collapsed) .nav-item small,
-  :global(.shell.collapsed) .label,
-  :global(.shell.collapsed) .sync,
-  :global(.shell.collapsed) .collapse{display:block}
-  :global(.shell.collapsed) .nav-item b{display:block}
+  .side.collapsed .nav-item b,
+  .side.collapsed .nav-item small,
+  .side.collapsed .label,
+  .side.collapsed .sync{display:block}
+  .side.collapsed .collapse{display:none}
+  .drawer-actions{display:flex}
 }
 @media (prefers-reduced-motion:reduce){
   .side{transition:none}
