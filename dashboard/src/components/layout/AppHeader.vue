@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { triggerHaptic } from '@/api'
 import { useSidebar } from '@/composables/useSidebar'
@@ -28,8 +28,8 @@ const props = defineProps<{
   /** Push-channel health: 'stream' = SSE live, 'poll' = fallback polling, 'off' = down. */
   liveMode?: 'stream' | 'poll' | 'off'
 }>()
-const emit = defineEmits(['refresh', 'logout'])
-const { isCollapsed, toggle: toggleSidebar } = useSidebar()
+const emit = defineEmits(['refresh', 'logout', 'toggle'])
+const { isCollapsed } = useSidebar()
 
 const yangonTime = ref('')
 let timer: any = null
@@ -57,13 +57,12 @@ function handleLogout() {
 
 function handleToggleSidebar() {
   triggerHaptic('light')
-  toggleSidebar()
+  emit('toggle')
 }
 
 // Mobile hamburger menu: every page in one clean list, so the bottom
 // bar can stay at 4 tabs (Overview / Insights / Keys / Config).
 const route = useRoute()
-const routeLabel = computed(() => ({'/overview':'Overview','/insights':'Insights','/slips':'Slips Queue','/purchases':'Purchases','/keys':'Access Keys','/redeems':'Redeem Codes','/customers':'Customers','/settings':'Settings'} as any)[route.path] || 'Overview')
 const router = useRouter()
 const showMenu = ref(false)
 const menuItems = [
@@ -99,7 +98,7 @@ onUnmounted(() => {
       <!-- Sidebar Toggle: DESKTOP ONLY (Hidden on mobile) -->
       <NTooltip trigger="hover">
         <template #trigger>
-          <button class="sidebar-toggle-btn desktop-only" @click="handleToggleSidebar">
+          <button class="sidebar-toggle-btn" @click="handleToggleSidebar">
             <MenuOutline class="toggle-icon" />
           </button>
         </template>
@@ -112,10 +111,10 @@ onUnmounted(() => {
         <div class="logo">H&amp;E</div>
         <div class="brand-text">
           <div class="title-row">
-            <span class="app-title">Control Center</span>
+            <span class="app-title">Control Center</span><span class="ver">v2.1</span>
             
           </div>
-          <span class="app-subtitle">H &amp; E Premium VPN · {{ routeLabel }}</span>
+          <span class="app-subtitle">H &amp; E Premium VPN</span>
         </div>
       </div>
     </div>
@@ -576,14 +575,14 @@ onUnmounted(() => {
   }
 }
 
-.app-header{height:auto;background:transparent;border:none;backdrop-filter:none;padding:18px 18px 0;position:relative;z-index:2}
-@media(max-width:767px){.app-header{height:auto;background:transparent;padding:18px 18px 0}}
+.app-header{grid-column:1/-1;height:62px;display:flex;align-items:center;gap:12px;padding:0 18px;background:rgba(255,255,255,.04);border-bottom:1px solid rgba(255,255,255,.1);backdrop-filter:blur(14px);position:relative;z-index:2}
+@media(max-width:760px){.app-header{padding:0 12px}.app-subtitle,.clock-badge{display:none!important}}
 .logo{width:40px;height:40px;border-radius:50%;background:conic-gradient(#8b5cf6,#06b6d4,#db2777,#8b5cf6);display:grid;place-items:center;font-weight:900;color:#fff;font-size:13px;flex:none}
 .app-title{font-size:19px;color:#eef0ff}
 .app-subtitle{font-size:11px;color:#c4b5fd}
 .status-pill{margin-left:auto;background:rgba(52,211,153,.15);color:#34d399;padding:6px 12px;border-radius:99px;font-size:11px;font-weight:800;border:none}
 .status-label{color:#34d399;font-size:11px}
 .pulse-dot{display:none}
-.clock-badge,.admin-badge,.sidebar-toggle-btn{display:none!important}
+.ver{font-size:10px;font-weight:800;color:#34d399;border:1px solid rgba(52,211,153,.5);border-radius:99px;padding:2px 8px}
 .action-icon-btn{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:#dbe2ff;border-radius:99px}
 </style>
