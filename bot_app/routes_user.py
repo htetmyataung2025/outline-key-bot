@@ -812,7 +812,7 @@ def purchase_plan():
     # M6: the server that will actually be provisioned must be one of
     # the configured servers — an unknown id must never reach
     # provisioning or the sale records.
-    _buy_servers = get_configured_servers() if is_renewal else get_enabled_servers()
+    _buy_servers = get_enabled_servers()
     if server_num not in {str(s.get("id")) for s in _buy_servers}:
         return jsonify({
             "success": False,

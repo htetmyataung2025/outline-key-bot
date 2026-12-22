@@ -1234,9 +1234,7 @@ def app_buy():
         }), 400
     # M6: the server must be one of the configured servers — an
     # unknown id must never reach provisioning or the sale records.
-    _buy_servers = (get_configured_servers()
-                    if renew_key_id not in (None, "", "new")
-                    else get_enabled_servers())
+    _buy_servers = get_enabled_servers()
     if server_num not in {str(s.get("id")) for s in _buy_servers}:
         return jsonify({
             "error": "unknown_server",

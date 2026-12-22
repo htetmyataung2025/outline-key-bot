@@ -279,7 +279,7 @@ def _renew_choice_impl(call):
 
     # Audit M6: the server id from callback data must be configured —
     # an unknown server aborts before any debit or key creation.
-    if not _is_valid_buy_server(server_num, plan, allow_disabled=True):
+    if not _is_valid_buy_server(server_num, plan):
         bot.answer_callback_query(call.id, "❌ Server မမှန်ကန်ပါ။ Plan များမှ ပြန်ရွေးပေးပါ။", show_alert=True)
         return
 
