@@ -22,6 +22,12 @@ import {
   AddOutline,
   GiftOutline,
   TrendingUpOutline,
+  ChatbubbleEllipsesOutline,
+  TimeOutline,
+  PhonePortraitOutline,
+  TrophyOutline,
+  BarChartOutline,
+  WarningOutline,
 } from '@vicons/ionicons5'
 
 const router = useRouter()
@@ -55,6 +61,65 @@ const avgPingLatency = computed(() => {
   const sum = active.reduce((acc: number, s: any) => acc + s.latency_ms, 0)
   return Math.round(sum / active.length)
 })
+
+// ---- Insights helpers (presentation only; data from overviewData.insights) ----
+const insights = computed<any>(() => overviewData.value?.insights || {})
+
+const dailyRevenue = computed<any[]>(() => insights.value.daily_revenue || [])
+const maxDailyKs = computed(() =>
+  Math.max(1, ...dailyRevenue.value.map((d: any) => Number(d.ks) || 0)),
+)
+const totalDailyKs = computed(() =>
+  dailyRevenue.value.reduce((acc: number, d: any) => acc + (Number(d.ks) || 0), 0),
+)
+const peakDaily = computed<any>(() =>
+  dailyRevenue.value.reduce(
+    (best: any, d: any) => ((Number(d.ks) || 0) > (Number(best?.ks) || 0) ? d : best),
+    null,
+  ),
+)
+
+const appVersionRows = computed(() => {
+  const counts = insights.value.app_versions?.counts || {}
+  const rows = Object.entries(counts).map(([version, count]) => ({
+    version,
+    count: Number(count) || 0,
+  }))
+  const total = rows.reduce((acc, r) => acc + r.count, 0)
+  return rows
+    .sort((a, b) => b.count - a.count)
+    .map((r) => ({ ...r, pct: total ? Math.round((r.count / total) * 100) : 0 }))
+})
+const totalAppUsers = computed(() =>
+  appVersionRows.value.reduce((acc, r) => acc + r.count, 0),
+)
+const maxAppCount = computed(() =>
+  Math.max(1, ...appVersionRows.value.map((r) => r.count)),
+)
+
+const maxTopKs = computed(() =>
+  Math.max(1, ...(insights.value.top_customers || []).map((c: any) => Number(c.total_ks) || 0)),
+)
+
+function stockRemainingPct(s: any): number {
+  const cap = Number(s?.cap_gb) || 0
+  if (!cap) return 0
+  return Math.max(0, Math.min(100, Math.round(((Number(s.remaining_gb) || 0) / cap) * 100)))
+}
+
+function barHeightPct(ks: any): number {
+  const v = Number(ks) || 0
+  if (!v) return 3
+  return Math.max(6, Math.round((v / maxDailyKs.value) * 100))
+}
+
+function shortDay(date: string): string {
+  return String(date || '').slice(8, 10).replace(/^0/, '')
+}
+
+function fmtKs(v: any): string {
+  return (Number(v) || 0).toLocaleString()
+}
 
 // Compact 1-2 letter badge derived from a server's name (no hardcoded flag).
 function serverFlag(srv: any): string {
@@ -383,27 +448,180 @@ defineExpose({
             </div>
 
 
-            <div class="panel-card" v-if="overviewData.insights">
-              <h3 class="panel-heading">Insights</h3>
-              <div class="telemetry-items">
-                <div class="telemetry-row"><span class="t-label">Today New / Renew</span><span class="t-val font-mono">{{ overviewData.insights.today_new || 0 }} / {{ overviewData.insights.today_renew || 0 }}</span></div>
-                <div class="telemetry-row"><span class="t-label">Support Waiting</span><span class="t-val font-mono">{{ overviewData.insights.support_waiting || 0 }}</span></div>
-                <div class="telemetry-row"><span class="t-label">Expiring 7 days</span><span class="t-val font-mono">{{ (overviewData.insights.expiring_7d || []).length }}</span></div>
-                <div v-for="s in overviewData.insights.stock || []" :key="s.id" class="telemetry-row"><span class="t-label">{{ s.name }} stock left</span><span class="t-val font-mono text-emerald">{{ s.remaining_gb }} GB</span></div>
-                <div v-for="w in overviewData.insights.bandwidth_warnings || []" :key="'bw'+w.id" class="telemetry-row"><span class="t-label">⚠️ {{ w.name }} bandwidth</span><span class="t-val font-mono">{{ w.total_transferred_gb }} GB</span></div>
-                <div v-for="(c, v) in (overviewData.insights.app_versions?.counts || {})" :key="v" class="telemetry-row"><span class="t-label">App {{ v }}</span><span class="t-val font-mono">{{ c }}</span></div>
+            <div class="panel-card insights-card" v-if="overviewData.insights">
+              <!-- Insights header -->
+              <div class="ins-head">
+                <div class="ins-head-left">
+                  <span class="ins-head-icon"><PulseOutline /></span>
+                  <div>
+                    <h3 class="ins-title">Insights</h3>
+                    <span class="ins-subtitle">Sales · Stock · App usage</span>
+                  </div>
+                </div>
+                <span class="ins-live"><span class="ins-live-dot"></span>LIVE</span>
               </div>
-              <h3 class="panel-heading" style="margin-top:14px">Daily Revenue (14d)</h3>
-              <div class="telemetry-items">
-                <div v-for="d in overviewData.insights.daily_revenue || []" :key="d.date" class="telemetry-row"><span class="t-label">{{ d.date }}</span><span class="t-val font-mono">{{ Number(d.ks).toLocaleString() }} Ks</span></div>
+
+              <!-- Stat cards -->
+              <div class="ins-stat-grid">
+                <div class="ins-stat">
+                  <div class="ins-stat-top">
+                    <span class="ins-stat-label">Today New / Renew</span>
+                    <span class="ins-stat-icon emerald"><PeopleOutline /></span>
+                  </div>
+                  <div class="ins-stat-value font-mono">
+                    {{ insights.today_new || 0 }}<span class="ins-stat-sep">/</span><span class="ins-stat-dim">{{ insights.today_renew || 0 }}</span>
+                  </div>
+                  <span class="ins-stat-sub">new keys · renewals</span>
+                </div>
+
+                <div class="ins-stat" :class="{ 'ins-stat-alert': (insights.support_waiting || 0) > 0 }">
+                  <div class="ins-stat-top">
+                    <span class="ins-stat-label">Support Waiting</span>
+                    <span class="ins-stat-icon" :class="(insights.support_waiting || 0) > 0 ? 'amber' : 'muted'"><ChatbubbleEllipsesOutline /></span>
+                  </div>
+                  <div class="ins-stat-value font-mono" :class="{ 'text-amber': (insights.support_waiting || 0) > 0 }">
+                    {{ insights.support_waiting || 0 }}
+                  </div>
+                  <span class="ins-stat-sub">{{ (insights.support_waiting || 0) > 0 ? 'needs a reply' : 'all caught up' }}</span>
+                </div>
+
+                <div class="ins-stat" :class="{ 'ins-stat-alert': (insights.expiring_7d || []).length > 0 }">
+                  <div class="ins-stat-top">
+                    <span class="ins-stat-label">Expiring · 7 days</span>
+                    <span class="ins-stat-icon amber"><TimeOutline /></span>
+                  </div>
+                  <div class="ins-stat-value font-mono text-amber">{{ (insights.expiring_7d || []).length }}</div>
+                  <span class="ins-stat-sub">keys ending soon</span>
+                </div>
+
+                <div class="ins-stat">
+                  <div class="ins-stat-top">
+                    <span class="ins-stat-label">App Users</span>
+                    <span class="ins-stat-icon blue"><PhonePortraitOutline /></span>
+                  </div>
+                  <div class="ins-stat-value font-mono">{{ totalAppUsers }}</div>
+                  <span class="ins-stat-sub">{{ appVersionRows.length }} versions active</span>
+                </div>
               </div>
-              <h3 class="panel-heading" style="margin-top:14px">Top Customers</h3>
-              <div class="telemetry-items">
-                <div v-for="c in overviewData.insights.top_customers || []" :key="c.chat_id" class="telemetry-row"><span class="t-label">{{ c.chat_id }}</span><span class="t-val font-mono">{{ Number(c.total_ks).toLocaleString() }} Ks</span></div>
+
+              <!-- Stock remaining -->
+              <div v-if="(insights.stock || []).length" class="ins-section">
+                <div class="ins-section-head">
+                  <ServerOutline class="ins-section-icon" />
+                  <span>Stock Left · This Month</span>
+                </div>
+                <div v-for="s in insights.stock" :key="s.id" class="ins-stock">
+                  <div class="ins-stock-row">
+                    <span class="ins-stock-name">{{ s.name }}</span>
+                    <span class="ins-stock-val font-mono" :class="{ 'text-amber': stockRemainingPct(s) < 40, 'ins-red': stockRemainingPct(s) < 20 }">
+                      {{ fmtKs(s.remaining_gb) }}<span class="ins-unit"> GB left</span>
+                    </span>
+                  </div>
+                  <div class="ins-bar-track">
+                    <div
+                      class="ins-bar-fill"
+                      :class="{ amber: stockRemainingPct(s) < 40, red: stockRemainingPct(s) < 20 }"
+                      :style="{ width: stockRemainingPct(s) + '%' }"
+                    ></div>
+                  </div>
+                  <div class="ins-stock-meta font-mono">
+                    <span>{{ fmtKs(s.used_gb) }} GB sold</span>
+                    <span>{{ stockRemainingPct(s) }}% of {{ fmtKs(s.cap_gb) }} GB</span>
+                  </div>
+                </div>
               </div>
-              <h3 class="panel-heading" style="margin-top:14px">Expiring Soon</h3>
-              <div class="telemetry-items">
-                <div v-for="(e, i) in (overviewData.insights.expiring_7d || []).slice(0, 10)" :key="i" class="telemetry-row"><span class="t-label">{{ e.name || e.chat_id }}</span><span class="t-val font-mono">{{ e.expire_date }}</span></div>
+
+              <!-- Bandwidth warnings -->
+              <div v-if="(insights.bandwidth_warnings || []).length" class="ins-warnings">
+                <div v-for="w in insights.bandwidth_warnings" :key="'bw' + w.id" class="ins-warning">
+                  <WarningOutline class="ins-warning-icon" />
+                  <span class="ins-warning-name">{{ w.name }} bandwidth</span>
+                  <span class="ins-warning-val font-mono">{{ fmtKs(w.total_transferred_gb) }} GB</span>
+                </div>
+              </div>
+
+              <!-- Daily revenue chart -->
+              <div v-if="dailyRevenue.length" class="ins-section">
+                <div class="ins-section-head ins-section-head-split">
+                  <span class="ins-section-title">
+                    <BarChartOutline class="ins-section-icon" />
+                    <span>Daily Revenue · 14d</span>
+                  </span>
+                  <span class="ins-section-total font-mono text-emerald">{{ fmtKs(totalDailyKs) }} Ks</span>
+                </div>
+                <div class="ins-chart">
+                  <div
+                    v-for="(d, i) in dailyRevenue"
+                    :key="d.date"
+                    class="ins-chart-col"
+                    :title="d.date + ' — ' + fmtKs(d.ks) + ' Ks'"
+                  >
+                    <span v-if="peakDaily && d.date === peakDaily.date && Number(d.ks) > 0" class="ins-chart-peak font-mono">
+                      {{ Math.round(Number(d.ks) / 1000) }}k
+                    </span>
+                    <div
+                      class="ins-chart-bar"
+                      :class="{ today: i === dailyRevenue.length - 1, zero: !Number(d.ks) }"
+                      :style="{ height: barHeightPct(d.ks) + '%' }"
+                    ></div>
+                    <span class="ins-chart-day font-mono" :class="{ today: i === dailyRevenue.length - 1 }">{{ shortDay(d.date) }}</span>
+                  </div>
+                </div>
+                <div class="ins-chart-foot">
+                  <span>Peak {{ peakDaily ? fmtKs(peakDaily.ks) + ' Ks' : '—' }}</span>
+                  <span>Today {{ fmtKs(dailyRevenue[dailyRevenue.length - 1]?.ks) }} Ks</span>
+                </div>
+              </div>
+
+              <!-- App versions -->
+              <div v-if="appVersionRows.length" class="ins-section">
+                <div class="ins-section-head">
+                  <PhonePortraitOutline class="ins-section-icon" />
+                  <span>App Versions</span>
+                </div>
+                <div v-for="r in appVersionRows" :key="r.version" class="ins-version">
+                  <span class="ins-version-chip font-mono">v{{ r.version }}</span>
+                  <div class="ins-bar-track ins-version-track">
+                    <div class="ins-bar-fill blue" :style="{ width: Math.max(4, Math.round((r.count / maxAppCount) * 100)) + '%' }"></div>
+                  </div>
+                  <span class="ins-version-count font-mono">{{ r.count }}</span>
+                  <span class="ins-version-pct font-mono">{{ r.pct }}%</span>
+                </div>
+              </div>
+
+              <!-- Top customers -->
+              <div v-if="(insights.top_customers || []).length" class="ins-section">
+                <div class="ins-section-head">
+                  <TrophyOutline class="ins-section-icon amber" />
+                  <span>Top Customers</span>
+                </div>
+                <div v-for="(c, i) in insights.top_customers" :key="c.chat_id" class="ins-rank-row">
+                  <span class="ins-rank font-mono" :class="'rank-' + (Number(i) + 1)">{{ Number(i) + 1 }}</span>
+                  <div class="ins-rank-main">
+                    <span class="ins-rank-id font-mono">{{ c.chat_id }}</span>
+                    <div class="ins-bar-track ins-rank-track">
+                      <div class="ins-bar-fill" :style="{ width: Math.max(4, Math.round(((Number(c.total_ks) || 0) / maxTopKs) * 100)) + '%' }"></div>
+                    </div>
+                  </div>
+                  <span class="ins-rank-val font-mono">{{ fmtKs(c.total_ks) }}<span class="ins-unit"> Ks</span></span>
+                </div>
+              </div>
+
+              <!-- Expiring soon -->
+              <div v-if="(insights.expiring_7d || []).length" class="ins-section">
+                <div class="ins-section-head">
+                  <TimeOutline class="ins-section-icon amber" />
+                  <span>Expiring Soon</span>
+                  <span class="ins-section-count">{{ insights.expiring_7d.length }}</span>
+                </div>
+                <div v-for="(e, i) in insights.expiring_7d.slice(0, 10)" :key="i" class="ins-exp-row">
+                  <span class="ins-exp-dot"></span>
+                  <span class="ins-exp-name">{{ e.name || e.chat_id }}</span>
+                  <span class="ins-exp-date font-mono">{{ e.expire_date }}</span>
+                </div>
+                <div v-if="insights.expiring_7d.length > 10" class="ins-more">
+                  +{{ insights.expiring_7d.length - 10 }} more this week
+                </div>
               </div>
             </div>
             <!-- Quick Management Card -->
@@ -1000,6 +1218,558 @@ defineExpose({
 .t-val {
   font-weight: 600;
   color: var(--text-1);
+}
+
+/* ---- Insights panel ---- */
+.insights-card {
+  padding: 16px;
+  background:
+    linear-gradient(180deg, rgba(16, 185, 129, 0.05), rgba(16, 185, 129, 0) 140px),
+    var(--surface);
+}
+
+.ins-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.ins-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ins-head-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft-border);
+  color: var(--accent);
+}
+
+.ins-head-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.ins-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text-1);
+  line-height: 1.2;
+}
+
+.ins-subtitle {
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.ins-live {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft-border);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.ins-live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+}
+
+/* Stat cards */
+.ins-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.ins-stat {
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ins-stat-alert {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.04);
+}
+
+.ins-stat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ins-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ins-stat-icon {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--text-4);
+}
+
+.ins-stat-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ins-stat-icon.emerald { color: var(--accent); }
+.ins-stat-icon.amber { color: var(--warn); }
+.ins-stat-icon.blue { color: var(--info); }
+.ins-stat-icon.muted { color: var(--text-4); }
+
+.ins-stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text-1);
+  line-height: 1.15;
+}
+
+.ins-stat-sep {
+  color: var(--text-4);
+  font-size: 16px;
+  margin: 0 3px;
+}
+
+.ins-stat-dim {
+  color: var(--text-3);
+}
+
+.ins-stat-sub {
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+/* Sections */
+.ins-section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.ins-section-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-1);
+  margin-bottom: 11px;
+}
+
+.ins-section-head-split {
+  justify-content: space-between;
+}
+
+.ins-section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ins-section-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.ins-section-icon.amber { color: var(--warn); }
+
+.ins-section-total {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.ins-section-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--warn);
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  padding: 0 6px;
+  border-radius: 999px;
+  line-height: 1.6;
+}
+
+.ins-unit {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-4);
+}
+
+.ins-red {
+  color: var(--danger-soft) !important;
+}
+
+/* Progress bars */
+.ins-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.ins-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-press), var(--accent-hover));
+  transition: width 0.4s ease;
+}
+
+.ins-bar-fill.amber {
+  background: linear-gradient(90deg, #d97706, var(--warn));
+}
+
+.ins-bar-fill.red {
+  background: linear-gradient(90deg, #dc2626, var(--danger-soft));
+}
+
+.ins-bar-fill.blue {
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+}
+
+/* Stock */
+.ins-stock {
+  margin-bottom: 12px;
+}
+
+.ins-stock:last-child {
+  margin-bottom: 0;
+}
+
+.ins-stock-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ins-stock-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.ins-stock-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.ins-stock-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-4);
+  margin-top: 5px;
+}
+
+/* Bandwidth warnings */
+.ins-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.ins-warning {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(245, 158, 11, 0.07);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  font-size: 11.5px;
+}
+
+.ins-warning-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+  flex-shrink: 0;
+}
+
+.ins-warning-name {
+  flex: 1;
+  color: var(--text-2);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ins-warning-val {
+  font-weight: 700;
+  color: var(--warn);
+}
+
+/* Revenue chart */
+.ins-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 96px;
+  padding: 16px 2px 0;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0));
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius);
+}
+
+.ins-chart-col {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  position: relative;
+}
+
+.ins-chart-bar {
+  width: 100%;
+  max-width: 16px;
+  min-height: 3px;
+  border-radius: 4px 4px 2px 2px;
+  background: linear-gradient(180deg, var(--accent-hover), rgba(16, 185, 129, 0.35));
+  transition: height 0.4s ease;
+}
+
+.ins-chart-bar.today {
+  background: linear-gradient(180deg, #fbbf24, rgba(245, 158, 11, 0.4));
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.35);
+}
+
+.ins-chart-bar.zero {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+
+.ins-chart-peak {
+  position: absolute;
+  top: -2px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--accent-hover);
+  white-space: nowrap;
+}
+
+.ins-chart-day {
+  font-size: 9.5px;
+  color: var(--text-4);
+  line-height: 1;
+  padding-bottom: 6px;
+}
+
+.ins-chart-day.today {
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.ins-chart-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-4);
+  margin-top: 8px;
+}
+
+/* App versions */
+.ins-version {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 0;
+}
+
+.ins-version-chip {
+  flex-shrink: 0;
+  min-width: 52px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+  background: rgba(14, 165, 233, 0.09);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.ins-version-track {
+  flex: 1;
+  height: 5px;
+}
+
+.ins-version-count {
+  flex-shrink: 0;
+  min-width: 24px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.ins-version-pct {
+  flex-shrink: 0;
+  min-width: 34px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+/* Top customers */
+.ins-rank-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.ins-rank {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ins-rank.rank-1 {
+  color: #1a1205;
+  background: linear-gradient(135deg, #fde68a, #f59e0b);
+  border-color: rgba(245, 158, 11, 0.6);
+}
+
+.ins-rank.rank-2 {
+  color: #0b1220;
+  background: linear-gradient(135deg, #e2e8f0, #94a3b8);
+  border-color: rgba(148, 163, 184, 0.6);
+}
+
+.ins-rank.rank-3 {
+  color: #1c0f05;
+  background: linear-gradient(135deg, #fdba74, #c2703d);
+  border-color: rgba(194, 112, 61, 0.6);
+}
+
+.ins-rank-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ins-rank-id {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ins-rank-track {
+  height: 4px;
+}
+
+.ins-rank-val {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+/* Expiring soon */
+.ins-exp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.ins-exp-row:nth-child(even) {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ins-exp-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+}
+
+.ins-exp-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ins-exp-date {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--warn);
+  background: rgba(245, 158, 11, 0.09);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.ins-more {
+  font-size: 11px;
+  color: var(--text-4);
+  text-align: center;
+  padding-top: 7px;
 }
 
 /* Quick Actions List */
