@@ -211,8 +211,8 @@ def get_admin_overview_telemetry(force_refresh: bool = False) -> dict:
     # 1. Server telemetries — the single configured-server source of truth
     #    (Settings/Supabase values, falling back to .env-configured servers).
     #    Probed concurrently and cached for SERVER_TELEMETRY_TTL seconds.
-    from bot_app.services.outline import get_configured_servers
-    configured_servers = get_configured_servers()
+    from bot_app.services.outline import get_enabled_servers
+    configured_servers = get_enabled_servers()
 
     servers = get_servers_telemetry(configured_servers, force_refresh=force_refresh)
 
