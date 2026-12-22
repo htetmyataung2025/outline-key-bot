@@ -417,7 +417,9 @@ def list_payment_accounts():
     """
     if _rate_limited(_client_bucket("payment-accounts"), PLANS_RATE_LIMIT):
         return _rate_limit_response()
-    return jsonify({"accounts": payment_accounts()}), 200
+    from bot_app.services.settings import get_system_settings
+    return jsonify({"accounts": payment_accounts(),
+                    "qr_image": get_system_settings().get("payment_qr", "")}), 200
 
 
 @app_bp.route("/key-detail", methods=["POST"])
@@ -1254,6 +1256,10 @@ def app_buy():
     if not idem or len(idem) > 64:
         return jsonify({"error": "idempotency_key required"}), 400
 
+    from bot_app.services.settings import maintenance_status
+    _maint, _maint_msg = maintenance_status()
+    if _maint and str(chat_id) not in [str(a) for a in ADMIN_CHAT_IDS]:
+        return jsonify({"error": "maintenance", "message": _maint_msg}), 503
     plan = PLANS.get(plan_code)
     if not plan:
         return jsonify({"error": "unknown_plan"}), 404

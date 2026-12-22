@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchOverview, triggerHaptic } from '@/api'
+import { fetchOverview, triggerHaptic, sendBroadcast, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
 import {
   NTag,
   NSpin,
@@ -35,6 +35,16 @@ const message = useMessage()
 
 const loading = ref(true)
 const overviewData = ref<any>(null)
+
+const bcText = ref(''); const bcBusy = ref(false); const toolMsg = ref('')
+const profit = ref<any>(null); const maint = ref(false); const qrPreview = ref('')
+async function loadTools(){ try{ profit.value = await fetchProfit(); const s = await fetchSettings(); maint.value = !!s.maintenance_mode; qrPreview.value = s.payment_qr || '' }catch(e){} }
+async function doBroadcast(){ if(!bcText.value.trim()) return; if(!confirm('Customer အားလုံးကို ပို့မှာ သေချာလား?')) return; bcBusy.value=true; try{ const r=await sendBroadcast(bcText.value); toolMsg.value=`Broadcast စပြီ — ${r.recipients} ယောက်`; bcText.value='' }catch(e:any){ toolMsg.value=e?.response?.data?.error||'Failed' } bcBusy.value=false }
+async function toggleMaint(){ maint.value=!maint.value; await updateSettings({maintenance_mode: maint.value}); toolMsg.value=maint.value?'Maintenance ON — ဝယ်လို့မရတော့ဘူး':'Maintenance OFF' }
+async function doAlertCheck(){ const r=await checkServerAlert(); toolMsg.value=r.down?.length?('Down: '+r.down.join(', ')):'Server အားလုံး OK' }
+async function onQr(e:any){ const f=e.target.files?.[0]; if(!f) return; const r=new FileReader(); r.onload=async()=>{ qrPreview.value=String(r.result); await updateSettings({payment_qr: qrPreview.value}); toolMsg.value='QR ပြောင်းပြီးပြီ' }; r.readAsDataURL(f) }
+const costName=ref(''); const costAmt=ref('')
+async function addCost(){ const s=await fetchSettings(); const costs=[...(s.vps_costs||[]),{name:costName.value,amount_ks:Number(costAmt.value)||0}]; await updateSettings({vps_costs:costs}); costName.value='';costAmt.value=''; loadTools() }
 const lastRefreshedAt = ref('')
 
 // Computed cluster stats
@@ -174,7 +184,7 @@ function goToKeys(serverId?: string | number) {
   }
 }
 
-onMounted(() => {
+onMounted(() => { loadTools();
   loadData()
 })
 
@@ -623,6 +633,32 @@ defineExpose({
                   +{{ insights.expiring_7d.length - 10 }} more this week
                 </div>
               </div>
+            </div>
+
+            <div class="panel-card tools-panel">
+              <h3 class="panel-heading">🛠 Tools</h3>
+              <div v-if="profit" class="profit-grid">
+                <div><span>Revenue {{ profit.month }}</span><b>{{ profit.revenue_ks.toLocaleString() }} Ks</b></div>
+                <div><span>VPS Cost</span><b>{{ profit.total_cost_ks.toLocaleString() }} Ks</b></div>
+                <div><span>Profit</span><b class="emerald">{{ profit.profit_ks.toLocaleString() }} Ks</b></div>
+              </div>
+              <textarea v-model="bcText" class="tool-input" rows="3" placeholder="📢 Broadcast message..."></textarea>
+              <div class="tool-row">
+                <button class="tool-btn primary" :disabled="bcBusy" @click="doBroadcast">📢 Broadcast</button>
+                <button class="tool-btn" :class="{danger: maint}" @click="toggleMaint">{{ maint ? '🔧 Maintenance ON' : 'Maintenance' }}</button>
+              </div>
+              <div class="tool-row">
+                <button class="tool-btn" @click="downloadBackup">⬇ Backup</button>
+                <button class="tool-btn" @click="doAlertCheck">⚠️ Server Check</button>
+                <label class="tool-btn file-btn">QR ပြောင်း<input type="file" accept="image/*" hidden @change="onQr"></label>
+              </div>
+              <img v-if="qrPreview" :src="qrPreview" class="qr-preview">
+              <div class="tool-row">
+                <input v-model="costName" class="tool-input small" placeholder="VPS name">
+                <input v-model="costAmt" class="tool-input small" placeholder="Ks / month" inputmode="numeric">
+                <button class="tool-btn" @click="addCost">+ Cost</button>
+              </div>
+              <p v-if="toolMsg" class="tool-msg">{{ toolMsg }}</p>
             </div>
             <!-- Quick Management Card -->
             <div class="panel-card">
@@ -1859,4 +1895,17 @@ defineExpose({
 .text-muted {
   color: var(--text-4) !important;
 }
+
+.tools-panel{display:flex;flex-direction:column;gap:10px}
+.profit-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.profit-grid div{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:4px}
+.profit-grid span{font-size:11px;opacity:.65}.profit-grid b{font-size:14px}
+.tool-input{width:100%;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:12px;color:inherit;padding:10px;box-sizing:border-box}
+.tool-input.small{flex:1}
+.tool-row{display:flex;gap:8px}
+.tool-btn{flex:1;padding:10px;border-radius:12px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:inherit;font-weight:700;cursor:pointer;text-align:center}
+.tool-btn.primary{background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none}
+.tool-btn.danger{background:#b91c1c;color:#fff}
+.qr-preview{width:110px;height:110px;object-fit:contain;border-radius:12px;background:#fff;padding:6px}
+.tool-msg{color:#34d399;font-size:13px;margin:0}
 </style>

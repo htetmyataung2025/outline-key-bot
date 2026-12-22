@@ -781,6 +781,10 @@ def purchase_plan():
 
     if not plan:
         return jsonify({"success": False, "error": "Invalid plan selected"}), 400
+    from bot_app.services.settings import maintenance_status
+    _maint, _maint_msg = maintenance_status()
+    if _maint and str(uid) not in [str(a) for a in ADMIN_CHAT_IDS]:
+        return jsonify({"success": False, "error": "maintenance", "message": _maint_msg}), 503
 
     # The idempotency match uses the server the client ASKED for: the
     # effective server below may be forced to "1" by a bonus balance,

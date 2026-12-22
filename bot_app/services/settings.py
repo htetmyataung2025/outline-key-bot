@@ -76,6 +76,11 @@ def _get_default_settings() -> dict:
         # every add so a deleted server's id is never reused. Defaults to
         # max(existing env server ids) + 1.
         "next_server_id": max([s["id"] for s in servers], default=0) + 1,
+        "maintenance_mode": False,
+        "maintenance_message": "🔧 ခဏတာ ပြင်ဆင်နေပါတယ် — မကြာခင် ပြန်ဝယ်လို့ရပါမယ်။",
+        "vps_costs": [],
+        "payment_qr": "",
+        "server_alert_enabled": True,
     }
 
 
@@ -131,6 +136,11 @@ def get_system_settings(force_refresh: bool = False) -> dict:
                 "plans": settings_map.get("plans", defaults["plans"]),
                 "points": settings_map.get("points", defaults["points"]),
                 "next_server_id": settings_map.get("next_server_id", defaults["next_server_id"]),
+                "maintenance_mode": settings_map.get("maintenance_mode", defaults["maintenance_mode"]),
+                "server_alert_enabled": settings_map.get("server_alert_enabled", defaults["server_alert_enabled"]),
+                "payment_qr": settings_map.get("payment_qr", defaults["payment_qr"]),
+                "vps_costs": settings_map.get("vps_costs", defaults["vps_costs"]),
+                "maintenance_message": settings_map.get("maintenance_message", defaults["maintenance_message"]),
             }
             _SETTINGS_CACHE = merged
             _LAST_CACHE_TIME = now
@@ -167,6 +177,11 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     plans = new_settings.get("plans", current.get("plans"))
     points = new_settings.get("points", current.get("points"))
     next_server_id = new_settings.get("next_server_id", current.get("next_server_id"))
+    maintenance_mode = bool(new_settings.get("maintenance_mode", current.get("maintenance_mode", False)))
+    maintenance_message = str(new_settings.get("maintenance_message", current.get("maintenance_message", "")) or "")
+    vps_costs = new_settings.get("vps_costs", current.get("vps_costs", []))
+    payment_qr = str(new_settings.get("payment_qr", current.get("payment_qr", "")) or "")
+    server_alert_enabled = bool(new_settings.get("server_alert_enabled", current.get("server_alert_enabled", True)))
 
     payload_rows = [
         {"key": "servers", "value": servers, "updated_at": now_str, "updated_by": str(updated_by)},
@@ -177,6 +192,11 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         {"key": "plans", "value": plans, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "points", "value": points, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "next_server_id", "value": next_server_id, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "maintenance_mode", "value": maintenance_mode, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "maintenance_message", "value": maintenance_message, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "vps_costs", "value": vps_costs, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "payment_qr", "value": payment_qr, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "server_alert_enabled", "value": server_alert_enabled, "updated_at": now_str, "updated_by": str(updated_by)},
     ]
 
     global _FALLBACK_SETTINGS
@@ -189,6 +209,11 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         "plans": plans,
         "points": points,
         "next_server_id": next_server_id,
+        "maintenance_mode": maintenance_mode,
+        "maintenance_message": maintenance_message,
+        "vps_costs": vps_costs,
+        "payment_qr": payment_qr,
+        "server_alert_enabled": server_alert_enabled,
     }
 
     if is_supabase_configured():
@@ -239,3 +264,12 @@ def test_outline_server(api_url: str) -> dict:
             "latency_ms": latency_ms,
             "error": str(e),
         }
+
+
+def maintenance_status():
+    """(enabled, message) for maintenance mode; fail open."""
+    try:
+        s = get_system_settings()
+        return bool(s.get("maintenance_mode")), str(s.get("maintenance_message") or "🔧 ခဏတာ ပြင်ဆင်နေပါတယ်။")
+    except Exception:
+        return False, ""

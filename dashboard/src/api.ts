@@ -228,3 +228,13 @@ export const testOutlineServer = (apiUrl: string) => api.post('/settings/test-se
 // Configured Outline servers (id + name) — the only ones UI dropdowns may offer.
 export const fetchServers = () => api.get('/servers').then((r) => r.data)
 
+export const sendBroadcast = (text: string) => api.post('/broadcast', { text, confirm: true }).then((r) => r.data)
+export const fetchProfit = () => api.get('/profit').then((r) => r.data)
+export const checkServerAlert = () => api.post('/server-alert/check').then((r) => r.data)
+export const moveKey = (payload: any) => api.post('/keys/move', payload).then((r) => r.data)
+export const downloadBackup = async () => {
+  const r = await api.get('/backup/download', { responseType: 'blob' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(r.data); a.download = 'he-backup.json'; a.click()
+  URL.revokeObjectURL(a.href)
+}

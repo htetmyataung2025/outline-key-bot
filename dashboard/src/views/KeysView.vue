@@ -6,6 +6,7 @@ import {
   createKey,
   extendKey,
   deleteKey,
+  moveKey,
   deleteExpiredKeys,
   triggerHaptic,
   triggerHapticNotification,
@@ -304,6 +305,11 @@ function copyKeyUrl(url: string) {
   message.info('Key access URL copied to clipboard!')
 }
 
+async function handleMove(row: any) {
+  const target = prompt('Move to server ID (1=SG, 3=JP, 4=US, 5=Thai):')
+  if (!target) return
+  try { const r = await moveKey({server_id: row.server, key_id: row.key_id, target_server_id: target}); message.success('Moved — new key: ' + r.new_key) } catch(e:any){ message.error(e?.response?.data?.error || 'Move failed') }
+}
 async function handleDelete(row: any): Promise<boolean> {
   triggerHaptic('medium')
   try {
@@ -610,6 +616,7 @@ defineExpose({
               +30 Days Extend
             </NButton>
 
+            <NButton size="small" secondary @click="handleMove(k)">Move</NButton>
             <NButton
               class="action-delete"
               size="small"

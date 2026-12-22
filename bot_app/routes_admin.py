@@ -1417,3 +1417,127 @@ def test_server_endpoint():
     result = test_outline_server(url)
     return jsonify(result), 200
 
+
+
+# --- Control Center extras (owner 2026-12-22) -------------------------------
+@admin_bp.route("/broadcast", methods=["POST"])
+def admin_broadcast():
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text") or "").strip()
+    if not text:
+        return jsonify({"error": "text required"}), 400
+    if data.get("confirm") is not True:
+        return jsonify({"error": "confirm required"}), 400
+    from bot_app.extensions import bot as _bot
+    from bot_app.services.broadcast import advance_broadcast, start_broadcast
+    job, created = start_broadcast(current_admin_id(), "text", text)
+    if created:
+        advance_broadcast(_bot, job)
+    return jsonify({"success": True, "created": created,
+                    "recipients": len(job.get("recipients", [])),
+                    "status": job.get("status")}), 200
+
+
+@admin_bp.route("/backup/download", methods=["GET"])
+def backup_download():
+    from bot_app.services.orders import load_all_user_history, load_sales_history
+    payload = {
+        "exported_at": myanmar_now().strftime("%Y-%m-%d %H:%M:%S"),
+        "users": load_all_users(),
+        "wallets": load_all_wallets(),
+        "sales": load_sales_history(),
+        "purchases": load_all_user_history(),
+        "keys": load_persistent_keys(),
+    }
+    resp = Response(json.dumps(payload, ensure_ascii=False, default=str),
+                    mimetype="application/json")
+    resp.headers["Content-Disposition"] = "attachment; filename=he-backup.json"
+    return resp
+
+
+@admin_bp.route("/profit", methods=["GET"])
+def profit_summary():
+    from bot_app.services.orders import load_sales_history
+    from bot_app.services.settings import get_system_settings
+    month = myanmar_now().strftime("%Y-%m")
+    revenue = 0
+    for s in load_sales_history() or []:
+        ts = str(s.get("timestamp") or s.get("date") or "")
+        if ts.startswith(month):
+            try:
+                revenue += int(float(str(s.get("amount") or s.get("price") or 0).replace(",", "")))
+            except Exception:
+                pass
+    costs = get_system_settings().get("vps_costs") or []
+    total_cost = sum(int(c.get("amount_ks") or 0) for c in costs if isinstance(c, dict))
+    return jsonify({"month": month, "revenue_ks": revenue,
+                    "vps_costs": costs, "total_cost_ks": total_cost,
+                    "profit_ks": revenue - total_cost}), 200
+
+
+@admin_bp.route("/server-alert/check", methods=["POST"])
+def server_alert_check():
+    """Probe servers; Telegram-alert admins about down ones (deduped 1h)."""
+    from bot_app.services.outline import get_enabled_servers, fetch_access_keys
+    from bot_app.services.settings import get_system_settings
+    if not get_system_settings().get("server_alert_enabled", True):
+        return jsonify({"success": True, "alerts": [], "disabled": True}), 200
+    from bot_app.storage.kv import redis_get, redis_set
+    down = []
+    for srv in get_enabled_servers():
+        if fetch_access_keys(srv.get("api_url", "")) is None:
+            down.append(str(srv.get("name") or srv.get("id")))
+    sent = []
+    if down:
+        last = redis_get("server_down_alerted") or {}
+        now = int(time.time())
+        fresh = [d for d in down if now - int(last.get(d, 0)) > 3600]
+        if fresh:
+            from bot_app.extensions import bot as _bot
+            for aid in ADMIN_CHAT_IDS:
+                try:
+                    _bot.send_message(aid, "⚠️ Server down: " + ", ".join(fresh))
+                except Exception:
+                    pass
+            for d in fresh:
+                last[d] = now
+            redis_set("server_down_alerted", last)
+            sent = fresh
+    return jsonify({"success": True, "down": down, "alerted": sent}), 200
+
+
+@admin_bp.route("/keys/move", methods=["POST"])
+def move_key_endpoint():
+    """Move a key to another server: create copy, then delete old."""
+    data = request.get_json(silent=True) or {}
+    src, kid, dst = str(data.get("server_id") or ""), str(data.get("key_id") or ""), str(data.get("target_server_id") or "")
+    if not src or not kid or not dst or src == dst:
+        return jsonify({"error": "server_id, key_id, target_server_id required"}), 400
+    entry = None
+    for e in load_persistent_keys().values():
+        if str(e.get("server")) == src and str(e.get("key_id")) == kid:
+            entry = e
+            break
+    if not entry:
+        return jsonify({"error": "key not found in registry"}), 404
+    from bot_app.services.outline import create_outline_key, get_server_api_url
+    limit = entry.get("limit_bytes")
+    custom_gb = (int(limit) / 1e9) if limit else None
+    result = create_outline_key(
+        server_num=dst, user_name=entry.get("name") or "Moved Key",
+        custom_gb=custom_gb, unlimited_data=not limit,
+        target_chat_id=entry.get("chat_id"),
+        custom_expire_date=entry.get("expire_date"))
+    if not result or not result[0]:
+        return jsonify({"error": "failed to create key on target server"}), 502
+    # Delete old only after the copy exists.
+    api_url = get_server_api_url(src)
+    try:
+        requests.delete(f"{api_url}/access-keys/{kid}", verify=False, timeout=8)
+    except Exception:
+        pass
+    delete_persistent_key(src, kid)
+    record_audit_log(admin_id=current_admin_id(), action="KEY_MOVE",
+                     target_type="key", target_id=kid,
+                     details={"from": src, "to": dst})
+    return jsonify({"success": True, "new_key": result[0]}), 200

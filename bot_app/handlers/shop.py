@@ -249,6 +249,12 @@ def handle_renew_choice(call):
     KV-configured environment (audit H9); in dev/test (no KV) the lock
     degrades to best-effort and the flow proceeds."""
     chat_id = call.message.chat.id
+    from bot_app.services.settings import maintenance_status
+    from bot_app.config import ADMIN_CHAT_IDS as _ADM
+    _maint, _maint_msg = maintenance_status()
+    if _maint and str(chat_id) not in [str(a) for a in _ADM]:
+        bot.answer_callback_query(call.id, _maint_msg, show_alert=True)
+        return
     lock_key = f"shop_buy_lock:{chat_id}"
     lock = redis_set_nx(lock_key, _SHOP_BUY_LOCK_TTL_S)
     if lock is False:
