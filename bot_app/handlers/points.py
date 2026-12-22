@@ -20,7 +20,7 @@ from bot_app.keyboards import get_back_inline_keyboard
 from bot_app.services.orders import save_key_mapping, save_user_purchase_record
 from bot_app.helpers.deeplink import get_key_delivery_markup
 from bot_app.services.outline import (
-    create_outline_key, get_configured_servers, get_server_display_name,
+    create_outline_key, get_configured_servers, get_enabled_servers, get_server_display_name,
     get_server_label,
 )
 from bot_app.services.points import (
@@ -191,7 +191,7 @@ def handle_points_redeem_confirm(call):
         f"👇 Key ထုတ်မည့် Server ကို ရွေးပါ:"
     )
     markup = InlineKeyboardMarkup()
-    for srv in get_configured_servers():
+    for srv in get_enabled_servers():
         sid = str(srv.get("id"))
         markup.row(InlineKeyboardButton(
             get_server_label(sid), callback_data=f"points_redeem_do:{sid}"))
@@ -222,7 +222,7 @@ def handle_points_redeem_do(call):
         return
 
     server_id = call.data.split(":", 1)[1] if ":" in call.data else "1"
-    if server_id not in {str(s.get("id")) for s in get_configured_servers()}:
+    if server_id not in {str(s.get("id")) for s in get_enabled_servers()}:
         server_id = "1"
     res = redeem_starter(chat_id)
     if not res.get("ok"):

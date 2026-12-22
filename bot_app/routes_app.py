@@ -44,6 +44,7 @@ from bot_app.helpers.rate_limit import client_ip_from_headers
 from bot_app.services.outline import (
     _parse_expiry_from_name,
     get_configured_servers,
+    get_enabled_servers,
     get_server_label,
     get_usage_by_server,
 )
@@ -395,7 +396,7 @@ def list_plans():
     # plans response.
     servers = []
     try:
-        for srv in get_configured_servers():
+        for srv in get_enabled_servers():
             sid = str(srv.get("id") or "").strip()
             if sid:
                 servers.append({"id": sid, "label": get_server_label(sid)})
@@ -1233,8 +1234,10 @@ def app_buy():
         }), 400
     # M6: the server must be one of the configured servers — an
     # unknown id must never reach provisioning or the sale records.
-    if server_num not in {str(s.get("id"))
-                          for s in get_configured_servers()}:
+    _buy_servers = (get_configured_servers()
+                    if renew_key_id not in (None, "", "new")
+                    else get_enabled_servers())
+    if server_num not in {str(s.get("id")) for s in _buy_servers}:
         return jsonify({
             "error": "unknown_server",
             "message": "The selected server is not available.",
@@ -1535,7 +1538,7 @@ def app_points_redeem():
     # Bot Update #52: validate server BEFORE deducting points; an
     # unknown server must never silently fall back to SG-1.
     server_id = str(body.get("server_id") or body.get("server") or "1").strip()
-    if server_id not in {str(s.get("id")) for s in get_configured_servers()}:
+    if server_id not in {str(s.get("id")) for s in get_enabled_servers()}:
         return jsonify({"ok": False, "error": "unknown_server",
                         "message": "The selected server is not available."}), 400
     idem = str(body.get("idempotency_key") or "").strip()

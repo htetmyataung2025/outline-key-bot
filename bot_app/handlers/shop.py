@@ -19,7 +19,7 @@ from bot_app.services.orders import (
     save_key_mapping, save_sale_transaction, save_user_purchase_record,
 )
 from bot_app.services.outline import (
-    create_outline_key, get_configured_servers, get_server_label,
+    create_outline_key, get_configured_servers, get_enabled_servers, get_server_label,
     get_user_plan_keys, is_renewable_plan, renew_specific_key,
 )
 from bot_app.services.profiles import touch_user
@@ -55,7 +55,7 @@ def _new_unique_order_id():
     return "#" + "".join(random.choices(string.ascii_uppercase + string.digits, k=12))
 
 
-def _is_valid_buy_server(server_num, plan):
+def _is_valid_buy_server(server_num, plan, allow_disabled=False):
     """Audit M6: the server id from callback data must be configured.
 
     Manual (VIP) plans create no server key, so no server is used for
@@ -63,7 +63,8 @@ def _is_valid_buy_server(server_num, plan):
     """
     if plan.get("manual"):
         return True
-    configured = {str(s.get("id")) for s in get_configured_servers()}
+    _src = get_configured_servers() if allow_disabled else get_enabled_servers()
+    configured = {str(s.get("id")) for s in _src}
     return str(server_num) in configured
 
 
@@ -133,7 +134,7 @@ def _server_picker(chat_id, plan_code, plan, balance, is_admin, has_redeem_credi
             # still apply in the buy path.
             markup.row(InlineKeyboardButton(f"📡 {get_server_label('1')} (Redeem Credit) ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_1"))
         else:
-            for srv in get_configured_servers():
+            for srv in get_enabled_servers():
                 sid = str(srv.get("id"))
                 markup.row(InlineKeyboardButton(f"📡 {get_server_label(sid)} ဖြင့် ဝယ်မည်", callback_data=f"buywallet_{plan_code}_{sid}"))
     else:
@@ -278,7 +279,7 @@ def _renew_choice_impl(call):
 
     # Audit M6: the server id from callback data must be configured —
     # an unknown server aborts before any debit or key creation.
-    if not _is_valid_buy_server(server_num, plan):
+    if not _is_valid_buy_server(server_num, plan, allow_disabled=True):
         bot.answer_callback_query(call.id, "❌ Server မမှန်ကန်ပါ။ Plan များမှ ပြန်ရွေးပေးပါ။", show_alert=True)
         return
 

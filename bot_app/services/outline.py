@@ -43,6 +43,20 @@ def get_configured_servers():
     return [srv for srv in configured if (srv.get("api_url") or "").strip()]
 
 
+def server_enabled(srv):
+    """Bot Update #57: Control Center On/Off. Missing = On (legacy)."""
+    return srv.get("enabled", True) is not False
+
+
+def get_enabled_servers():
+    """Servers shown to customers (Bot/App/Mini App buy surfaces).
+
+    Off servers stay in get_configured_servers() so existing keys on
+    them still renew/replace/show usage; only new-key surfaces hide.
+    """
+    return [srv for srv in get_configured_servers() if server_enabled(srv)]
+
+
 def get_server_api_url(server_id):
     """Resolve the Outline API URL for a given server id, or None if not found."""
     for srv in get_configured_servers():

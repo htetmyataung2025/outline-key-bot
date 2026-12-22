@@ -45,6 +45,7 @@ interface OutlineServerConfig {
   id: number
   name: string
   api_url: string
+  enabled?: boolean
 }
 
 interface PlanConfig {
@@ -269,6 +270,7 @@ function addServer() {
     id: nextId,
     name: `Server ${nextId}`,
     api_url: '',
+    enabled: true,
   })
   form.value.next_server_id = nextId + 1
 }
@@ -466,6 +468,10 @@ onMounted(() => {
                   </div>
 
                   <div class="server-footer">
+                    <div style="display:flex;align-items:center;gap:6px;margin-right:auto">
+                      <NSwitch :value="server.enabled !== false" @update:value="(v: boolean) => (server.enabled = v)" size="small" />
+                      <span>{{ server.enabled !== false ? 'On' : 'Off' }}</span>
+                    </div>
                     <NButton
                       size="tiny"
                       secondary
