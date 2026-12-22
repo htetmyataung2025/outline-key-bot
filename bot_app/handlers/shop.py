@@ -46,12 +46,12 @@ _STOCK_LOCK_TTL_S = 120
 
 
 def _new_unique_order_id():
-    """Unique ``#XXXXXX`` order id (audit M14).
+    """Unique plan order id ``PD-XXXXXX`` (owner 2026-12-22).
 
-    Checks the candidate against live orders AND sales history and retries
-    up to 20 times; falls back to a ``#`` + 12-char id. A collision would
+    Checked against live orders AND sales history; a collision would
     merge two purchases in ``get_purchase_history`` / ``save_order``.
     """
+    from bot_app.services.ids import plan_order_id
     try:
         existing = set(load_orders().keys())
     except Exception:
@@ -60,11 +60,7 @@ def _new_unique_order_id():
         existing |= {str(s.get("order_id")) for s in load_sales_history()}
     except Exception:
         pass
-    for _ in range(20):
-        cand = "#" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-        if cand not in existing:
-            return cand
-    return "#" + "".join(random.choices(string.ascii_uppercase + string.digits, k=12))
+    return plan_order_id(existing)
 
 
 def _is_valid_buy_server(server_num, plan, allow_disabled=False):

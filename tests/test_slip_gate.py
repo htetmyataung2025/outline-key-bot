@@ -156,7 +156,7 @@ def _app_post(client, user_id, extra=None):
 
 
 def test_app_bounces_non_slip_photo(client, isolated_state, mock_bot, monkeypatch):
-    monkeypatch.setattr(ra, "extract_amount_and_tx_from_bytes", lambda b: ("", None, False))
+    monkeypatch.setattr(ra, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
     resp = _app_post(client, 555000778)
     assert resp.status_code == 400
     data = resp.get_json()
@@ -168,7 +168,7 @@ def test_app_bounces_non_slip_photo(client, isolated_state, mock_bot, monkeypatc
 
 
 def test_app_force_slip_records_unverified(client, isolated_state, mock_bot, monkeypatch):
-    monkeypatch.setattr(ra, "extract_amount_and_tx_from_bytes", lambda b: ("", None, False))
+    monkeypatch.setattr(ra, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
     resp = _app_post(client, 555000779, {"force_slip": True})
     assert resp.status_code == 200
     data = resp.get_json()
@@ -195,7 +195,7 @@ def _mini_post(client, make_telegram_init_data, user_id, extra_form=None):
 
 
 def test_miniapp_bounces_non_slip_photo(client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data):
-    monkeypatch.setattr(ru, "extract_amount_and_tx_from_bytes", lambda b: ("", None, False))
+    monkeypatch.setattr(ru, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
     resp = _mini_post(client, make_telegram_init_data, 555000780)
     assert resp.status_code == 400
     data = resp.get_json()
@@ -205,7 +205,7 @@ def test_miniapp_bounces_non_slip_photo(client, isolated_state, mock_bot, monkey
 
 
 def test_miniapp_force_slip_records_unverified(client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data):
-    monkeypatch.setattr(ru, "extract_amount_and_tx_from_bytes", lambda b: ("", None, False))
+    monkeypatch.setattr(ru, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
     resp = _mini_post(client, make_telegram_init_data, 555000781, {"force_slip": "true"})
     assert resp.status_code == 200
     slip = next(iter(load_all_slips().values()))

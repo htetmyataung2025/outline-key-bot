@@ -2,8 +2,6 @@
 
 import json
 import os
-import secrets
-import string
 from datetime import datetime, timedelta
 
 from bot_app.timeutil import myanmar_now
@@ -111,27 +109,16 @@ def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="") -> dict |
     return None
 
 
-def generate_unique_slip_id(existing_ids=None) -> str:
-    """A random ``#XXXXXX`` slip ID that no stored slip already uses.
+def generate_unique_slip_id(existing_ids=None, tx_ref_full="", tx_ref="") -> str:
+    """A Top-Up ID no stored slip already uses (owner 2026-12-22).
 
-    Slip IDs used to be ``#<tx-last-6>``, so two different payments
-    sharing their last six digits collided on one ID (and a re-used
-    receipt landed on the original slip's ID). IDs are now random
-    (``secrets``, A-Z0-9 — the display shape is unchanged) and checked
-    against the stored slips; after repeated collisions the ID grows
-    to 8, then 10 chars rather than ever re-using one.
+    ``TP-`` + transaction last 7 digits when OCR read a reference,
+    with a ``-2``, ``-3`` … suffix when that ID is already taken;
+    ``TP-`` + 7 random alphanumerics when there is no reference.
     """
+    from bot_app.services.ids import unique_topup_id
     taken = set(existing_ids) if existing_ids is not None else set(load_all_slips())
-    chars = string.ascii_uppercase + string.digits
-    for length in (6, 6, 6, 6, 6, 8, 8, 10):
-        candidate = "#" + "".join(secrets.choice(chars) for _ in range(length))
-        if candidate not in taken:
-            return candidate
-    # Practically unreachable; still never return a taken ID.
-    while True:
-        candidate = "#" + "".join(secrets.choice(chars) for _ in range(12))
-        if candidate not in taken:
-            return candidate
+    return unique_topup_id(taken, tx_ref_full=tx_ref_full, tx_ref=tx_ref)
 
 
 def find_duplicate_transaction(tx_ref_full="", tx_ref="", exclude_slip_id=None,
@@ -179,9 +166,10 @@ def record_slip(
     extracted_tx_ref: str = "",
 ) -> dict:
     slips = load_all_slips()
-    # No ID supplied: mint a random unique one (never tx-derived).
+    # No ID supplied: mint TP-<tx last 7> (random TP- fallback).
     if not str(slip_id or "").strip():
-        slip_id = generate_unique_slip_id(slips.keys())
+        slip_id = generate_unique_slip_id(
+            slips.keys(), tx_ref_full=extracted_tx_ref, tx_ref=extracted_tx_id)
     slip_id_changed = False
     # Audit C2: never overwrite a slip that is already decided. A reused
     # slip photo (same #<tx-last-6> id) used to wipe the original APPROVED
@@ -194,14 +182,20 @@ def record_slip(
     # collision, so this slip is recorded under a fresh unique ID
     # (flagged ``slip_id_changed``) instead of wiping theirs.
     existing = slips.get(str(slip_id))
+    if existing is not None and str(existing.get("chat_id")) != str(chat_id):
+        # TP-<tx last 7> collision with ANOTHER customer's slip (or a
+        # re-used receipt): record under the -2 suffixed ID instead of
+        # wiping / shadowing theirs, whatever its status. The
+        # duplicate-transaction flag below still marks a re-used
+        # receipt and review refuses a second credit.
+        slip_id = generate_unique_slip_id(
+            slips.keys(), tx_ref_full=extracted_tx_ref, tx_ref=extracted_tx_id)
+        slip_id_changed = True
+        existing = None
     if existing is not None and str(existing.get("status", "")).upper() != "PENDING":
         duplicate = dict(existing)
         duplicate["duplicate_of_existing"] = True
         return duplicate
-    if existing is not None and str(existing.get("chat_id")) != str(chat_id):
-        slip_id = generate_unique_slip_id(slips.keys())
-        slip_id_changed = True
-        existing = None
     # Bot Update #33 backstop: a NEW slip id that duplicates the same
     # customer's still-PENDING slip is not recorded — the intakes check
     # first and reply before alerting admins; this catches intake

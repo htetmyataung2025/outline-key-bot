@@ -202,7 +202,7 @@ def _app_post(client, user_id, amount=3000):
 
 def test_app_intake_blocks_resubmission(client, isolated_state, mock_bot, monkeypatch):
     monkeypatch.setattr(
-        ra, "extract_amount_and_tx_from_bytes", lambda b: ("181406", 3000, True)
+        ra, "extract_slip_facts_from_bytes", lambda b: ("181406", "0100181406", 3000, True)
     )
     first = _app_post(client, 555000790)
     assert first.status_code == 200
@@ -222,7 +222,7 @@ def test_app_intake_blocks_resubmission(client, isolated_state, mock_bot, monkey
 
 def test_app_intake_allows_after_approval(client, isolated_state, mock_bot, monkeypatch):
     monkeypatch.setattr(
-        ra, "extract_amount_and_tx_from_bytes", lambda b: ("181406", 3000, True)
+        ra, "extract_slip_facts_from_bytes", lambda b: ("181406", "0100181406", 3000, True)
     )
     _first = _app_post(client, 555000791)
     assert _first.status_code == 200
@@ -230,7 +230,7 @@ def test_app_intake_allows_after_approval(client, isolated_state, mock_bot, monk
     # A genuine second top-up of the same amount flows once the first
     # slip is decided.
     monkeypatch.setattr(
-        ra, "extract_amount_and_tx_from_bytes", lambda b: ("333333", 3000, True)
+        ra, "extract_slip_facts_from_bytes", lambda b: ("333333", "0100333333", 3000, True)
     )
     resp = _app_post(client, 555000791)
     assert resp.status_code == 200
@@ -255,7 +255,7 @@ def test_miniapp_intake_blocks_resubmission(
     client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data
 ):
     monkeypatch.setattr(
-        ru, "extract_amount_and_tx_from_bytes", lambda b: ("181406", 3000, True)
+        ru, "extract_slip_facts_from_bytes", lambda b: ("181406", "0100181406", 3000, True)
     )
     first = _mini_post(client, make_telegram_init_data, 555000792)
     assert first.status_code == 200

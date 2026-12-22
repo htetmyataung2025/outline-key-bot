@@ -294,22 +294,22 @@ def test_promo_claim_lock_busy(monkeypatch):
 
 # ── M14: unique order ids ────────────────────────────────────────────────────
 def test_unique_order_id_avoids_collisions(monkeypatch):
-    monkeypatch.setattr(shop, "load_orders", lambda: {"#ABC123": {}})
-    monkeypatch.setattr(shop, "load_sales_history", lambda: [{"order_id": "#ABC123"}])
-    seq = iter([list("ABC123"), list("XYZ789")])
-    monkeypatch.setattr(shop.random, "choices", lambda *a, **k: next(seq))
-    assert shop._new_unique_order_id() == "#XYZ789"
+    monkeypatch.setattr(shop, "load_orders", lambda: {"PD-ABC123": {}})
+    monkeypatch.setattr(shop, "load_sales_history", lambda: [{"order_id": "PD-ABC123"}])
+    seq = iter("ABC123XYZ789")
+    from bot_app.services import ids as ids_svc
+    monkeypatch.setattr(ids_svc.secrets, "choice", lambda chars: next(seq))
+    assert shop._new_unique_order_id() == "PD-XYZ789"
 
 
-def test_unique_order_id_fallback_is_12_chars(monkeypatch):
-    monkeypatch.setattr(shop, "load_orders", lambda: {"#ABC123": {}})
-    monkeypatch.setattr(shop, "load_sales_history", lambda: [{"order_id": "#ABC123"}])
-
-    def fake_choices(pop, k=1):
-        return list("ABC123") if k == 6 else list("ABCDEFGHIJKL")
-
-    monkeypatch.setattr(shop.random, "choices", fake_choices)
-    assert shop._new_unique_order_id() == "#ABCDEFGHIJKL"
+def test_unique_order_id_fallback_grows(monkeypatch):
+    # Every 6-char draw collides -> the random part grows to 8 chars.
+    monkeypatch.setattr(shop, "load_orders", lambda: {"PD-ABC123": {}})
+    monkeypatch.setattr(shop, "load_sales_history", lambda: [{"order_id": "PD-ABC123"}])
+    draws = iter("ABC123" * 8 + "ABCDEFGH")
+    from bot_app.services import ids as ids_svc
+    monkeypatch.setattr(ids_svc.secrets, "choice", lambda chars: next(draws))
+    assert shop._new_unique_order_id() == "PD-ABCDEFGH"
 
 
 # ── M21: pending stock sales + reconciliation ────────────────────────────────

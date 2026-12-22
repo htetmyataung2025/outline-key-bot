@@ -62,18 +62,17 @@ def _dict_kv(monkeypatch, module):
 
 
 # ---------------------------------------------------------------------------
-# Slip IDs: random, unique, never tx-derived
+# Slip IDs: TP-<tx last 7>, unique, -2 on collision
 # ---------------------------------------------------------------------------
 
-def test_slip_id_is_random_not_tx_last6(monkeypatch):
+def test_slip_id_is_tp_tx_last7(monkeypatch):
     monkeypatch.setattr(
         ocr, "parse_slip_ocr",
         lambda fp: "KBZ Pay\nTransaction No 01004334001975753480\nAmount 5,000 Ks")
     order_id, tx, tx_ref, amount, _probable = ocr.extract_slip_facts("p.jpg")
     assert tx == "753480"
     assert tx_ref == "01004334001975753480"
-    assert order_id != "#753480"
-    assert re.fullmatch(r"#[A-Z0-9]{6}", order_id)
+    assert order_id == "TP-5753480"
 
 
 def test_generate_unique_slip_id_avoids_taken():
@@ -84,7 +83,7 @@ def test_generate_unique_slip_id_avoids_taken():
 
 def test_record_slip_mints_id_and_renames_pending_collision(isolated_state):
     minted = record_slip(slip_id="", chat_id=CUST, amount=3000)
-    assert re.fullmatch(r"#[A-Z0-9]{6}", minted["id"])
+    assert re.fullmatch(r"TP-[A-Z0-9]{7}", minted["id"])
 
     record_slip(slip_id="#ABC123", chat_id=CUST, amount=4000)
     other = record_slip(slip_id="#ABC123", chat_id=555000222, amount=5000)

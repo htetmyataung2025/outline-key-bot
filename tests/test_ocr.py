@@ -1,5 +1,7 @@
 """OCR slip-parsing helpers (pure functions, no I/O)."""
 
+import re
+
 from bot_app.config import MY_PAYMENT_PHONES
 from bot_app.services import ocr
 from bot_app.services.ocr import (
@@ -74,20 +76,20 @@ def test_kpay_15_digit_statement_ref():
 def test_extract_order_id_returns_tx_ref(monkeypatch):
     monkeypatch.setattr(ocr, "parse_slip_ocr", lambda fp: "Transaction ID: 123456789012")
     order_id, tx = extract_order_id_and_tx("photos/x.jpg")
-    assert order_id.startswith("#") and len(order_id)==7 and order_id != "#789012"  # random, never tx-derived
+    assert order_id == "TP-6789012"  # TP- + tx last 7 digits
     assert tx == "789012"
 
 
 def test_extract_order_id_random_when_ocr_fails(monkeypatch):
     monkeypatch.setattr(ocr, "parse_slip_ocr", lambda fp: "")
     order_id, tx = extract_order_id_and_tx("photos/x.jpg")
-    assert order_id.startswith("#") and len(order_id) == 7
+    assert re.fullmatch(r"TP-[A-Z0-9]{7}", order_id)  # random fallback
     assert tx == ""
 
 
 def test_order_id_from_slip_falls_back_to_random():
     order_id = generate_order_id_from_slip()
-    assert order_id.startswith("#") and len(order_id) == 7
+    assert re.fullmatch(r"TP-[A-Z0-9]{7}", order_id)
 
 
 # --- Bot Update #23: per-wallet receipt layouts (owner-supplied samples,

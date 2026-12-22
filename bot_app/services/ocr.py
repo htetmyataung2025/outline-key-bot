@@ -2,8 +2,6 @@
 
 import base64
 import re
-import secrets
-import string
 
 import requests
 
@@ -348,20 +346,17 @@ def slip_photo_is_probable(ocr_text):
     return any(marker in lowered for marker in SLIP_BRAND_MARKERS)
 
 
-def generate_slip_id():
-    """A fresh random slip / Top-Up ID in the familiar ``#XXXXXX`` shape.
+def generate_slip_id(tx_ref=""):
+    """Top-Up ID candidate: ``TP-`` + tx last 7 digits (owner 2026-12-22).
 
-    The ID is deliberately NOT derived from the transaction reference:
-    two different payments can share the same last six digits, and a
-    tx-derived ID made those slips collide (one overwriting / shadowing
-    the other) and let a re-used receipt guess the original slip's ID.
-    ``secrets`` over A-Z0-9 keeps the display format customers and
-    admins already know (``#`` + 6 chars) with ~2.1 billion values;
-    ``services.slips.generate_unique_slip_id`` additionally checks the
-    ID against the stored slips before recording.
+    Falls back to ``TP-`` + 7 random alphanumerics when OCR read no
+    usable transaction reference. This is only the candidate —
+    ``services.slips.generate_unique_slip_id`` resolves collisions
+    against stored slips with a ``-2`` suffix before recording, so a
+    slip is never overwritten.
     """
-    chars = string.ascii_uppercase + string.digits
-    return "#" + "".join(secrets.choice(chars) for _ in range(6))
+    from bot_app.services.ids import topup_id_candidate, unique_topup_id
+    return topup_id_candidate(tx_ref) or unique_topup_id()
 
 
 def extract_slip_facts(file_path=None):
@@ -370,29 +365,42 @@ def extract_slip_facts(file_path=None):
     ``amount`` is the transfer amount read off the slip (int Ks) or None
     when OCR could not read one confidently. ``tx_ref`` is the FULL
     transaction reference (``tx_last6`` is its last six digits, for
-    display / duplicate detection only — never the slip ID). ``probable``
-    is the Bot Update #21 gate verdict: whether the photo looks like a
-    payment slip at all. ``order_id`` is a fresh random ID (see
-    :func:`generate_slip_id`), unrelated to the transaction reference.
+    display / duplicate detection). ``probable`` is the Bot Update #21
+    gate verdict: whether the photo looks like a payment slip at all.
+    ``order_id`` is the Top-Up ID candidate ``TP-<tx last 7>`` (see
+    :func:`generate_slip_id`); intakes resolve collisions before alerting.
     """
     ocr_text = parse_slip_ocr(file_path) if file_path else ""
     amount = extract_slip_amount(ocr_text)
     tx_ref = extract_transaction_ref(ocr_text)
     last6 = tx_ref[-6:] if tx_ref else ""
     probable = slip_photo_is_probable(ocr_text)
-    return generate_slip_id(), last6, tx_ref or "", amount, probable
+    return generate_slip_id(tx_ref or ""), last6, tx_ref or "", amount, probable
+
+
+def extract_slip_facts_from_bytes(img_bytes):
+    """``(tx_last6, tx_ref_full, amount, probable)`` from raw bytes.
+
+    The full reference is included so App / Mini App intakes can mint
+    the ``TP-<tx last 7>`` Top-Up ID and run full-reference duplicate
+    detection, exactly like the Bot photo flow.
+    """
+    ocr_text = parse_slip_ocr_bytes(img_bytes)
+    if not ocr_text:
+        return "", "", None, False
+    tx_ref = extract_transaction_ref(ocr_text) or ""
+    return (
+        tx_ref[-6:] if tx_ref else "",
+        tx_ref,
+        extract_slip_amount(ocr_text),
+        slip_photo_is_probable(ocr_text),
+    )
 
 
 def extract_amount_and_tx_from_bytes(img_bytes):
     """``(tx_last6, amount, probable)`` for flows that receive raw bytes."""
-    ocr_text = parse_slip_ocr_bytes(img_bytes)
-    if not ocr_text:
-        return "", None, False
-    return (
-        extract_transaction_last6(ocr_text) or "",
-        extract_slip_amount(ocr_text),
-        slip_photo_is_probable(ocr_text),
-    )
+    tx_last6, _tx_ref, amount, probable = extract_slip_facts_from_bytes(img_bytes)
+    return tx_last6, amount, probable
 
 
 def resolve_slip_amount(selected, detected):

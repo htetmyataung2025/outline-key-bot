@@ -21,7 +21,7 @@ def test_clean_ss_url_strips_fragment_and_query():
 
 
 def test_random_order_id_format():
-    assert re.fullmatch(r"#[A-Z0-9]{6}", generate_order_id_from_slip())
+    assert re.fullmatch(r"TP-[A-Z0-9]{7}", generate_order_id_from_slip())
 
 
 def test_payment_phones_configured():

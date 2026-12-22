@@ -79,12 +79,16 @@ def test_c2_record_slip_refuses_to_overwrite_approved(isolated_state):
 
     returned = record_slip(slip_id="#123456", chat_id=999888777, amount=5000, username="@buyer_b")
 
-    assert returned.get("duplicate_of_existing") is True
+    # ID collision with another customer: recorded under a fresh ID
+    # (TP- random here, no tx ref), never overwriting the approved slip.
+    assert returned.get("duplicate_of_existing") is None
+    assert returned["id"] != "#123456"
+    assert returned.get("slip_id_changed") is True
     stored = get_slip_by_id("#123456")
     assert stored["status"] == "APPROVED"  # unchanged
     assert stored["chat_id"] == str(CUSTOMER_ID)  # still buyer A's record
     assert "duplicate_of_existing" not in stored  # flag lives on the return only
-    assert len(load_all_slips()) == 1
+    assert len(load_all_slips()) == 2
 
 
 def test_c2_record_slip_still_overwrites_pending(isolated_state):
@@ -118,8 +122,7 @@ def test_c2_telegram_intake_uniquifies_taken_tx_id(mock_bot, isolated_state, mon
     assert original["chat_id"] == "111222333"
     mine = [s for s in slips.values() if s.get("chat_id") == str(CUSTOMER_ID)]
     assert len(mine) == 1
-    assert mine[0]["id"] != "#777001"  # random 8-char fallback id
-    assert len(mine[0]["id"]) == 7
+    assert mine[0]["id"] == "TP-1234567"  # TP- + tx last 7
 
 
 def test_c2_finalize_reports_already_processed_when_record_refuses(mock_bot, isolated_state, monkeypatch):

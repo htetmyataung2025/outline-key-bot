@@ -112,7 +112,7 @@ def test_extract_slip_facts_single_ocr_pass(monkeypatch):
     assert calls == ["photos/slip.jpg"]
     assert tx == "157230"  # last 6 of the receipt's transaction reference
     assert tx_ref == "01004342000400157230"  # the FULL reference (audit M5)
-    assert order_id.startswith("#") and len(order_id)==7 and order_id != "#157230"
+    assert order_id == "TP-0157230"  # TP- + tx last 7
     assert amount == 4000
     assert probable is True
 
@@ -123,7 +123,7 @@ _PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMC
 
 
 def _app_topup(client, user_id, amount, monkeypatch, ocr_result):
-    monkeypatch.setattr(ra, "extract_amount_and_tx_from_bytes", lambda b: ocr_result)
+    monkeypatch.setattr(ra, "extract_slip_facts_from_bytes", lambda b: ocr_result)
     token = ra._make_app_token(user_id)
     return client.post(
         "/api/app/topup",
@@ -133,15 +133,14 @@ def _app_topup(client, user_id, amount, monkeypatch, ocr_result):
 
 
 def test_app_topup_autofills_amount_from_slip(client, isolated_state, mock_bot, monkeypatch):
-    resp = _app_topup(client, 555000222, 1000, monkeypatch, ("001572", 5000, True))
+    resp = _app_topup(client, 555000222, 1000, monkeypatch, ("001572", "010043420004001572", 5000, True))
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["amount"] == 5000
     assert data["amount_corrected"] is True
     assert data["ocr_amount"] == 5000
-    # Critical fix: Top-Up ID is random+unique, never tx-derived.
-    assert data["slip_id"].startswith("#") and len(data["slip_id"]) == 7
-    assert data["slip_id"] != "#001572"
+    # Top-Up ID: TP- + transaction last 7 digits.
+    assert data["slip_id"] == "TP-4001572"
 
     slips = load_all_slips()
     assert len(slips) == 1
@@ -156,11 +155,11 @@ def test_app_topup_id_collision_falls_back_to_random(client, isolated_state, moc
     from bot_app.services.slips import record_slip
 
     record_slip(slip_id="#001572", chat_id=999, amount=5000)
-    resp = _app_topup(client, 555000555, 5000, monkeypatch, ("001572", 5000, True))
+    resp = _app_topup(client, 555000555, 5000, monkeypatch, ("001572", "010043420004001572", 5000, True))
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["slip_id"] != "#001572"
-    assert len(data["slip_id"]) == 7
+    assert data["slip_id"] == "TP-4001572"
     # Both records survive — the new slip never overwrites the old one.
     assert len(load_all_slips()) == 2
 
@@ -169,7 +168,7 @@ def test_app_topup_keeps_selection_when_ocr_reads_nothing(client, isolated_state
     # Probable slip (another signal matched) but no amount/tx read: the
     # customer's selection stands. A photo with NO signal at all is
     # bounced by the Bot Update #21 gate — see tests/test_slip_gate.py.
-    resp = _app_topup(client, 555000333, 2000, monkeypatch, ("", None, True))
+    resp = _app_topup(client, 555000333, 2000, monkeypatch, ("", "", None, True))
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["amount"] == 2000
@@ -184,7 +183,7 @@ def test_app_topup_keeps_selection_when_ocr_reads_nothing(client, isolated_state
 # --- Mini App intake: POST /api/user/topup-slip ------------------------------
 
 def test_miniapp_topup_autofills_amount_from_slip(client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data):
-    monkeypatch.setattr(ru, "extract_amount_and_tx_from_bytes", lambda b: ("778899", 5000, True))
+    monkeypatch.setattr(ru, "extract_slip_facts_from_bytes", lambda b: ("778899", "0100778899", 5000, True))
     user_id = 555000444
     init_data = make_telegram_init_data(user_id=user_id)
     resp = client.post(
@@ -197,7 +196,7 @@ def test_miniapp_topup_autofills_amount_from_slip(client, isolated_state, mock_b
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["amount"] == 5000
-    assert data["slip_id"].startswith("#") and data["slip_id"] != "#778899"
+    assert data["slip_id"] == "TP-0778899"
 
     slip = next(iter(load_all_slips().values()))
     assert slip["amount"] == 5000

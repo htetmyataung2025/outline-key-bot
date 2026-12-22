@@ -1,5 +1,7 @@
 """Tests for Customer TMA 1-Click Purchase endpoint (POST /api/user/purchase)."""
 
+import re
+
 import pytest
 
 import bot_app.routes_user as ru
@@ -77,7 +79,7 @@ def test_user_api_purchase_success(client, make_telegram_init_data, isolated_sta
     data = resp.get_json()
 
     assert data["success"] is True
-    assert data["order_id"].startswith("#")
+    assert re.fullmatch(r"PD-[A-Z0-9]{6}", data["order_id"])
     assert data["vpn_key"].startswith("ss://")
     assert data["new_balance"] == 4000  # 5000 - 1000 = 4000
     assert data["remaining_balance"] == 4000

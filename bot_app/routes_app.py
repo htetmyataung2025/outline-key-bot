@@ -931,7 +931,7 @@ from bot_app.services.points import (
     refund_starter,
     try_claim,
 )
-from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_amount_and_tx_from_bytes, resolve_slip_amount
+from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_from_bytes, resolve_slip_amount
 from bot_app.services.slips import (
     DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
 )
@@ -1116,10 +1116,11 @@ def _app_topup_impl():
     # finds one it replaces the amount the customer picked in the app, so a
     # wrong selection is never what gets recorded.
     tx_ref = ""
+    tx_ref_full = ""
     ocr_amount = None
     probable = True
     if file_bytes:
-        tx_ref, ocr_amount, probable = extract_amount_and_tx_from_bytes(file_bytes)
+        tx_ref, tx_ref_full, ocr_amount, probable = extract_slip_facts_from_bytes(file_bytes)
     # Bot Update #21: a photo with NO sign of a payment slip is bounced
     # before it reaches the review queue, unless the caller explicitly
     # vouches for it (force_slip) — then it is recorded flagged.
@@ -1136,7 +1137,7 @@ def _app_topup_impl():
     # Bot Update #33: the same receipt (or the same amount within 15
     # minutes) re-submitted while the first slip is still PENDING gets
     # no new record and no second admin alert.
-    pending_dup = find_pending_duplicate(chat_id, amount, tx_ref=tx_ref)
+    pending_dup = find_pending_duplicate(chat_id, amount, tx_ref_full=tx_ref_full, tx_ref=tx_ref)
     if pending_dup is not None:
         return jsonify({
             "success": False,
@@ -1163,10 +1164,9 @@ def _app_topup_impl():
             "ပုံကို သေချာ စစ်ပေးပါ။</i>"
         )
 
-    # Critical fix: slip ids are random+unique, never tx-derived (a
-    # tx-last-6 id collides across customers and overwrites pending slips).
+    # Top-Up ID: TP-<tx last 7> (random TP- fallback), -2 on collision.
     from bot_app.services.slips import generate_unique_slip_id
-    slip_id = generate_unique_slip_id()
+    slip_id = generate_unique_slip_id(tx_ref_full=tx_ref_full, tx_ref=tx_ref)
     admin_alert_text = (
         f"📥 <b>H&E VPN App Top-Up Slip အသစ် ရောက်ရှိပါသည်!</b>\n\n"
         f"🧾 <b>Top-Up ID:</b> <code>{slip_id}</code>\n"
@@ -1210,6 +1210,7 @@ def _app_topup_impl():
         image_url="app_upload",
         file_id=captured_file_id,
         extracted_tx_id=tx_ref,
+        extracted_tx_ref=tx_ref_full,
         admin_messages=admin_messages,
         admin_caption=admin_alert_text,
         method=method,
@@ -1290,9 +1291,8 @@ def _lock_status(lock):
 
 
 def _unique_order_id():
-    """A ``#`` + 6-char order id that collides with no existing order
-    or recorded sale (audit M14). Retries up to 20 times, then falls
-    back to a 12-char random id."""
+    """Plan order id ``PD-`` + 6 random alphanumerics (owner
+    2026-12-22), colliding with no existing order or recorded sale."""
     try:
         taken = set(load_orders().keys())
     except Exception:
@@ -1301,12 +1301,8 @@ def _unique_order_id():
         taken |= {str(s.get("order_id")) for s in load_sales_history()}
     except Exception:
         pass
-    alphabet = _string.ascii_uppercase + _string.digits
-    for _ in range(20):
-        cand = "#" + "".join(_random.choices(alphabet, k=6))
-        if cand not in taken:
-            return cand
-    return "#" + "".join(_random.choices(alphabet, k=12))
+    from bot_app.services.ids import plan_order_id
+    return plan_order_id(taken)
 
 
 def _idem_record(result, plan_code, server_num, amount):

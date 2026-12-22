@@ -1,8 +1,5 @@
 """Topup amount selection, slip upload, admin approval."""
 
-import random
-import string
-
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
@@ -207,23 +204,13 @@ def handle_photo_messages(message):
     )
 
 
-def _unique_slip_id(candidate):
-    """Resolve a Telegram slip id the same way the app / Mini App intakes
-    do (Bot Update #20.1): prefer the ``#<tx-last-6>`` id so the admin
-    can match the alert to the receipt at a glance, but fall back to a
-    random 8-character id when that id is already taken — a record is
-    never overwritten (audit C2).
+def _unique_slip_id(candidate, tx_ref_full="", tx_ref=""):
+    """Resolve the Top-Up ID before anything is recorded or alerted:
+    ``TP-<tx last 7>`` (random ``TP-`` fallback), ``-2`` suffix when
+    another slip already holds it — a record is never overwritten.
     """
-    # Critical fix: never keep a tx-derived candidate id (collides
-    # across customers); always mint a random unique id.
     from bot_app.services.slips import generate_unique_slip_id
-    return generate_unique_slip_id()
-    chars = string.ascii_uppercase + string.digits
-    slips = load_all_slips()
-    while True:
-        new_id = "".join(random.choices(chars, k=8))
-        if new_id not in slips:
-            return new_id
+    return generate_unique_slip_id(tx_ref_full=tx_ref_full, tx_ref=tx_ref)
 
 
 def _duplicate_pending_reply(slip):
@@ -249,7 +236,7 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
     """
     # Audit C2: the tx-derived id may already belong to another slip —
     # resolve it to a unique id BEFORE anything is recorded or alerted.
-    topup_id = _unique_slip_id(topup_id)
+    topup_id = _unique_slip_id(topup_id, tx_ref_full=tx_ref_full, tx_ref=tx_ref)
     # Bot Update #20: the amount printed on the slip wins over the amount
     # the customer selected — a wrong selection must not be recorded.
     # Audit M1: only a plausible OCR amount wins; an implausible read

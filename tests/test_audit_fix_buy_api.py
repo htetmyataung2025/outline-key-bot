@@ -9,6 +9,7 @@ runs with Upstash disabled).
 """
 
 import base64
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -530,21 +531,17 @@ def test_m14_app_buy_order_id_retries_on_collision(
     uid = 777150
     update_user_balance(uid, 5000)
     monkeypatch.setattr(ra, "create_outline_key", _fake_key)
-    monkeypatch.setattr(ra, "load_orders", lambda: {"#AAAAAA": {"x": 1}})
+    monkeypatch.setattr(ra, "load_orders", lambda: {"PD-AAAAAA": {"x": 1}})
     monkeypatch.setattr(ra, "load_sales_history",
-                        lambda: [{"order_id": "#BBBBBB"}])
-    draws = iter([list("AAAAAA"), list("BBBBBB"), list("CCCCCC")])
-
-    class _FakeRandom:
-        def choices(self, alphabet, k=6):
-            return next(draws)
-
-    monkeypatch.setattr(ra, "_random", _FakeRandom())
+                        lambda: [{"order_id": "PD-BBBBBB"}])
+    draws = iter("AAAAAABBBBBBCCCCCC")
+    from bot_app.services import ids as ids_svc
+    monkeypatch.setattr(ids_svc.secrets, "choice", lambda chars: next(draws))
     resp = client.post("/api/app/buy", headers=_auth(uid), json={
         "plan_code": "starter", "server": "1", "idempotency_key": "m14-app",
     })
     assert resp.status_code == 200
-    assert resp.get_json()["order_id"] == "#CCCCCC"
+    assert resp.get_json()["order_id"] == "PD-CCCCCC"
 
 
 def test_m14_miniapp_buy_order_id_avoids_known_ids(
@@ -553,16 +550,16 @@ def test_m14_miniapp_buy_order_id_avoids_known_ids(
     init_data = make_telegram_init_data(user_id=uid)
     update_user_balance(uid, 5000)
     monkeypatch.setattr(ru, "create_outline_key", _fake_key)
-    monkeypatch.setattr(ru, "load_orders", lambda: {"#AAAAAA": {"x": 1}})
+    monkeypatch.setattr(ru, "load_orders", lambda: {"PD-AAAAAA": {"x": 1}})
     monkeypatch.setattr(ru, "load_sales_history",
-                        lambda: [{"order_id": "#BBBBBB"}])
+                        lambda: [{"order_id": "PD-BBBBBB"}])
     resp = client.post("/api/user/purchase",
                        headers={"X-Telegram-Init-Data": init_data},
                        json={"plan_code": "starter", "server_id": "1"})
     assert resp.status_code == 200
     order_id = resp.get_json()["order_id"]
-    assert order_id not in ("#AAAAAA", "#BBBBBB")
-    assert order_id.startswith("#") and len(order_id) == 7
+    assert order_id not in ("PD-AAAAAA", "PD-BBBBBB")
+    assert re.fullmatch(r"PD-[A-Z0-9]{6}", order_id)
 
 
 # --- M17: shared redeem-code lock ---------------------------------------------------

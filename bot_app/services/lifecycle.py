@@ -413,8 +413,18 @@ def check_server_down_alerts():
 # ── 3. Auto Renew ────────────────────────────────────────────────────
 
 def _new_order_id():
-    return "#" + "".join(
-        random.choices(string.ascii_uppercase + string.digits, k=6))
+    # Plan purchase (auto-renew): PD- + 6 random alphanumerics.
+    from bot_app.services.ids import plan_order_id
+    from bot_app.services.orders import load_orders, load_sales_history
+    try:
+        existing = set(load_orders().keys())
+    except Exception:
+        existing = set()
+    try:
+        existing |= {str(s.get("order_id")) for s in load_sales_history()}
+    except Exception:
+        pass
+    return plan_order_id(existing)
 
 
 def _notify_auto_renew(chat_id, text, app_title=None):
