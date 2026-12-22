@@ -392,7 +392,7 @@ body {
 </style>
 
 <style scoped>
-.shell{position:relative;z-index:1;display:grid;grid-template-columns:250px 1fr;grid-template-rows:62px 1fr;min-height:100vh}
+.shell{position:relative;z-index:1;display:grid;grid-template-columns:250px 1fr;grid-template-rows:calc(62px + env(safe-area-inset-top,0px)) 1fr;min-height:100vh;min-height:100dvh}
 .shell.collapsed{grid-template-columns:76px 1fr}
 .backdrop{display:none}.app-layout {
   min-height: 100vh;
@@ -439,7 +439,7 @@ body {
 }
 
 @media (max-width: 760px) {
-  .shell, .shell.collapsed { grid-template-columns: 1fr; grid-template-rows: 62px 1fr; }
+  .shell, .shell.collapsed { grid-template-columns: 1fr; grid-template-rows: calc(62px + env(safe-area-inset-top,0px)) 1fr; }
   .backdrop {
     display: block; position: fixed; inset: 0; z-index: 50;
     background: rgba(2,2,12,.55); opacity: 0; pointer-events: none;

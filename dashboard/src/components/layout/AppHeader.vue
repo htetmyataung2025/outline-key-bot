@@ -61,7 +61,7 @@ function handleToggle() { triggerHaptic('light'); emit('toggle') }
 </template>
 
 <style scoped>
-.top{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:0 18px;height:62px;background:rgba(255,255,255,.04);border-bottom:1px solid rgba(255,255,255,.1);backdrop-filter:blur(14px);position:relative;z-index:2;min-width:0}
+.top{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:env(safe-area-inset-top,0px) calc(18px + env(safe-area-inset-right,0px)) 0 calc(18px + env(safe-area-inset-left,0px));height:calc(62px + env(safe-area-inset-top,0px));background:rgba(255,255,255,.04);border-bottom:1px solid rgba(255,255,255,.1);backdrop-filter:blur(14px);position:relative;z-index:2;min-width:0}
 .icon-btn{width:38px;height:38px;flex:none;border-radius:11px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#dbe2ff;cursor:pointer;font-size:16px;display:grid;place-items:center;transition:transform .18s cubic-bezier(.34,1.6,.64,1);-webkit-tap-highlight-color:transparent}
 .icon-btn:active{transform:scale(.9)}
 .icon-btn:disabled{opacity:.7;cursor:default}
@@ -81,7 +81,7 @@ function handleToggle() { triggerHaptic('light'); emit('toggle') }
 .pill{background:rgba(52,211,153,.15);color:#34d399;padding:6px 12px;border-radius:99px;font-size:11px;font-weight:800;white-space:nowrap}
 .pill.gray{background:rgba(255,255,255,.07);color:#aab3d6}
 @media (max-width:760px){
-  .top{padding:0 12px;gap:10px}
+  .top{padding:env(safe-area-inset-top,0px) calc(12px + env(safe-area-inset-right,0px)) 0 calc(12px + env(safe-area-inset-left,0px));gap:10px}
   /* Mobile topbar: hamburger + logo + title only. Sync/Admin/clock
      pills, v2.1 and sub hidden (refresh/logout live in the drawer). */
   .sub,.ver,.top-right{display:none}

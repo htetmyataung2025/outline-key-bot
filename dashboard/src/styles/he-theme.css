@@ -185,3 +185,11 @@ img,video,canvas,svg{max-width:100%}
   .filter-card{margin-bottom:8px!important}
   .filter-summary{margin-top:6px!important}
 }
+
+/* iOS standalone (home-screen shortcut): black-translucent + viewport-fit=cover
+   puts content under Dynamic Island/home indicator; topbar+drawer handle the top
+   inset in their components, page content clears the bottom inset here. */
+.page-content{padding-bottom:calc(22px + env(safe-area-inset-bottom,0px))!important}
+@media (max-width:760px){
+  .page-content{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))!important}
+}

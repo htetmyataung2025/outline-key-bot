@@ -86,7 +86,7 @@ function go(p: string) {
 .side.collapsed .sync,
 .side.collapsed .collapse{display:none}
 @media (max-width:760px){
-  .side{position:fixed;top:0;left:0;bottom:0;width:264px;z-index:60;transform:translateX(-105%);transition:transform .32s cubic-bezier(.22,1,.36,1);background:rgba(10,10,28,.92);backdrop-filter:blur(18px);box-shadow:24px 0 60px rgba(0,0,0,.55);overflow-y:auto}
+  .side{position:fixed;top:0;left:0;bottom:0;width:264px;padding:calc(18px + env(safe-area-inset-top,0px)) 14px calc(18px + env(safe-area-inset-bottom,0px)) calc(14px + env(safe-area-inset-left,0px));z-index:60;transform:translateX(-105%);transition:transform .32s cubic-bezier(.22,1,.36,1);background:rgba(10,10,28,.92);backdrop-filter:blur(18px);box-shadow:24px 0 60px rgba(0,0,0,.55);overflow-y:auto}
   .side.open{transform:none}
   /* Drawer always shows labels, even if desktop was collapsed */
   .side.collapsed .nav-item b,
