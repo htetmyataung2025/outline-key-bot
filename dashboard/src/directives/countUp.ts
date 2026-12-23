@@ -14,10 +14,10 @@ function animate(el: CountEl, to: number) {
     return
   }
   const start = performance.now()
-  const duration = 750
+  const duration = 1600
   const tick = (now: number) => {
     const t = Math.min(1, (now - start) / duration)
-    const eased = 1 - Math.pow(1 - t, 3)
+    const eased = 1 - Math.pow(2, -10 * t) // easeOutExpo, longer roll
     el.textContent = Math.round(from + (to - from) * eased).toLocaleString()
     if (t < 1) el.__countRaf = requestAnimationFrame(tick)
   }

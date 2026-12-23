@@ -451,18 +451,18 @@ body {
 }
 
 .admin-page-enter-active {
-  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.65s cubic-bezier(0.22, 1.25, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1.25, 0.36, 1);
 }
 .admin-page-leave-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition: opacity 0.3s ease, transform 0.3s ease;
 }
 .admin-page-enter-from {
   opacity: 0;
-  transform: translate3d(0, 18px, 0);
+  transform: translate3d(0, 52px, 0) scale(0.97);
 }
 .admin-page-leave-to {
   opacity: 0;
-  transform: translate3d(0, -4px, 0);
+  transform: translate3d(0, -18px, 0) scale(0.99);
 }
 
 @media (prefers-reduced-motion: reduce) {

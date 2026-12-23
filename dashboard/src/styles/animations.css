@@ -1,74 +1,153 @@
-/* Control Center animations (owner trial 2026-12-23).
+/* Control Center animations (owner trial 2026-12-23, stronger + ambient).
    Backup: control-center-backup-2026-12-23.zip — revert by removing this
    import + countUp directive if he dislikes it. */
 
-/* 2) Cards rise in one-by-one (stagger) */
-@keyframes he-rise {
-  from { opacity: 0; transform: translateY(16px) scale(.98); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
+/* 1) AMBIENT: aurora blobs drift forever, even when idle */
+@keyframes he-aurora-1{
+  0%{transform:translate(0,0) scale(1)}
+  33%{transform:translate(90px,70px) scale(1.25)}
+  66%{transform:translate(-40px,130px) scale(.9)}
+  100%{transform:translate(0,0) scale(1)}
+}
+@keyframes he-aurora-2{
+  0%{transform:translate(0,0) scale(1.1)}
+  50%{transform:translate(-110px,90px) scale(.85)}
+  100%{transform:translate(0,0) scale(1.1)}
+}
+@keyframes he-aurora-3{
+  0%{transform:translate(0,0) scale(.95)}
+  50%{transform:translate(120px,-80px) scale(1.3)}
+  100%{transform:translate(0,0) scale(.95)}
+}
+.blob.b1{animation:he-aurora-1 16s ease-in-out infinite}
+.blob.b2{animation:he-aurora-2 20s ease-in-out infinite}
+.blob.b3{animation:he-aurora-3 18s ease-in-out infinite}
+
+/* AMBIENT: floating particles rising (two CSS-only layers) */
+@keyframes he-particles-up{
+  from{background-position:0 0,60px 120px,130px 40px}
+  to{background-position:0 -560px,60px -440px,130px -520px}
+}
+.app-layout::before{
+  content:"";position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.55;
+  background-image:
+    radial-gradient(circle,rgba(167,139,250,.85) 2px,transparent 3px),
+    radial-gradient(circle,rgba(52,211,153,.8) 1.6px,transparent 2.6px),
+    radial-gradient(circle,rgba(103,232,249,.8) 1.8px,transparent 2.8px);
+  background-size:190px 190px,260px 260px,330px 330px;
+  animation:he-particles-up 22s linear infinite;
+}
+.app-layout::after{
+  content:"";position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.35;
+  background-image:
+    radial-gradient(circle,rgba(244,114,182,.8) 2.4px,transparent 3.4px),
+    radial-gradient(circle,rgba(255,255,255,.7) 1.4px,transparent 2.4px);
+  background-size:420px 420px,150px 150px;
+  animation:he-particles-up 34s linear infinite reverse;
+}
+
+/* AMBIENT: logo glow pulse + gentle float */
+@keyframes he-logo-pulse{
+  0%,100%{filter:drop-shadow(0 0 2px rgba(139,92,246,.35));transform:translateY(0) scale(1)}
+  50%{filter:drop-shadow(0 0 14px rgba(139,92,246,.95));transform:translateY(-2px) scale(1.06)}
+}
+.logo{animation:he-logo-pulse 2.6s ease-in-out infinite}
+
+/* AMBIENT: online / live dots pulse */
+@keyframes he-dot-pulse{
+  0%,100%{box-shadow:0 0 0 0 rgba(52,211,153,.55);transform:scale(1)}
+  50%{box-shadow:0 0 0 7px rgba(52,211,153,0);transform:scale(1.18)}
+}
+.dot,.ins-live-dot,.collapsed-badge-dot{animation:he-dot-pulse 1.6s ease-in-out infinite}
+@keyframes he-pill-glow{
+  0%,100%{box-shadow:0 0 4px rgba(52,211,153,.25)}
+  50%{box-shadow:0 0 16px rgba(52,211,153,.75)}
+}
+.pill,.status-pill{animation:he-pill-glow 2.2s ease-in-out infinite}
+
+/* 2) Cards rise higher with bounce overshoot, border colour flows forever */
+@keyframes he-rise{
+  0%{opacity:0;transform:translateY(46px) scale(.94)}
+  60%{opacity:1;transform:translateY(-7px) scale(1.015)}
+  80%{transform:translateY(3px) scale(.998)}
+  100%{opacity:1;transform:translateY(0) scale(1)}
+}
+@keyframes he-border-flow{
+  0%{border-color:rgba(139,92,246,.55)!important;box-shadow:0 0 14px rgba(139,92,246,.16)}
+  50%{border-color:rgba(6,182,212,.55)!important;box-shadow:0 0 18px rgba(6,182,212,.18)}
+  100%{border-color:rgba(52,211,153,.55)!important;box-shadow:0 0 14px rgba(52,211,153,.16)}
 }
 .kpi-card,.ins-stat,.server-card,.plan-card,.panel-card,.side-panel,
 .filter-card,.key-card,.code-card,.settings-card,.info-panel,
 .records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,
 .insights-card,.summary-card,.tools-panel,.view-header,.page-header,
 .overview-header,.hero{
-  animation: he-rise .55s cubic-bezier(.22,1,.36,1) both;
+  animation:he-rise .85s cubic-bezier(.22,1.4,.36,1) both,
+            he-border-flow 7s ease-in-out infinite alternate;
 }
-/* stagger inside grids / rows */
+/* stagger inside grids / rows (wider steps = more noticeable) */
 .kpi-row>*:nth-child(1),.ins-stat-grid>*:nth-child(1),
-[class*="-grid"]>*:nth-child(1){animation-delay:.02s}
+[class*="-grid"]>*:nth-child(1){animation-delay:.03s,0s}
 .kpi-row>*:nth-child(2),.ins-stat-grid>*:nth-child(2),
-[class*="-grid"]>*:nth-child(2){animation-delay:.09s}
+[class*="-grid"]>*:nth-child(2){animation-delay:.15s,0s}
 .kpi-row>*:nth-child(3),.ins-stat-grid>*:nth-child(3),
-[class*="-grid"]>*:nth-child(3){animation-delay:.16s}
+[class*="-grid"]>*:nth-child(3){animation-delay:.27s,0s}
 .kpi-row>*:nth-child(4),.ins-stat-grid>*:nth-child(4),
-[class*="-grid"]>*:nth-child(4){animation-delay:.23s}
+[class*="-grid"]>*:nth-child(4){animation-delay:.39s,0s}
 .kpi-row>*:nth-child(5),.ins-stat-grid>*:nth-child(5),
-[class*="-grid"]>*:nth-child(5){animation-delay:.30s}
+[class*="-grid"]>*:nth-child(5){animation-delay:.51s,0s}
 .kpi-row>*:nth-child(6),.ins-stat-grid>*:nth-child(6),
-[class*="-grid"]>*:nth-child(6){animation-delay:.37s}
-[class*="-grid"]>*:nth-child(7){animation-delay:.44s}
-[class*="-grid"]>*:nth-child(8){animation-delay:.51s}
-[class*="-grid"]>*:nth-child(n+9){animation-delay:.58s}
+[class*="-grid"]>*:nth-child(6){animation-delay:.63s,0s}
+[class*="-grid"]>*:nth-child(7){animation-delay:.75s,0s}
+[class*="-grid"]>*:nth-child(8){animation-delay:.87s,0s}
+[class*="-grid"]>*:nth-child(n+9){animation-delay:.99s,0s}
 
-/* 4) Button press: shrink + spring-back overshoot, no ripple/flash */
+/* 4) Button press: deeper shrink + spring-back overshoot, no ripple/flash */
 button,.n-button{
-  transition:transform .38s cubic-bezier(.34,1.9,.64,1)!important;
+  transition:transform .45s cubic-bezier(.34,2.2,.64,1)!important;
   -webkit-tap-highlight-color:transparent;
 }
-button:active,.n-button:active{transform:scale(.93)!important}
+button:active,.n-button:active{transform:scale(.88)!important}
 .n-base-wave{display:none!important}
 
-/* 5) Chart bars grow up one-by-one + progress fills sweep */
+/* 5) Chart bars bounce up one-by-one + progress fills sweep & shimmer */
 @keyframes he-bar-grow{
-  from{transform:scaleY(0)}
-  to{transform:scaleY(1)}
+  0%{transform:scaleY(0)}
+  65%{transform:scaleY(1.14)}
+  85%{transform:scaleY(.96)}
+  100%{transform:scaleY(1)}
 }
 .ins-chart-bar{
   transform-origin:bottom center;
-  animation:he-bar-grow .8s cubic-bezier(.22,1,.36,1) both;
+  animation:he-bar-grow 1.1s cubic-bezier(.22,1.3,.36,1) both;
 }
-.ins-chart-col:nth-child(1) .ins-chart-bar{animation-delay:.03s}
-.ins-chart-col:nth-child(2) .ins-chart-bar{animation-delay:.07s}
-.ins-chart-col:nth-child(3) .ins-chart-bar{animation-delay:.11s}
-.ins-chart-col:nth-child(4) .ins-chart-bar{animation-delay:.15s}
-.ins-chart-col:nth-child(5) .ins-chart-bar{animation-delay:.19s}
-.ins-chart-col:nth-child(6) .ins-chart-bar{animation-delay:.23s}
-.ins-chart-col:nth-child(7) .ins-chart-bar{animation-delay:.27s}
-.ins-chart-col:nth-child(8) .ins-chart-bar{animation-delay:.31s}
-.ins-chart-col:nth-child(9) .ins-chart-bar{animation-delay:.35s}
-.ins-chart-col:nth-child(10) .ins-chart-bar{animation-delay:.39s}
-.ins-chart-col:nth-child(11) .ins-chart-bar{animation-delay:.43s}
-.ins-chart-col:nth-child(12) .ins-chart-bar{animation-delay:.47s}
-.ins-chart-col:nth-child(13) .ins-chart-bar{animation-delay:.51s}
-.ins-chart-col:nth-child(14) .ins-chart-bar{animation-delay:.55s}
+.ins-chart-col:nth-child(1) .ins-chart-bar{animation-delay:.04s}
+.ins-chart-col:nth-child(2) .ins-chart-bar{animation-delay:.10s}
+.ins-chart-col:nth-child(3) .ins-chart-bar{animation-delay:.16s}
+.ins-chart-col:nth-child(4) .ins-chart-bar{animation-delay:.22s}
+.ins-chart-col:nth-child(5) .ins-chart-bar{animation-delay:.28s}
+.ins-chart-col:nth-child(6) .ins-chart-bar{animation-delay:.34s}
+.ins-chart-col:nth-child(7) .ins-chart-bar{animation-delay:.40s}
+.ins-chart-col:nth-child(8) .ins-chart-bar{animation-delay:.46s}
+.ins-chart-col:nth-child(9) .ins-chart-bar{animation-delay:.52s}
+.ins-chart-col:nth-child(10) .ins-chart-bar{animation-delay:.58s}
+.ins-chart-col:nth-child(11) .ins-chart-bar{animation-delay:.64s}
+.ins-chart-col:nth-child(12) .ins-chart-bar{animation-delay:.70s}
+.ins-chart-col:nth-child(13) .ins-chart-bar{animation-delay:.76s}
+.ins-chart-col:nth-child(14) .ins-chart-bar{animation-delay:.82s}
 @keyframes he-fill-grow{
   from{transform:scaleX(0)}
   to{transform:scaleX(1)}
 }
+@keyframes he-fill-flow{
+  from{background-position:0% 50%}
+  to{background-position:200% 50%}
+}
 .progress-wrap>*,.bar i{
   transform-origin:left center;
-  animation:he-fill-grow .9s cubic-bezier(.22,1,.36,1) both;
+  background-size:200% 100%!important;
+  animation:he-fill-grow 1.2s cubic-bezier(.22,1.2,.36,1) both,
+            he-fill-flow 3s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce){
@@ -76,7 +155,10 @@ button:active,.n-button:active{transform:scale(.93)!important}
   .filter-card,.key-card,.code-card,.settings-card,.info-panel,
   .records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,
   .insights-card,.summary-card,.tools-panel,.view-header,.page-header,
-  .overview-header,.hero,.ins-chart-bar,.progress-wrap>*,.bar i{
+  .overview-header,.hero,.ins-chart-bar,.progress-wrap>*,.bar i,
+  .blob.b1,.blob.b2,.blob.b3,.logo,.dot,.ins-live-dot,
+  .collapsed-badge-dot,.pill,.status-pill,
+  .app-layout::before,.app-layout::after{
     animation:none!important;
   }
   button,.n-button{transition:none!important}
