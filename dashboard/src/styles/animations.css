@@ -176,3 +176,26 @@ button:active,.n-button:active{transform:scale(.88)!important}
 .n-input,.n-input-number .n-input,.n-select .n-base-selection{
   background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.22)!important;border-radius:12px!important}
 .n-input__border,.n-base-selection__border{border:1px solid rgba(255,255,255,.22)!important;border-radius:12px!important}
+
+/* Today alarm ringing/jumping + Sync icon rotating/pulse */
+@keyframes he-alarm-ring{
+ 0%,55%,100%{transform:translateY(0) rotate(0)}
+ 5%{transform:translateY(-4px) rotate(-7deg)}
+ 10%{transform:translateY(0) rotate(7deg)}
+ 15%{transform:translateY(-4px) rotate(-7deg)}
+ 20%{transform:translateY(0) rotate(7deg)}
+ 25%{transform:translateY(-3px) rotate(-5deg)}
+ 30%{transform:translateY(0) rotate(0)}
+}
+.exp-today-badge{display:inline-block;animation:he-alarm-ring 1.6s ease-in-out infinite;transform-origin:center}
+@keyframes he-sync-spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+@keyframes he-sync-pulse{
+ 0%,100%{box-shadow:0 4px 16px rgba(52,211,153,.35)}
+ 50%{box-shadow:0 4px 26px rgba(52,211,153,.85)}
+}
+.sync-btn{animation:he-sync-pulse 2s ease-in-out infinite}
+.sync-btn .btn-icon{animation:he-sync-spin 3.5s linear infinite}
+.sync-btn:active .btn-icon{animation-duration:.6s}
+@media (prefers-reduced-motion: reduce){
+ .exp-today-badge,.sync-btn,.sync-btn .btn-icon{animation:none!important}
+}
