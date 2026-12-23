@@ -87,21 +87,31 @@ def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_s
 
 
 def update_purchase_record_for_key_edit(chat_id, vpn_key, *, expire_date=None,
-                                        disp_gb=None, new_vpn_key=None):
-    """Reflect an admin key edit (expiry / GB) in purchase History.
+                                        disp_gb=None, new_vpn_key=None,
+                                        new_chat_id=None):
+    """Reflect an admin key edit (expiry / GB / owner) in purchase History.
 
     Only the NEWEST record for this key is updated — older records for the
-    same ss:// URL are earlier purchases/renewals and stay as history.
-    Matching is by clean ss:// URL (fragment/name ignored); when the owner
-    is unknown every customer's records are searched, but a chat_id, when
-    given, scopes the search so another customer's identical-looking
-    record is never touched. Returns True when a record was updated.
-    Sales accounting is never written here.
+    same ss:// URL are earlier purchases/renewals and stay as history
+    under whoever bought them. Matching is by clean ss:// URL
+    (fragment/name ignored); when the owner is unknown every customer's
+    records are searched, but a chat_id, when given, scopes the search
+    so another customer's identical-looking record is never touched.
+
+    When ``new_chat_id`` differs from the record's current owner, that
+    newest record MOVES to the new owner's history (the key now belongs
+    to them: History/restore/renew follow the new owner). Clearing the
+    owner (``new_chat_id=""``) never moves or deletes history — it stays
+    with the previous owner. Returns
+    ``{"updated": bool, "moved": bool, "from_chat_id": str|None,
+    "to_chat_id": str|None}``. Sales accounting is never written here.
     """
     from bot_app.utils import clean_ss_url
+    result = {"updated": False, "moved": False,
+              "from_chat_id": None, "to_chat_id": None}
     target = clean_ss_url(vpn_key or "")
     if not target:
-        return False
+        return result
     clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
     history_data = load_all_user_history()
     owners = [str(chat_id)] if chat_id else list(history_data.keys())
@@ -117,7 +127,7 @@ def update_purchase_record_for_key_edit(chat_id, vpn_key, *, expire_date=None,
             if best is None or rank >= best[0]:
                 best = (rank, owner, idx)
     if best is None:
-        return False
+        return result
     _, owner, idx = best
     record = history_data[owner][idx]
     if expire_date is not None:
@@ -126,13 +136,24 @@ def update_purchase_record_for_key_edit(chat_id, vpn_key, *, expire_date=None,
         record["disp_gb"] = disp_gb
     if new_vpn_key:
         record["vpn_key"] = new_vpn_key
+    result["updated"] = True
+    result["from_chat_id"] = str(owner)
+    destination = str(new_chat_id).strip() if new_chat_id else ""
+    if destination and destination != str(owner):
+        # Owner change: the newest record follows the key. It is
+        # appended (newest last, matching save order); older records
+        # for the same key stay with the previous owner as history.
+        history_data[owner].pop(idx)
+        history_data.setdefault(destination, []).append(record)
+        result["moved"] = True
+        result["to_chat_id"] = destination
     redis_set("user_purchases_data", history_data)
     try:
         with open(USER_HISTORY_FILE, 'w') as f:
             json.dump(history_data, f)
     except Exception:
         pass
-    return True
+    return result
 
 
 def _parse_record_date(value):

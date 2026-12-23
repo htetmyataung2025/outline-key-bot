@@ -163,15 +163,16 @@ def _save_persistent_key_locked(server_num, key_id, name, access_url, limit_byte
 
 def update_persistent_key_fields(server_num, key_id, *, name=None,
                                  access_url=None, limit_bytes=...,
-                                 expire_date=None):
+                                 expire_date=None, chat_id=...):
     """Update selected fields of one registry row under the registry lock.
 
     ``limit_bytes=...`` (Ellipsis) means "leave unchanged" so an explicit
     ``None`` can store an unlimited key — ``save_persistent_key`` cannot
-    express that (None there preserves the old limit). Returns the updated
-    entry, or None when the row does not exist. Raises when the registry
-    lock is busy/unavailable so callers fail closed instead of overwriting
-    a concurrent writer's whole blob.
+    express that (None there preserves the old limit). ``chat_id=...``
+    likewise means unchanged, so an explicit ``""`` can clear the owner.
+    Returns the updated entry, or None when the row does not exist.
+    Raises when the registry lock is busy/unavailable so callers fail
+    closed instead of overwriting a concurrent writer's whole blob.
     """
     with _registry_lock():
         clear_kv_cache("persistent_keys_registry")  # writer load
@@ -195,6 +196,8 @@ def update_persistent_key_fields(server_num, key_id, *, name=None,
             entry["limit_bytes"] = limit_bytes
         if expire_date is not None:
             entry["expire_date"] = expire_date
+        if chat_id is not ...:
+            entry["chat_id"] = str(chat_id or "")
         registry[uid] = entry
         redis_set("persistent_keys_registry", registry)
         try:

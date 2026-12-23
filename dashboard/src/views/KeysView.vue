@@ -309,21 +309,44 @@ async function handleExtend(row: any): Promise<boolean> {
 }
 
 
-// ── Free key edit (owner 2026-12-23): expiry date / ±days and
-// total GB / ±GB / unlimited, per key. The modal previews the exact
-// end state before saving; the backend re-probes the live Outline
-// key and fails closed when the server cannot be read.
+// ── Free key edit (owner 2026-12-23): display name / Telegram ID,
+// expiry date / ±days and total GB / ±GB / unlimited, per key. The
+// modal previews the exact end state before saving; the backend
+// re-probes the live Outline key and fails closed when the server
+// cannot be read. Changing the TG ID changes the key's owner.
 type EditExpiryMode = 'keep' | 'date' | 'add_days'
 type EditDataMode = 'keep' | 'total_gb' | 'add_gb' | 'unlimited'
 const editOpen = ref(false)
 const editTarget = ref<any>(null)
 const editBusy = ref(false)
+const editName = ref('')
+const editChatId = ref('')
 const editExpiryMode = ref<EditExpiryMode>('keep')
 const editDataMode = ref<EditDataMode>('keep')
 const editAddDays = ref<number | null>(30)
 const editDate = ref('')
 const editAddGb = ref<number | null>(25)
 const editTotalGb = ref<number | null>(null)
+
+// Canonical key name is "Name (chat_id) DD.MM.YYYY" — the modal edits
+// the display name and TG ID separately, so split them back out
+// (counter (2), [GW] and 👑 markers are preserved by the backend).
+function parseKeyIdentity(row: any): { base: string; chatId: string } {
+  let text = String(row?.name || '')
+  const chatMatch = text.match(/\(\s*(\d{8,12})\s*\)/)
+  text = text
+    .replace(/\d{1,2}\.\d{1,2}\.\d{2,4}\s*$/, '')
+    .replace(/\(\s*\d{1,3}\s*\)\s*$/, '')
+    .replace(/\[gw\]/gi, '')
+    .replace(/\(\s*\d{8,12}\s*\)/, '')
+    .replace(/👑/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return {
+    base: text || String(row?.label || '').replace(/👑|\[gw\]/gi, '').trim(),
+    chatId: String(row?.chat_id || chatMatch?.[1] || ''),
+  }
+}
 
 function toDateInputValue(dt: Date): string {
   const p = (n: number) => String(n).padStart(2, '0')
@@ -333,6 +356,9 @@ function toDateInputValue(dt: Date): string {
 function openEdit(row: any) {
   triggerHaptic('light')
   editTarget.value = row
+  const identity = parseKeyIdentity(row)
+  editName.value = identity.base
+  editChatId.value = identity.chatId
   editExpiryMode.value = 'keep'
   editDataMode.value = 'keep'
   editAddDays.value = 30
@@ -385,10 +411,44 @@ const editNewLimitBytes = computed<number | null | undefined>(() => {
   return next > 0 ? next : undefined
 })
 
+const editIdentity = computed(() => {
+  const row = editTarget.value
+  if (!row) return { changed: false, valid: true, ownerChanged: false }
+  const current = parseKeyIdentity(row)
+  const name = editName.value.trim()
+  const chatId = editChatId.value.trim()
+  const nameValid = name.length > 0 && name.length <= 100 &&
+    !/\(\s*\d{8,12}\s*\)/.test(name) &&
+    !/\d{1,2}\.\d{1,2}\.\d{2,4}\s*$/.test(name) &&
+    !/\(\s*\d{1,3}\s*\)\s*$/.test(name)
+  const chatValid = chatId === '' || /^[1-9]\d{4,14}$/.test(chatId)
+  return {
+    changed: name !== current.base || chatId !== current.chatId,
+    valid: nameValid && chatValid,
+    ownerChanged: chatId !== current.chatId,
+    current,
+    name,
+    chatId,
+  }
+})
+
 const editPreview = computed(() => {
   const row = editTarget.value
   if (!row) return ''
   const parts: string[] = []
+  const identity = editIdentity.value
+  if (identity.changed) {
+    if (!identity.valid) return 'နာမည် / TG ID မှန်အောင် ထည့်ပါ (TG ID က ဂဏန်းပဲ)'
+    const expiryText = editNewExpiry.value
+      ? ` ${String(editNewExpiry.value.getDate()).padStart(2, '0')}.${String(editNewExpiry.value.getMonth() + 1).padStart(2, '0')}.${editNewExpiry.value.getFullYear()}`
+      : ''
+    parts.push(`👤 ${identity.name}${identity.chatId ? ` (${identity.chatId})` : ''}${expiryText}`)
+    if (identity.ownerChanged) {
+      parts.push(identity.chatId
+        ? `⚠️ ပိုင်ရှင် ပြောင်းမယ် — TG ID ${identity.current?.chatId || '—'} → ${identity.chatId} (History/Renew က ပိုင်ရှင်အသစ်ဆီ ရောက်မယ်)`
+        : '⚠️ ပိုင်ရှင် ဖြုတ်မယ် — ဒီ key က ဘယ်သူ့ဟာမှ မဟုတ်တော့ပါ')
+    }
+  }
   if (editExpiryMode.value !== 'keep') {
     const dt = editNewExpiry.value
     if (!dt) return 'သက်တမ်းရက် မှန်အောင် ထည့်ပါ'
@@ -416,7 +476,9 @@ const editPreview = computed(() => {
 })
 
 const editValid = computed(() => {
-  if (editExpiryMode.value === 'keep' && editDataMode.value === 'keep') return false
+  const identity = editIdentity.value
+  if (!identity.valid) return false
+  if (!identity.changed && editExpiryMode.value === 'keep' && editDataMode.value === 'keep') return false
   if (editExpiryMode.value !== 'keep' && !editNewExpiry.value) return false
   if (editDataMode.value !== 'keep' && editNewLimitBytes.value === undefined) return false
   return true
@@ -428,7 +490,10 @@ async function runEdit() {
   editBusy.value = true
   triggerHaptic('medium')
   try {
+    const identity = editIdentity.value
     const res = await editKey(row.server, row.key_id, {
+      name: identity.changed ? identity.name : undefined,
+      chat_id: identity.changed ? identity.chatId : undefined,
       expiry_mode: editExpiryMode.value,
       expiry_date: editExpiryMode.value === 'date' ? editDate.value : undefined,
       add_days: editExpiryMode.value === 'add_days' ? editAddDays.value ?? undefined : undefined,
@@ -441,7 +506,7 @@ async function runEdit() {
       const limitText = res.new_limit_bytes === null || res.new_limit_bytes === undefined
         ? '∞ Unlimited'
         : formatData(res.new_limit_bytes)
-      message.success(`ပြင်ပြီးပါပြီ — သက်တမ်း ${res.new_expire_date || '—'} · Data ${limitText}`)
+      message.success(`ပြင်ပြီးပါပြီ — ${res.new_name || ''} · သက်တမ်း ${res.new_expire_date || '—'} · Data ${limitText}`)
       if (res.warnings?.length) message.warning(res.warnings.join(' '))
       editOpen.value = false
       editTarget.value = null
@@ -1160,7 +1225,7 @@ defineExpose({
       </div>
     </NModal>
 
-    <!-- Free key edit: expiry / GB -->
+    <!-- Free key edit: name / TG ID / expiry / GB -->
     <NModal :block-scroll="false"
       v-model:show="editOpen"
       preset="card"
@@ -1180,9 +1245,26 @@ defineExpose({
         <p class="edit-key-name">{{ editTarget.label || editTarget.name }}</p>
         <p class="edit-current">
           Server {{ editTarget.server }} · ID {{ editTarget.key_id }}<br />
+          👤 အခု TG ID {{ editTarget.chat_id || 'မရှိ' }}<br />
           📅 အခု သက်တမ်း {{ editTarget.expire_date || 'မရှိ (Unlimited Day)' }}<br />
           📊 အခု Data {{ hasQuota(editTarget) ? usageText(editTarget) : '∞ Unlimited' }}
         </p>
+
+        <div class="edit-section">
+          <p class="edit-section-title">👤 နာမည် / TG ID</p>
+          <div class="edit-field">
+            <NInput v-model:value="editName" :maxlength="100" clearable
+                    placeholder="နာမည် (ဥပမာ Aung Myat)" />
+            <NInput v-model:value="editChatId" clearable
+                    inputmode="numeric" autocomplete="off"
+                    placeholder="TG ID ဂဏန်း (ဥပမာ 1234567890 · ဖြုတ်ချင် အလွတ်ထား)" />
+          </div>
+          <p class="edit-note">
+            Key နာမည်က “နာမည် (TG ID) သက်တမ်းရက်” ပုံစံ ဖြစ်မယ်။
+            TG ID ပြောင်းရင် ပိုင်ရှင် ပြောင်းတာဖြစ်လို့ History/Renew က
+            ပိုင်ရှင်အသစ်ဆီ ရောက်မယ်။
+          </p>
+        </div>
 
         <div class="edit-section">
           <p class="edit-section-title">📅 သက်တမ်း (ရက်)</p>
@@ -2152,7 +2234,8 @@ defineExpose({
   gap: 8px;
 }
 
-.edit-field :deep(.n-input-number) {
+.edit-field :deep(.n-input-number),
+.edit-field :deep(.n-input) {
   width: 100%;
 }
 

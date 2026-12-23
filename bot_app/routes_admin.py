@@ -631,8 +631,9 @@ def extend_key_endpoint(key_id):
 
 @admin_bp.route("/keys/<server_id>/<key_id>/edit", methods=["POST"])
 def edit_key_endpoint(server_id, key_id):
-    """Free edit (owner 2026-12-23): exact expiry date or ±days, exact
-    total GB or ±GB, or data-unlimited. Admin auth is the blueprint
+    """Free edit (owner 2026-12-23): display name / Telegram ID owner,
+    exact expiry date or ±days, exact total GB or ±GB, or
+    data-unlimited. Admin auth is the blueprint
     before_request; the service probes the live Outline key first and
     fails closed when the server cannot be read. See
     ``services.key_edit`` for the payload contract and rollback rules.

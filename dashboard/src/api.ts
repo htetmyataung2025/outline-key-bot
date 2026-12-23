@@ -197,10 +197,14 @@ export const createKey = (payload: { server_id: string; name: string; data_limit
 export const extendKey = (serverId: string | number, keyId: string, addDays: number, addGb: number = 0) =>
   api.post(`/keys/${serverId}/${keyId}/extend`, { add_days: addDays, add_gb: addGb }).then((r) => r.data)
 
-// Free edit (owner 2026-12-23): exact expiry date or ±days, exact total
-// GB or ±GB, or data-unlimited. Server-scoped like extend; the backend
-// probes the live Outline key first and fails closed when unreachable.
+// Free edit (owner 2026-12-23): display name / Telegram ID owner,
+// exact expiry date or ±days, exact total GB or ±GB, or data-unlimited.
+// Server-scoped like extend; the backend probes the live Outline key
+// first and fails closed when unreachable. Changing chat_id changes
+// the key's owner ("" clears it).
 export interface KeyEditPayload {
+  name?: string
+  chat_id?: string
   expiry_mode: 'keep' | 'date' | 'add_days'
   expiry_date?: string
   add_days?: number
