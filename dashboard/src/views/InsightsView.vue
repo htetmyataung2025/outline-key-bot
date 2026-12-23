@@ -206,9 +206,7 @@ defineExpose({
               <span class="ins-stat-label">Support Waiting</span>
               <span class="ins-stat-icon" :class="(insights.support_waiting || 0) > 0 ? 'amber' : 'muted'"><ChatbubbleEllipsesOutline /></span>
             </div>
-            <div class="ins-stat-value font-mono" :class="{ 'text-amber': (insights.support_waiting || 0) > 0 }">
-              {{ insights.support_waiting || 0 }}
-            </div>
+            <div class="ins-stat-value font-mono" :class="{ 'text-amber': (insights.support_waiting || 0) > 0 }" v-countup="insights.support_waiting || 0"></div>
             <span class="ins-stat-sub">{{ (insights.support_waiting || 0) > 0 ? 'needs a reply' : 'all caught up' }}</span>
           </div>
 
@@ -217,7 +215,7 @@ defineExpose({
               <span class="ins-stat-label">Expiring · 7 days</span>
               <span class="ins-stat-icon amber"><TimeOutline /></span>
             </div>
-            <div class="ins-stat-value font-mono text-amber">{{ (insights.expiring_7d || []).length }}</div>
+            <div class="ins-stat-value font-mono text-amber" v-countup="(insights.expiring_7d || []).length"></div>
             <span class="ins-stat-sub">keys ending soon</span>
           </div>
 
@@ -226,7 +224,7 @@ defineExpose({
               <span class="ins-stat-label">App Users</span>
               <span class="ins-stat-icon blue"><PhonePortraitOutline /></span>
             </div>
-            <div class="ins-stat-value font-mono">{{ totalAppUsers }}</div>
+            <div class="ins-stat-value font-mono" v-countup="totalAppUsers"></div>
             <span class="ins-stat-sub">{{ appVersionRows.length }} versions active</span>
           </div>
         </div>

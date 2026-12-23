@@ -1,0 +1,83 @@
+/* Control Center animations (owner trial 2026-12-23).
+   Backup: control-center-backup-2026-12-23.zip — revert by removing this
+   import + countUp directive if he dislikes it. */
+
+/* 2) Cards rise in one-by-one (stagger) */
+@keyframes he-rise {
+  from { opacity: 0; transform: translateY(16px) scale(.98); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.kpi-card,.ins-stat,.server-card,.plan-card,.panel-card,.side-panel,
+.filter-card,.key-card,.code-card,.settings-card,.info-panel,
+.records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,
+.insights-card,.summary-card,.tools-panel,.view-header,.page-header,
+.overview-header,.hero{
+  animation: he-rise .55s cubic-bezier(.22,1,.36,1) both;
+}
+/* stagger inside grids / rows */
+.kpi-row>*:nth-child(1),.ins-stat-grid>*:nth-child(1),
+[class*="-grid"]>*:nth-child(1){animation-delay:.02s}
+.kpi-row>*:nth-child(2),.ins-stat-grid>*:nth-child(2),
+[class*="-grid"]>*:nth-child(2){animation-delay:.09s}
+.kpi-row>*:nth-child(3),.ins-stat-grid>*:nth-child(3),
+[class*="-grid"]>*:nth-child(3){animation-delay:.16s}
+.kpi-row>*:nth-child(4),.ins-stat-grid>*:nth-child(4),
+[class*="-grid"]>*:nth-child(4){animation-delay:.23s}
+.kpi-row>*:nth-child(5),.ins-stat-grid>*:nth-child(5),
+[class*="-grid"]>*:nth-child(5){animation-delay:.30s}
+.kpi-row>*:nth-child(6),.ins-stat-grid>*:nth-child(6),
+[class*="-grid"]>*:nth-child(6){animation-delay:.37s}
+[class*="-grid"]>*:nth-child(7){animation-delay:.44s}
+[class*="-grid"]>*:nth-child(8){animation-delay:.51s}
+[class*="-grid"]>*:nth-child(n+9){animation-delay:.58s}
+
+/* 4) Button press: shrink + spring-back overshoot, no ripple/flash */
+button,.n-button{
+  transition:transform .38s cubic-bezier(.34,1.9,.64,1)!important;
+  -webkit-tap-highlight-color:transparent;
+}
+button:active,.n-button:active{transform:scale(.93)!important}
+.n-base-wave{display:none!important}
+
+/* 5) Chart bars grow up one-by-one + progress fills sweep */
+@keyframes he-bar-grow{
+  from{transform:scaleY(0)}
+  to{transform:scaleY(1)}
+}
+.ins-chart-bar{
+  transform-origin:bottom center;
+  animation:he-bar-grow .8s cubic-bezier(.22,1,.36,1) both;
+}
+.ins-chart-col:nth-child(1) .ins-chart-bar{animation-delay:.03s}
+.ins-chart-col:nth-child(2) .ins-chart-bar{animation-delay:.07s}
+.ins-chart-col:nth-child(3) .ins-chart-bar{animation-delay:.11s}
+.ins-chart-col:nth-child(4) .ins-chart-bar{animation-delay:.15s}
+.ins-chart-col:nth-child(5) .ins-chart-bar{animation-delay:.19s}
+.ins-chart-col:nth-child(6) .ins-chart-bar{animation-delay:.23s}
+.ins-chart-col:nth-child(7) .ins-chart-bar{animation-delay:.27s}
+.ins-chart-col:nth-child(8) .ins-chart-bar{animation-delay:.31s}
+.ins-chart-col:nth-child(9) .ins-chart-bar{animation-delay:.35s}
+.ins-chart-col:nth-child(10) .ins-chart-bar{animation-delay:.39s}
+.ins-chart-col:nth-child(11) .ins-chart-bar{animation-delay:.43s}
+.ins-chart-col:nth-child(12) .ins-chart-bar{animation-delay:.47s}
+.ins-chart-col:nth-child(13) .ins-chart-bar{animation-delay:.51s}
+.ins-chart-col:nth-child(14) .ins-chart-bar{animation-delay:.55s}
+@keyframes he-fill-grow{
+  from{transform:scaleX(0)}
+  to{transform:scaleX(1)}
+}
+.progress-wrap>*,.bar i{
+  transform-origin:left center;
+  animation:he-fill-grow .9s cubic-bezier(.22,1,.36,1) both;
+}
+
+@media (prefers-reduced-motion: reduce){
+  .kpi-card,.ins-stat,.server-card,.plan-card,.panel-card,.side-panel,
+  .filter-card,.key-card,.code-card,.settings-card,.info-panel,
+  .records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,
+  .insights-card,.summary-card,.tools-panel,.view-header,.page-header,
+  .overview-header,.hero,.ins-chart-bar,.progress-wrap>*,.bar i{
+    animation:none!important;
+  }
+  button,.n-button{transition:none!important}
+}

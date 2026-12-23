@@ -451,14 +451,14 @@ body {
 }
 
 .admin-page-enter-active {
-  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .admin-page-leave-active {
-  transition: opacity 0.14s ease, transform 0.14s ease;
+  transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .admin-page-enter-from {
   opacity: 0;
-  transform: translate3d(0, 8px, 0);
+  transform: translate3d(0, 18px, 0);
 }
 .admin-page-leave-to {
   opacity: 0;

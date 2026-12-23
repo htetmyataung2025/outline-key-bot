@@ -121,7 +121,7 @@ defineExpose({
               <span class="kpi-label">Active Keys</span>
               <KeyOutline class="kpi-icon emerald" />
             </div>
-            <div class="kpi-value font-mono">{{ overviewData.metrics.total_active_keys }}</div>
+            <div class="kpi-value font-mono" v-countup="overviewData.metrics.total_active_keys"></div>
             <div class="kpi-sub">
               <span>All nodes online</span>
               <ArrowForwardOutline class="sub-arrow" />
@@ -134,7 +134,7 @@ defineExpose({
               <span class="kpi-label">Customers</span>
               <PeopleOutline class="kpi-icon blue" />
             </div>
-            <div class="kpi-value font-mono">{{ overviewData.metrics.total_customers }}</div>
+            <div class="kpi-value font-mono" v-countup="overviewData.metrics.total_customers"></div>
             <div class="kpi-sub">
               <span>User directory</span>
               <ArrowForwardOutline class="sub-arrow" />
@@ -154,9 +154,8 @@ defineExpose({
             <div
               class="kpi-value font-mono"
               :class="{ 'text-amber': overviewData.metrics.pending_slips > 0 }"
-            >
-              {{ overviewData.metrics.pending_slips }}
-            </div>
+              v-countup="overviewData.metrics.pending_slips"
+            ></div>
             <div class="kpi-sub">
               <span v-if="overviewData.metrics.pending_slips > 0" class="alert-text">
                 Needs review
@@ -173,7 +172,7 @@ defineExpose({
               <CashOutline class="kpi-icon emerald" />
             </div>
             <div class="kpi-value font-mono text-emerald">
-              {{ overviewData.metrics.today_revenue_ks.toLocaleString() }}
+              <span v-countup="overviewData.metrics.today_revenue_ks"></span>
               <span class="kpi-unit">MMK</span>
             </div>
             <div class="kpi-sub">
@@ -188,9 +187,7 @@ defineExpose({
               <span class="kpi-label">Points in Circulation</span>
               <GiftOutline class="kpi-icon amber" />
             </div>
-            <div class="kpi-value font-mono text-amber">
-              {{ (overviewData.metrics.points_circulation || 0).toLocaleString() }}
-            </div>
+            <div class="kpi-value font-mono text-amber" v-countup="overviewData.metrics.points_circulation || 0"></div>
             <div class="kpi-sub">
               <span>{{ overviewData.metrics.points_holders || 0 }} holders · {{ overviewData.metrics.points_starters_redeemed || 0 }} redeemed</span>
               <ArrowForwardOutline class="sub-arrow" />
@@ -204,7 +201,7 @@ defineExpose({
               <TrendingUpOutline class="kpi-icon amber" />
             </div>
             <div class="kpi-value font-mono text-amber">
-              {{ overviewData.metrics.points_est_days_to_starter || 0 }}
+              <span v-countup="overviewData.metrics.points_est_days_to_starter || 0"></span>
               <span class="kpi-unit">days → Starter</span>
             </div>
             <div class="kpi-sub">
