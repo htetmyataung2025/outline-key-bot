@@ -199,3 +199,16 @@ button:active,.n-button:active{transform:scale(.88)!important}
 @media (prefers-reduced-motion: reduce){
  .exp-today-badge,.sync-btn,.sync-btn .btn-icon{animation:none!important}
 }
+
+/* Scroll smoothness: cheaper blur/shadows, compositor hints */
+html{scroll-behavior:smooth}
+.blob{will-change:transform;filter:blur(48px)!important;contain:strict}
+.app-layout::before,.app-layout::after{will-change:background-position;opacity:.16!important}
+.kpi-card,.ins-stat,.server-card,.plan-card,.panel-card,.side-panel,.filter-card,.key-card,.code-card,.settings-card,.info-panel,.records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,.insights-card,.summary-card,.tools-panel,.n-card{
+  backdrop-filter:blur(6px)!important;-webkit-backdrop-filter:blur(6px)!important;contain:layout style}
+@keyframes he-border-flow{
+ 0%{border-color:rgba(139,92,246,.5)!important}
+ 50%{border-color:rgba(6,182,212,.5)!important}
+ 100%{border-color:rgba(52,211,153,.5)!important}
+}
+.page-content,.layout-main{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
