@@ -268,3 +268,20 @@ html{scroll-behavior:smooth}
 .usage-ring-arc{transition:stroke .35s ease;animation:he-ring-sweep-owner 1.6s cubic-bezier(.22,1,.36,1)}
 @keyframes he-ring-sweep-owner{from{stroke-dasharray:0 94.25}}
 @media (prefers-reduced-motion: reduce){.server-data-bar .n-progress-graph-line-fill,.compare-fill,.usage-ring-arc{animation:none!important}}
+
+/* Insights inner sections are NOT cards: no glass bg/border/radius (double-frame fix),
+   and rows shrink instead of overflowing the right edge on mobile. */
+.ins-section{background:transparent!important;border-radius:0!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;contain:none!important;box-shadow:none!important;animation:none!important;min-width:0;max-width:100%;box-sizing:border-box}
+.insights-grid{grid-template-columns:minmax(0,1.65fr) minmax(0,1fr)!important}
+@media (max-width:980px){.insights-grid{grid-template-columns:minmax(0,1fr)!important}}
+.panel-card,.insights-card,.tools-panel{min-width:0;max-width:100%;box-sizing:border-box}
+.compare-row{min-width:0;max-width:100%}
+.compare-name{width:auto!important;flex:0 1 74px;min-width:0}
+.compare-track{flex:1 1 auto;min-width:0}
+.compare-val{width:auto!important;flex:0 0 auto;white-space:nowrap}
+.ins-version,.ins-stock-row,.ins-stock-meta,.ins-chart-foot,.ins-section-head{min-width:0;max-width:100%}
+.ins-version-track,.ins-rank-track{flex:1 1 auto;min-width:0}
+.ins-chart{overflow:hidden;max-width:100%;box-sizing:border-box}
+.ins-chart-col{flex:1 1 0;min-width:0}
+.ins-stock-name,.ins-warning-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ins-stock-val,.ins-warning-val,.ins-version-count,.ins-version-pct,.ins-section-total{flex:none;white-space:nowrap}
