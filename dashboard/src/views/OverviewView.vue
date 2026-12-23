@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchOverview, triggerHaptic } from '@/api'
-import { heLogo } from '@/logo'
+import { markInitialSyncDone } from '@/composables/initialSync'
 import {
   NTag,
   NProgress,
@@ -71,6 +71,7 @@ async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: bo
   // Silent mode = background refresh on a pushed change: never wipe the
   // page into a spinner, just swap the data in when it arrives.
   if (!silent) loading.value = true
+  let willRetry = false
   try {
     overviewData.value = await fetchOverview(force)
     recordSnapshot()
@@ -81,6 +82,7 @@ async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: bo
     // Retry once quietly (the background refresh usually warms the cache), and
     // never wipe already-loaded data just because a refresh failed.
     if (!isRetry && !overviewData.value) {
+      willRetry = true
       loading.value = false
       await new Promise((resolve) => setTimeout(resolve, 1200))
       return loadData({ isRetry: true, silent })
@@ -88,6 +90,10 @@ async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: bo
     message.error(err?.response?.data?.error || 'Failed to load telemetry data')
   } finally {
     if (!silent) loading.value = false
+    // Entry splash waits for this: data ready (or finally failed) means
+    // the owner can enter straight onto the page. A pending retry keeps
+    // the splash up until the retry settles.
+    if (!willRetry) markInitialSyncDone()
   }
 }
 
@@ -117,7 +123,6 @@ defineExpose({
 
 <template>
   <div class="overview-container">
-    <div v-if="loading && !overviewData" class="he-loading"><img :src="heLogo" alt="H&E" /><div class="he-loading-bar"><i></i></div></div>
       <div v-if="overviewData" class="overview-grid">
         <!-- ROW 1: 4 KPI Cards (Desktop 4-col, Mobile 2x2 grid) -->
         <div class="kpi-row">
@@ -1047,5 +1052,4 @@ defineExpose({
   border-color: rgba(167, 139, 250, 0.15);
   border-radius: 16px;
 }
-.he-loading{display:flex;flex-direction:column;align-items:center;gap:18px;padding:90px 0}.he-loading img{width:104px;animation:heSplashFloat 2.2s ease-in-out infinite;filter:drop-shadow(0 0 24px rgba(139,92,246,.75))}.he-loading-bar{width:140px;height:6px;border-radius:99px;overflow:hidden;background:rgba(255,255,255,.12)}.he-loading-bar i{display:block;height:100%;width:45%;border-radius:99px;background:linear-gradient(90deg,#8b5cf6,#ec4899,#06b6d4,#10b981);animation:heSplashBar 1.1s ease-in-out infinite alternate}
 </style>

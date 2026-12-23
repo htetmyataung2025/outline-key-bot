@@ -17,6 +17,7 @@ import AppHeader from '@/components/layout/AppHeader.vue'
 import SideNav from '@/components/layout/SideNav.vue'
 import { heLogo } from '@/logo'
 import { adminLogin, fetchSlips, fetchOverview, fetchDataVersion, openVersionStream } from '@/api'
+import { initialSyncPromise, resetInitialSync } from '@/composables/initialSync'
 
 const pendingSlipsCount = ref(0)
 const expiringTodayCount = ref<number | null>(null)
@@ -34,6 +35,30 @@ const currentViewRef = ref<any>(null)
 const showSplash = ref(true)
 const splashLeaving = ref(false)
 const isAuthenticated = ref(false)
+
+// Entry splash (owner design): the H&E Logo splash is where the initial
+// sync happens. It stays up — taking however long the sync needs — and
+// only fades once the data is ready, so entering lands straight on the
+// figures with no second logo/loading state inside the page.
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+let splashRun = 0
+async function runSplash(waitForSync: boolean) {
+  const run = ++splashRun
+  showSplash.value = true
+  splashLeaving.value = false
+  const minTime = sleep(1500)
+  if (waitForSync) {
+    // 12s cap: a hung request must never trap the owner on the splash.
+    await Promise.race([initialSyncPromise, sleep(12000)])
+  }
+  await minTime
+  if (run !== splashRun) return
+  splashLeaving.value = true
+  setTimeout(() => { if (run === splashRun) showSplash.value = false }, 450)
+}
+function isOverviewRoute() {
+  return route.path === '/' || route.path === '/overview'
+}
 
 // Auth Modal — Admin ID + password, identical in the browser and the
 // Telegram Mini App (the Mini App no longer auto-logs in via initData).
@@ -86,6 +111,7 @@ async function refreshPendingCount() {
     // back to the login form with the server's reason.
     isAuthenticated.value = false
     clearCredentials()
+    resetInitialSync()
     loginError.value = e?.response?.data?.error || ''
     showLoginModal.value = true
   }
@@ -119,8 +145,13 @@ async function handleLogin() {
     await adminLogin(id, pw)
     localStorage.setItem('admin_id', id)
     localStorage.setItem('admin_token', pw)
+    // Splash back up before the view mounts, so the first sync happens
+    // behind the logo and the page appears with data already on it.
+    showSplash.value = true
+    splashLeaving.value = false
     isAuthenticated.value = true
     showLoginModal.value = false
+    runSplash(isOverviewRoute())
     handleGlobalRefresh()
   } catch (err: any) {
     isAuthenticated.value = false
@@ -137,13 +168,13 @@ function handleLogout() {
   adminPassword.value = ''
   loginError.value = ''
   isAuthenticated.value = false
+  resetInitialSync()
   stopFallbackPoll()
   liveMode.value = 'off'
   showLoginModal.value = true
 }
 
 onMounted(() => {
-  setTimeout(() => { splashLeaving.value = true; setTimeout(() => { showSplash.value = false }, 450) }, 1500)
   // Initialize Telegram WebApp SDK if running inside Telegram
   try {
     if (window.Telegram?.WebApp) {
@@ -157,6 +188,9 @@ onMounted(() => {
   // Both entry points (browser + Mini App) require an explicit Admin ID +
   // password login; there is no initData auto-login anymore.
   const hasCredentials = Boolean(localStorage.getItem('admin_token') && localStorage.getItem('admin_id'))
+  // Splash covers the initial sync when entering authenticated; without
+  // credentials it just plays its minimum time before the login form.
+  runSplash(hasCredentials && isOverviewRoute())
   if (!hasCredentials) {
     isAuthenticated.value = false
     showLoginModal.value = true
