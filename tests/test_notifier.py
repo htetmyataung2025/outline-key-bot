@@ -65,7 +65,13 @@ def test_cron_with_no_keys(client, mock_bot, monkeypatch):
     calls = _fake_outline(monkeypatch, [])
     resp = client.get("/cron-check", headers={"User-Agent": "vercel-cron/1.0"})
     assert resp.status_code == 200
-    assert resp.get_json() == {
+    body = resp.get_json()
+    # Nightly old-record cleanup (owner 2026-12-23) rides the cron.
+    cleanup = body.pop("cleanup")
+    assert cleanup["registry_deleted"] == 0
+    assert cleanup["purchases_deleted"] == 0
+    assert cleanup["error"] is None
+    assert body == {
         "status": "cron completed",
         "webhook_guard": {"checked": False, "url": "", "previous": "",
                           "fixed": False, "error": None},

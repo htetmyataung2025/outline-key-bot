@@ -44,32 +44,40 @@ def test_gone_legacy_sale_row_without_key_link():
     assert not orders.purchase_record_is_gone(recent, TODAY)
 
 
-def test_cleanup_prunes_gone_keeps_active_replacement_unknown(monkeypatch):
+def test_cleanup_prunes_gone_keeps_active_unknown(isolated_state):
+    # Replacement records are NOT exempt (owner #58): an expired
+    # replacement record is gone like any other.
+    import json
+    from bot_app.storage.kv import clear_kv_cache
     history = {"111": [
         _rec("01.11.2026", order_id="gone"),
         _rec("20.01.2027", order_id="active"),
         _rec("01.11.2026", order_id="repl", replacement=True),
         _rec("မသိရှိပါ", order_id="unknown"),
     ], "222": [_rec("01.10.2026", order_id="gone2")]}
-    saved = {}
-    monkeypatch.setattr(orders, "load_all_user_history",
-                        lambda: history)
-    monkeypatch.setattr(orders, "redis_set",
-                        lambda k, v: saved.update({k: v}))
+    with open(orders.USER_HISTORY_FILE, "w") as f:
+        json.dump(history, f)
+    clear_kv_cache()
     removed = orders.cleanup_expired_purchase_records(today=TODAY)
-    assert removed == 2
-    kept_ids = [r["order_id"] for r in saved["user_purchases_data"]["111"]]
-    assert kept_ids == ["active", "repl", "unknown"]
-    assert "222" not in saved["user_purchases_data"]
+    assert removed == 3
+    after = orders.load_all_user_history()
+    kept_ids = [r["order_id"] for r in after["111"]]
+    assert kept_ids == ["active", "unknown"]
+    assert "222" not in after
 
 
-def test_cleanup_no_write_when_nothing_gone(monkeypatch):
+def test_cleanup_no_write_when_nothing_gone(isolated_state):
+    import json
+    import os
+    from bot_app.services import cleanup
+    from bot_app.storage.kv import clear_kv_cache
     history = {"111": [_rec("20.01.2027")]}
-    monkeypatch.setattr(orders, "load_all_user_history", lambda: history)
-    monkeypatch.setattr(orders, "redis_set",
-                        lambda k, v: (_ for _ in ()).throw(
-                            AssertionError("must not write")))
+    with open(orders.USER_HISTORY_FILE, "w") as f:
+        json.dump(history, f)
+    clear_kv_cache()
     assert orders.cleanup_expired_purchase_records(today=TODAY) == 0
+    assert orders.load_all_user_history() == history
+    assert not os.path.exists(cleanup.CLEANUP_BACKUP_FILE)
 
 
 def test_app_purchases_excludes_gone_records(client, monkeypatch):

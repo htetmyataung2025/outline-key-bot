@@ -6,7 +6,7 @@ import re
 import time
 from contextlib import contextmanager
 
-from bot_app.services.orders import load_key_orders, load_orders, load_sales_history
+from bot_app.services.orders import load_key_orders
 from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
                                 redis_get, redis_set, redis_set_nx)
 from bot_app.storage.paths import PERSISTENT_KEYS_FILE
@@ -266,59 +266,18 @@ def delete_persistent_key(server_num, key_id):
 
 
 def sync_legacy_redis_data_to_registry():
-    clear_kv_cache("persistent_keys_registry")  # writer load
-    registry = load_persistent_keys()
-    changed = False
-    
-    sales = load_sales_history()
-    for idx, s in enumerate(sales, 1):
-        s_cid = str(s.get("chat_id", ""))
-        s_srv = str(s.get("server", "1"))
-        s_ord = s.get("order_id", "N/A")
-        p_name = s.get("plan_name", "VPN Plan")
-        
-        uid = f"{s_srv}_sale_{s_ord if s_ord != 'N/A' else idx}"
-        if uid not in registry:
-            registry[uid] = {
-                "server": s_srv,
-                "key_id": f"sale_{idx}",
-                "name": f"{p_name} ({s_cid})" if s_cid else p_name,
-                "access_url": "N/A",
-                "limit_bytes": None,
-                "expire_date": s.get("date", "မသိရှိပါ"),
-                "order_id": s_ord,
-                "chat_id": s_cid
-            }
-            changed = True
+    """DEPRECATED no-op (owner 2026-12-23): phantom mirrors are gone.
 
-    orders = load_orders()
-    for o_id, o_data in orders.items():
-        o_cid = str(o_data.get("chat_id", ""))
-        u_name = o_data.get("user_name", "Customer")
-        # Carry the order's real server when recorded (audit M13); legacy
-        # orders with no server are marked "?" — never forced onto Server 1 —
-        # and "?" rows are excluded from key lookups (is_phantom_registry_entry).
-        o_srv = str(o_data.get("server") or o_data.get("server_num") or "?")
-        uid = f"{o_srv}_ord_{o_id}"
-        if uid not in registry:
-            registry[uid] = {
-                "server": o_srv,
-                "key_id": f"ord_{o_id}",
-                "name": f"{u_name} ({o_cid})",
-                "access_url": "N/A",
-                "limit_bytes": None,
-                "expire_date": o_data.get("date", "မသိရှိပါ"),
-                "order_id": o_id,
-                "chat_id": o_cid
-            }
-            changed = True
+    This used to synthesise ``sale_*`` / ``ord_*`` registry rows from
+    ``sales_history`` / ``orders_data`` on every customer search /
+    summary. Those rows are not keys, inflated every key count
+    (Bulk Move preview showed 130 vs the server's real 53), and are
+    now deleted by ``services.cleanup``. Sales/orders themselves are
+    untouched and read directly wherever accounting/search needs
+    them, so regenerating mirrors would only resurrect the clutter.
+    Kept as a no-op so older callers/imports do not break.
+    """
+    return 0
 
-    if changed:
-        redis_set("persistent_keys_registry", registry)
-        try:
-            with open(PERSISTENT_KEYS_FILE, 'w') as f:
-                json.dump(registry, f)
-        except:
-            pass
 
 # 📇 Customer Purchase History Storage Helpers

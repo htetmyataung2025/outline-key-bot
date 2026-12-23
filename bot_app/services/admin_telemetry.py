@@ -10,7 +10,7 @@ import requests
 
 from bot_app.timeutil import myanmar_now
 from bot_app.services.orders import load_all_users, load_sales_history
-from bot_app.services.registry import load_persistent_keys
+from bot_app.services.registry import is_phantom_registry_entry, load_persistent_keys
 from bot_app.services.slips import get_slips_list
 from bot_app.utils import bytes_to_gb
 
@@ -322,7 +322,7 @@ def get_admin_overview_telemetry(force_refresh: bool = False) -> dict:
         expiring = []
         expiring_today = 0
         for entry in (persistent_keys or {}).values():
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or is_phantom_registry_entry(entry):
                 continue
             raw = str(entry.get("expire_date") or "")
             for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):

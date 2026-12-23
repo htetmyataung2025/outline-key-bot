@@ -50,6 +50,7 @@ from bot_app.services.outline import (
 )
 from bot_app.services.registry import clean_key_label, load_persistent_keys
 from bot_app.services.stock import record_stock_sale, stock_available, stock_out_message
+from bot_app.utils import parse_ss_key  # noqa: F401  (re-exported; canonical in utils)
 from bot_app.storage.kv import (
     kv_configured,
     redis_delete,
@@ -98,87 +99,6 @@ def _rate_limit_response():
         "error": "rate_limited",
         "message": "Too many requests — please wait a minute and try again.",
     }), 429
-
-
-# --- ss:// parsing ----------------------------------------------------------
-def _b64url_decode(raw: str):
-    """Base64url-decode with missing padding tolerated; None on failure."""
-    try:
-        padded = raw + "=" * (-len(raw) % 4)
-        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return None
-
-
-def parse_ss_key(access_key: str):
-    """Parse an Outline ``ss://`` access key.
-
-    Accepts every form the Outline client produces::
-
-        ss://<base64(method:password@host:port)>[#tag]
-        ss://<base64(method:password)>@host:port[#tag]
-        ss://method:password@host:port[#tag]
-
-    Returns ``{"method", "password", "host", "port", "tag"}`` or ``None``
-    when the key is not a recognisable ``ss://`` URL. The password is
-    returned only so the caller can match it against the registry — it is
-    never written to a response.
-    """
-    if not access_key or not isinstance(access_key, str):
-        return None
-    raw = access_key.strip()
-    if not raw.startswith("ss://"):
-        return None
-    rest = raw[len("ss://"):]
-    tag = ""
-    if "#" in rest:
-        rest, tag = rest.split("#", 1)
-    if "?" in rest:
-        rest = rest.split("?", 1)[0]
-    if not rest:
-        return None
-
-    userinfo = None
-    hostport = None
-    if "@" in rest:
-        userinfo, hostport = rest.rsplit("@", 1)
-    else:
-        decoded = _b64url_decode(rest)
-        if decoded is None or "@" not in decoded:
-            return None
-        userinfo, hostport = decoded.rsplit("@", 1)
-
-    if userinfo is None or hostport is None:
-        return None
-    if ":" in userinfo:
-        method, password = userinfo.split(":", 1)
-    else:
-        decoded = _b64url_decode(userinfo)
-        if decoded is None or ":" not in decoded:
-            return None
-        method, password = decoded.split(":", 1)
-    if not password:
-        return None
-
-    host = hostport.strip()
-    port = None
-    if host.startswith("[") and "]" in host:  # [ipv6]:port
-        host, _, tail = host[1:].partition("]")
-        tail = tail.lstrip(":")
-        port = int(tail) if tail.isdigit() else None
-    elif ":" in host:
-        host, _, tail = host.rpartition(":")
-        port = int(tail) if tail.isdigit() else None
-    host = host.strip().lower()
-    if not host:
-        return None
-    return {
-        "method": method or "",
-        "password": password,
-        "host": host,
-        "port": port,
-        "tag": tag,
-    }
 
 
 # --- registry lookup ---------------------------------------------------------

@@ -14,9 +14,9 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot_app import config as _config
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.services.orders import load_key_orders, map_key_to_order
-from bot_app.services.registry import (load_persistent_keys, save_persistent_key,
-                                 sync_keys_to_persistent_registry,
-                                 sync_legacy_redis_data_to_registry)
+from bot_app.services.registry import (is_phantom_registry_entry,
+                                 load_persistent_keys, save_persistent_key,
+                                 sync_keys_to_persistent_registry)
 from bot_app.utils import bytes_to_gb, extract_chat_id_from_key_name
 
 
@@ -519,13 +519,10 @@ def get_customer_summary_stats():
         except Exception:
             pass
 
-    try:
-        sync_legacy_redis_data_to_registry()
-    except Exception:
-        pass
-
     persistent_registry = load_persistent_keys()
     for k_data in persistent_registry.values():
+        if is_phantom_registry_entry(k_data):
+            continue  # sale_/ord_ mirrors are not customers' keys
         cid = k_data.get("chat_id")
         k_name = k_data.get("name", "").strip()
         srv = str(k_data.get("server", "1"))
@@ -565,11 +562,6 @@ def search_users_by_query(query):
     found_matches = []
     seen_identifiers = set()
     key_orders_map = load_key_orders()
-
-    try:
-        sync_legacy_redis_data_to_registry()
-    except:
-        pass
 
     # Live (server, key_id) uids per server, plus which servers answered —
     # a registry row is only "registry-only" when its server answered and
@@ -619,7 +611,6 @@ def search_users_by_query(query):
             continue
         # Phantom legacy rows (ord_ / "N/A" / server "?") are never a key
         # lookup result (audit M13).
-        from bot_app.services.registry import is_phantom_registry_entry
         if is_phantom_registry_entry(k_data):
             continue
 

@@ -42,4 +42,5 @@ POINTS_FILE = _state_path("points_data.json")
 SETTINGS_FILE = _state_path("system_settings.json")
 AUTO_RENEW_FILE = _state_path("auto_renew_keys.json")
 LIFECYCLE_STATE_FILE = _state_path("lifecycle_state.json")
+CLEANUP_BACKUP_FILE = _state_path("key_cleanup_backup.json")
 

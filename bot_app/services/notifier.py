@@ -170,18 +170,22 @@ def run_expiry_cron():
         except:
             pass
 
-    # Bot Update #53 (owner 2026-12-21): keys deleted from the server
-    # must also disappear from the database history so old records do
-    # not accumulate. Prunes only proven-gone purchase records from
-    # the KV store; active/replacement/unknown-expiry records and
-    # sales accounting are untouched. A cleanup failure must never
+    # Nightly old-record cleanup (owner 2026-12-21/23): phantom
+    # sale_/ord_ registry mirrors, stale registry rows not live on
+    # any probed server, and expired/gone purchase records are
+    # deleted after a backup write (services.cleanup). Live keys,
+    # rows on unreachable servers, unknown-expiry records and sales
+    # accounting are never touched. A cleanup failure must never
     # fail the expiry cron itself.
     history_removed = 0
+    cleanup_report = {}
     try:
-        from bot_app.services.orders import cleanup_expired_purchase_records
-        history_removed = cleanup_expired_purchase_records(today=today)
+        from bot_app.services.cleanup import run_cleanup
+        cleanup_report = run_cleanup(dry_run=False, today=today)
+        history_removed = cleanup_report.get("purchases_deleted", 0)
     except Exception:
-        pass
+        cleanup_report = {"error": "cleanup_failed"}
 
     return {"notified": notified_count, "deleted": deleted_count,
-            "history_removed": history_removed}
+            "history_removed": history_removed,
+            "cleanup": cleanup_report}

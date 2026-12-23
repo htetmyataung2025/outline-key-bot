@@ -31,7 +31,9 @@ from bot_app.services.orders import (
     load_redeem_codes,
     save_redeem_codes,
 )
-from bot_app.services.registry import clean_key_label, load_persistent_keys, delete_persistent_key
+from bot_app.services.registry import (clean_key_label, delete_persistent_key,
+                                       is_phantom_registry_entry,
+                                       load_persistent_keys)
 from bot_app.services.slips import get_slip_by_id, get_slips_list, load_audit_logs, record_audit_log, review_slip
 from bot_app.timeutil import myanmar_now
 from bot_app.utils import generate_random_redeem_code
@@ -978,6 +980,8 @@ def list_customers():
     # Users who only own a key (no wallet / no profile yet) are pulled in too.
     keys_by_user = {}
     for k in registry.values():
+        if is_phantom_registry_entry(k):
+            continue  # sale_/ord_ mirrors are not keys
         cid = str(k.get("chat_id") or "").strip()
         if cid:
             keys_by_user[cid] = keys_by_user.get(cid, 0) + 1
@@ -1025,6 +1029,7 @@ def get_customer_detail(chat_id):
         {**k, "label": clean_key_label(k.get("name", ""))}
         for k in load_persistent_keys().values()
         if str(k.get("chat_id") or "").strip() == uid
+        and not is_phantom_registry_entry(k)
     ]
 
     # Purchase / plan history

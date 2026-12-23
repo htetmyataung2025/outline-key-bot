@@ -149,70 +149,17 @@ def purchase_record_is_gone(record, today=None):
 
 
 def cleanup_expired_purchase_records(today=None):
-    """Bot Update #53: prune gone purchase records from the KV store
-    (``user_purchases_data``) so old keys stop accumulating.
+    """Prune gone purchase records from ``user_purchases_data``.
 
-    Safety: only records proven gone by ``purchase_record_is_gone``
-    are removed. Active/recent records, unknown-expiry and unlimited
-    records, and replacement records are always kept. Sales history
-    (accounting/stock) is untouched. Writes back only when something
-    was removed. Returns the number of records removed.
+    Delegates to ``services.cleanup`` (backup first, dry-run
+    planning, snapshot-identical deletion). Registry rows are left
+    to the nightly full cleanup; sales accounting is untouched.
+    Returns the number of purchase records removed.
     """
-    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
-    history_data = load_all_user_history()
-    if not isinstance(history_data, dict):
-        return 0
-    # Owner 2026-12-22: keys deleted manually on the server (expiry
-    # still future) are also purged from the database. Only when the
-    # server probe succeeded and the key is absent, and the record is
-    # at least a day old (never a just-bought key). Fail open.
-    live_pw = {}
-    try:
-        from bot_app.services.outline import get_live_keys_by_server
-        from bot_app.utils import parse_ss_key
-        for sid, keys in (get_live_keys_by_server() or {}).items():
-            pws = set()
-            for k in keys or []:
-                parsed = parse_ss_key(str(k.get("accessUrl") or ""))
-                if parsed:
-                    pws.add(parsed["password"])
-            live_pw[str(sid)] = pws
-    except Exception:
-        live_pw = {}
-    def _server_gone(r):
-        if not live_pw or not isinstance(r, dict):
-            return False
-        sid = str(r.get("server") or "").strip()
-        if sid not in live_pw:
-            return False
-        bought = _parse_record_date(r.get("timestamp"))
-        if bought is None or bought >= (today or myanmar_today()):
-            return False
-        try:
-            from bot_app.utils import parse_ss_key
-            parsed = parse_ss_key(str(r.get("vpn_key") or ""))
-        except Exception:
-            return False
-        return bool(parsed) and parsed["password"] not in live_pw[sid]
-    removed = 0
-    for uid in list(history_data.keys()):
-        records = history_data.get(uid) or []
-        kept = [r for r in records
-                if not purchase_record_is_gone(r, today=today)
-                and not _server_gone(r)]
-        removed += len(records) - len(kept)
-        if kept:
-            history_data[uid] = kept
-        else:
-            del history_data[uid]
-    if removed:
-        redis_set("user_purchases_data", history_data)
-        try:
-            with open(USER_HISTORY_FILE, 'w') as f:
-                json.dump(history_data, f)
-        except Exception:
-            pass
-    return removed
+    from bot_app.services.cleanup import run_cleanup
+    report = run_cleanup(dry_run=False, today=today,
+                         include_registry=False)
+    return report["purchases_deleted"]
 
 
 def get_user_combined_purchase_records(chat_id):

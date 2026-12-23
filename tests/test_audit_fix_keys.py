@@ -621,16 +621,15 @@ def test_m13_sync_uses_8_12_digit_chat_id(isolated_state):
     assert reg.load_persistent_keys()["1_7"]["chat_id"] == "12345678901"
 
 
-def test_m13_legacy_order_server_question_mark(isolated_state):
-    from bot_app.services.orders import save_order
+def test_m13_legacy_orders_no_longer_mirrored_into_registry(isolated_state):
+    # Owner 2026-12-23: sale_/ord_ phantom mirrors are deleted and
+    # never regenerated; orders_data itself stays for accounting.
+    from bot_app.services.orders import load_orders, save_order
     save_order("ORD1", {"chat_id": "555", "user_name": "NoSrv", "date": "2026-01-01"})
     save_order("ORD2", {"chat_id": "556", "user_name": "Jp", "date": "2026-01-01", "server": "3"})
-    reg.sync_legacy_redis_data_to_registry()
-
-    registry = reg.load_persistent_keys()
-    assert registry["?_ord_ORD1"]["server"] == "?"
-    assert registry["?_ord_ORD1"]["key_id"] == "ord_ORD1"
-    assert registry["3_ord_ORD2"]["server"] == "3"
+    assert reg.sync_legacy_redis_data_to_registry() == 0
+    assert reg.load_persistent_keys() == {}
+    assert set(load_orders()) == {"ORD1", "ORD2"}
 
 
 # ---------------------------------------------------------------------------
@@ -660,7 +659,6 @@ def test_m16_exact_chat_id_ranked_first(monkeypatch, isolated_state):
     monkeypatch.setattr(outline.requests, "get", _keys_and_metrics_get(keys, {}))
     monkeypatch.setattr(outline, "load_persistent_keys", lambda: {})
     monkeypatch.setattr(outline, "sync_keys_to_persistent_registry", lambda *a, **k: None)
-    monkeypatch.setattr(outline, "sync_legacy_redis_data_to_registry", lambda: None)
 
     found, _markup = outline.search_users_by_query("12345678901")
 
@@ -672,7 +670,6 @@ def test_m16_registry_only_row_demoted(monkeypatch, isolated_state):
     keys = [{"id": "live", "name": "Zed querymatch 01.01.2027", "accessUrl": "ss://l"}]
     monkeypatch.setattr(outline.requests, "get", _keys_and_metrics_get(keys, {}))
     monkeypatch.setattr(outline, "sync_keys_to_persistent_registry", lambda *a, **k: None)
-    monkeypatch.setattr(outline, "sync_legacy_redis_data_to_registry", lambda: None)
     monkeypatch.setattr(outline, "load_persistent_keys", lambda: {
         "1_stale": {"server": "1", "key_id": "stale", "name": "Yan querymatch 01.01.2027",
                     "access_url": "ss://s", "order_id": "N/A", "chat_id": "4242424242"},
