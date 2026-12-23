@@ -296,7 +296,7 @@ defineExpose({
                       :percentage="Math.min(100, Math.round((srv.total_transferred_gb / 50000) * 100))"
                       :show-indicator="false"
                       status="success"
-                      :height="4"
+                      :height="10"
                     />
                   </div>
                   <button

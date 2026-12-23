@@ -243,3 +243,17 @@ html{scroll-behavior:smooth}
 @media (prefers-reduced-motion: reduce){.usage-bar .n-progress-graph-line-fill::after,.usage-danger-pulse,.low-gb-badge,.server-data-bar .n-progress-graph-line-fill,.compare-fill,.server-data-bar .n-progress-graph-line-fill::after,.compare-fill::after{animation:none}}
 
 .kd-gauge .n-progress.n-progress--circle{width:172px!important;filter:drop-shadow(0 0 14px rgba(139,92,246,.45))}
+
+/* Truly ambient server bar + animated ring + empty badge */
+.server-data-bar .n-progress-graph-line-rail{height:10px!important;border-radius:999px;background:rgba(255,255,255,.07)!important;overflow:hidden}
+.server-data-bar .n-progress-graph-line-fill{height:10px!important;border-radius:999px;background:repeating-linear-gradient(115deg,#8b5cf6 0 18px,#06b6d4 18px 36px,#10b981 36px 54px,#22d3ee 54px 72px)!important;background-size:102px 100%!important;animation:he-bar-march 1.1s linear infinite,he-bar-glow 1.8s ease-in-out infinite!important}
+@keyframes he-bar-march{to{background-position:102px 0}}
+@keyframes he-bar-glow{0%,100%{filter:brightness(1) drop-shadow(0 0 3px rgba(6,182,212,.6))}50%{filter:brightness(1.45) drop-shadow(0 0 9px rgba(16,185,129,.95))}}
+.compare-fill{background:repeating-linear-gradient(115deg,#8b5cf6 0 18px,#06b6d4 18px 36px,#10b981 36px 54px,#22d3ee 54px 72px)!important;background-size:102px 100%!important;animation:he-bar-march 1.1s linear infinite!important}
+.usage-ring{animation:he-ring-glow 1.8s ease-in-out infinite}
+@keyframes he-ring-glow{0%,100%{filter:drop-shadow(0 0 3px rgba(139,92,246,.55))}50%{filter:drop-shadow(0 0 10px rgba(34,211,238,.95))}}
+.usage-ring-arc{animation:he-ring-sweep 1.2s cubic-bezier(.34,1.3,.64,1)}
+@keyframes he-ring-sweep{from{stroke-dasharray:0 94.25}}
+.gb-empty-badge{background:rgba(239,68,68,.28)!important;color:#fca5a5!important}
+@media (prefers-reduced-motion: reduce){.server-data-bar .n-progress-graph-line-fill,.compare-fill,.usage-ring,.usage-ring-arc{animation:none!important}}
+.kd-gauge{animation:he-ring-glow 1.8s ease-in-out infinite}
