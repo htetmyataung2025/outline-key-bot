@@ -164,15 +164,17 @@ button:active,.n-button:active{transform:scale(.88)!important}
   button,.n-button{transition:none!important}
 }
 
-/* Fix 2026-12-23: aurora must stay behind solid cards, inputs always visible */
-.blob{opacity:.32!important;filter:blur(70px)!important;z-index:0!important}
-.b3{opacity:.22!important}
+/* Fix 2026-12-23: restore original glass colours (fadc7bb he-theme:
+   rgba(255,255,255,.065) cards over aurora blobs), inputs always visible.
+   No dark solid card override — aurora shows through glass like before. */
+.blob{opacity:.55!important;filter:blur(60px)!important;z-index:0!important}
+.b3{opacity:.4!important}
 .app-layout::before,.app-layout::after{z-index:0!important;opacity:.25!important}
 .layout-main,.page-content{position:relative;z-index:1}
 .kpi-card,.ins-stat,.server-card,.plan-card,.panel-card,.side-panel,.filter-card,.key-card,.code-card,.settings-card,.info-panel,.records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,.insights-card,.summary-card,.tools-panel,.n-card{
-  background:rgba(13,15,34,.78)!important;border-radius:18px!important;overflow:hidden;
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
-.n-modal .n-card,.n-dialog{background:rgba(16,18,40,.96)!important}
+  background:linear-gradient(155deg,rgba(124,58,237,.10),rgba(255,255,255,.065) 45%,rgba(16,185,129,.07))!important;
+  border-radius:18px!important}
+.n-modal .n-card,.n-dialog{background:rgba(20,22,48,.90)!important;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
 .n-input,.n-input-number .n-input,.n-select .n-base-selection{
   background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.22)!important;border-radius:12px!important}
 .n-input__border,.n-base-selection__border{border:1px solid rgba(255,255,255,.22)!important;border-radius:12px!important}
