@@ -151,6 +151,7 @@ function usageClass(k: any): string {
 function leftGb(k:any):number|null{if(!hasQuota(k)||k.bytes_used==null)return null;return Math.max(0,(Number(k.limit_bytes)-Number(k.bytes_used))/1000**3)}
 function isLowGb(k:any):boolean{const l=leftGb(k);return l!==null&&(l<=5||usagePercent(k)>=90)}
 function ringDash(k:any):string{const c=2*Math.PI*15;return `${usagePercent(k)/100*c} ${c}`}
+function ringColor(k:any):string{const p=usagePercent(k);return p>=100?'#ef4444':p>=70?'#f59e0b':'#22c55e'}
 function usageText(k: any): string {
   const limit = formatData(k.limit_bytes)
   if (k.bytes_used === null || k.bytes_used === undefined) return `— / ${limit}`
@@ -939,7 +940,7 @@ defineExpose({
                 :color="usageColor(k)"
                 rail-color="rgba(255, 255, 255, 0.06)"
               />
-              <svg class="usage-ring" width="34" height="34" viewBox="0 0 38 38"><defs><linearGradient :id="'rg'+k.server+'-'+k.key_id" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#8b5cf6"/><stop offset="55%" :stop-color="usageColor(k)"/><stop offset="100%" stop-color="#22d3ee"/><animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="3.5s" repeatCount="indefinite"/></linearGradient></defs><circle cx="19" cy="19" r="15" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="4"/><circle class="usage-ring-arc" cx="19" cy="19" r="15" fill="none" :stroke="'url(#rg'+k.server+'-'+k.key_id+')'" stroke-width="4" stroke-linecap="round" :stroke-dasharray="ringDash(k)" transform="rotate(-90 19 19)"/><text x="19" y="22.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff">{{ usagePercent(k) }}%</text></svg>
+              <svg class="usage-ring" width="38" height="38" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="4"/><circle class="usage-ring-arc" cx="19" cy="19" r="15" fill="none" :stroke="ringColor(k)" stroke-width="4" stroke-linecap="round" :stroke-dasharray="ringDash(k)" transform="rotate(-90 19 19)" :style="{filter:`drop-shadow(0 0 5px ${ringColor(k)})`}"/><text x="19" y="22.5" text-anchor="middle" font-size="8.5" font-weight="800" fill="#fff">{{ usagePercent(k) }}%</text></svg>
               <span class="usage-text font-mono" :class="usageClass(k)">
                 <span class="usage-line">{{ usageText(k) }}</span>
                 <span v-if="leftGb(k)!==null" class="usage-left">Left {{ leftGb(k)!.toFixed(1) }} GB</span>

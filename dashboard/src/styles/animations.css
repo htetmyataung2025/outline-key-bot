@@ -257,3 +257,14 @@ html{scroll-behavior:smooth}
 .gb-empty-badge{background:rgba(239,68,68,.28)!important;color:#fca5a5!important}
 @media (prefers-reduced-motion: reduce){.server-data-bar .n-progress-graph-line-fill,.compare-fill,.usage-ring,.usage-ring-arc{animation:none!important}}
 .kd-gauge{animation:he-ring-glow 1.8s ease-in-out infinite}
+
+/* Owner-approved: thin Wave Bar + SVG ring (0→% sweep, colour by %) */
+.server-data-bar .n-progress-graph-line-rail{height:6px!important}
+.server-data-bar .n-progress-graph-line-fill{height:6px!important;background:linear-gradient(90deg,#8b5cf6,#ec4899,#06b6d4,#10b981,#8b5cf6)!important;background-size:300% 100%!important;animation:he-wave-flow 2s linear infinite!important}
+.compare-track{height:6px!important}
+.compare-fill{background:linear-gradient(90deg,#8b5cf6,#ec4899,#06b6d4,#10b981,#8b5cf6)!important;background-size:300% 100%!important;animation:he-wave-flow 2s linear infinite!important}
+@keyframes he-wave-flow{to{background-position:300% 0}}
+.usage-ring{animation:none!important;filter:none!important;background:transparent!important;box-shadow:none!important;overflow:visible}
+.usage-ring-arc{transition:stroke .35s ease;animation:he-ring-sweep-owner 1.6s cubic-bezier(.22,1,.36,1)}
+@keyframes he-ring-sweep-owner{from{stroke-dasharray:0 94.25}}
+@media (prefers-reduced-motion: reduce){.server-data-bar .n-progress-graph-line-fill,.compare-fill,.usage-ring-arc{animation:none!important}}
