@@ -197,6 +197,20 @@ export const createKey = (payload: { server_id: string; name: string; data_limit
 export const extendKey = (serverId: string | number, keyId: string, addDays: number, addGb: number = 0) =>
   api.post(`/keys/${serverId}/${keyId}/extend`, { add_days: addDays, add_gb: addGb }).then((r) => r.data)
 
+// Free edit (owner 2026-12-23): exact expiry date or ±days, exact total
+// GB or ±GB, or data-unlimited. Server-scoped like extend; the backend
+// probes the live Outline key first and fails closed when unreachable.
+export interface KeyEditPayload {
+  expiry_mode: 'keep' | 'date' | 'add_days'
+  expiry_date?: string
+  add_days?: number
+  data_mode: 'keep' | 'total_gb' | 'add_gb' | 'unlimited'
+  total_gb?: number
+  add_gb?: number
+}
+export const editKey = (serverId: string | number, keyId: string, payload: KeyEditPayload) =>
+  api.post(`/keys/${serverId}/${keyId}/edit`, payload, { timeout: 30000 }).then((r) => r.data)
+
 export const deleteKey = (serverId: string | number, keyId: string | number) =>
   api.delete(`/keys/${serverId}/${keyId}`).then((r) => r.data)
 

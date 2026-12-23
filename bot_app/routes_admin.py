@@ -629,6 +629,21 @@ def extend_key_endpoint(key_id):
     return _extend_key(str(server_id), key_id, data)
 
 
+@admin_bp.route("/keys/<server_id>/<key_id>/edit", methods=["POST"])
+def edit_key_endpoint(server_id, key_id):
+    """Free edit (owner 2026-12-23): exact expiry date or ±days, exact
+    total GB or ±GB, or data-unlimited. Admin auth is the blueprint
+    before_request; the service probes the live Outline key first and
+    fails closed when the server cannot be read. See
+    ``services.key_edit`` for the payload contract and rollback rules.
+    """
+    from bot_app.services.key_edit import edit_one_key
+
+    data = request.get_json(silent=True) or {}
+    payload, status = edit_one_key(server_id, key_id, data, current_admin_id())
+    return jsonify(payload), status
+
+
 @admin_bp.route("/keys/<server_id>/<key_id>", methods=["DELETE"])
 def delete_key_endpoint(server_id, key_id):
     import requests

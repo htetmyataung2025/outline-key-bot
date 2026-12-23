@@ -86,6 +86,55 @@ def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_s
     return matched
 
 
+def update_purchase_record_for_key_edit(chat_id, vpn_key, *, expire_date=None,
+                                        disp_gb=None, new_vpn_key=None):
+    """Reflect an admin key edit (expiry / GB) in purchase History.
+
+    Only the NEWEST record for this key is updated — older records for the
+    same ss:// URL are earlier purchases/renewals and stay as history.
+    Matching is by clean ss:// URL (fragment/name ignored); when the owner
+    is unknown every customer's records are searched, but a chat_id, when
+    given, scopes the search so another customer's identical-looking
+    record is never touched. Returns True when a record was updated.
+    Sales accounting is never written here.
+    """
+    from bot_app.utils import clean_ss_url
+    target = clean_ss_url(vpn_key or "")
+    if not target:
+        return False
+    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
+    history_data = load_all_user_history()
+    owners = [str(chat_id)] if chat_id else list(history_data.keys())
+    best = None  # (timestamp, owner, index)
+    for owner in owners:
+        for idx, record in enumerate(history_data.get(owner, []) or []):
+            if not isinstance(record, dict):
+                continue
+            if clean_ss_url(record.get("vpn_key", "")) != target:
+                continue
+            stamp = _parse_record_date(record.get("timestamp"))
+            rank = (stamp.toordinal() if stamp else 0, idx)
+            if best is None or rank >= best[0]:
+                best = (rank, owner, idx)
+    if best is None:
+        return False
+    _, owner, idx = best
+    record = history_data[owner][idx]
+    if expire_date is not None:
+        record["expire_date"] = expire_date
+    if disp_gb is not None:
+        record["disp_gb"] = disp_gb
+    if new_vpn_key:
+        record["vpn_key"] = new_vpn_key
+    redis_set("user_purchases_data", history_data)
+    try:
+        with open(USER_HISTORY_FILE, 'w') as f:
+            json.dump(history_data, f)
+    except Exception:
+        pass
+    return True
+
+
 def _parse_record_date(value):
     """Parse a stored date/datetime string to a date, or None.
 

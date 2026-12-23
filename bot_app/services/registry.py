@@ -161,6 +161,50 @@ def _save_persistent_key_locked(server_num, key_id, name, access_url, limit_byte
     except:
         pass
 
+def update_persistent_key_fields(server_num, key_id, *, name=None,
+                                 access_url=None, limit_bytes=...,
+                                 expire_date=None):
+    """Update selected fields of one registry row under the registry lock.
+
+    ``limit_bytes=...`` (Ellipsis) means "leave unchanged" so an explicit
+    ``None`` can store an unlimited key — ``save_persistent_key`` cannot
+    express that (None there preserves the old limit). Returns the updated
+    entry, or None when the row does not exist. Raises when the registry
+    lock is busy/unavailable so callers fail closed instead of overwriting
+    a concurrent writer's whole blob.
+    """
+    with _registry_lock():
+        clear_kv_cache("persistent_keys_registry")  # writer load
+        registry = load_persistent_keys()
+        uid = f"{server_num}_{key_id}"
+        entry = registry.get(uid)
+        if entry is None:
+            for k, v in registry.items():
+                if (str(v.get("key_id")) == str(key_id)
+                        and str(v.get("server")) == str(server_num)):
+                    uid, entry = k, v
+                    break
+        if entry is None:
+            return None
+        entry = dict(entry)
+        if name is not None:
+            entry["name"] = name
+        if access_url is not None:
+            entry["access_url"] = access_url
+        if limit_bytes is not ...:
+            entry["limit_bytes"] = limit_bytes
+        if expire_date is not None:
+            entry["expire_date"] = expire_date
+        registry[uid] = entry
+        redis_set("persistent_keys_registry", registry)
+        try:
+            with open(PERSISTENT_KEYS_FILE, 'w') as f:
+                json.dump(registry, f)
+        except Exception:
+            pass
+        return entry
+
+
 def sync_keys_to_persistent_registry(server_num, keys_data):
     """Mirror live Outline keys into the persistent registry.
 

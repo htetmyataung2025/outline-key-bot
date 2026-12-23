@@ -5,6 +5,7 @@ import {
   fetchServers,
   createKey,
   extendKey,
+  editKey,
   deleteKey,
   moveKey,
   previewBulkMove,
@@ -38,6 +39,7 @@ import {
   CopyOutline,
   CalendarOutline,
   TrashOutline,
+  CreateOutline,
   CellularOutline,
   InformationCircleOutline,
   ServerOutline,
@@ -303,6 +305,155 @@ async function handleExtend(row: any): Promise<boolean> {
     triggerHapticNotification('error')
     message.error(err?.response?.data?.error || 'Failed to extend key')
     return false
+  }
+}
+
+
+// ── Free key edit (owner 2026-12-23): expiry date / ±days and
+// total GB / ±GB / unlimited, per key. The modal previews the exact
+// end state before saving; the backend re-probes the live Outline
+// key and fails closed when the server cannot be read.
+type EditExpiryMode = 'keep' | 'date' | 'add_days'
+type EditDataMode = 'keep' | 'total_gb' | 'add_gb' | 'unlimited'
+const editOpen = ref(false)
+const editTarget = ref<any>(null)
+const editBusy = ref(false)
+const editExpiryMode = ref<EditExpiryMode>('keep')
+const editDataMode = ref<EditDataMode>('keep')
+const editAddDays = ref<number | null>(30)
+const editDate = ref('')
+const editAddGb = ref<number | null>(25)
+const editTotalGb = ref<number | null>(null)
+
+function toDateInputValue(dt: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`
+}
+
+function openEdit(row: any) {
+  triggerHaptic('light')
+  editTarget.value = row
+  editExpiryMode.value = 'keep'
+  editDataMode.value = 'keep'
+  editAddDays.value = 30
+  const current = parseExpiry(row.expire_date)
+  editDate.value = toDateInputValue(current || new Date())
+  editAddGb.value = 25
+  editTotalGb.value = hasQuota(row)
+    ? Math.round((Number(row.limit_bytes) / 1000 ** 3) * 100) / 100
+    : 100
+  editOpen.value = true
+}
+
+function closeEdit() {
+  if (editBusy.value) return
+  editOpen.value = false
+}
+
+const editNewExpiry = computed<Date | null>(() => {
+  if (editExpiryMode.value === 'date') {
+    const m = editDate.value.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    if (!m) return null
+    const dt = new Date(+m[1], +m[2] - 1, +m[3])
+    return isNaN(dt.getTime()) ? null : dt
+  }
+  if (editExpiryMode.value === 'add_days') {
+    if (!editAddDays.value) return null
+    const base = parseExpiry(editTarget.value?.expire_date) || new Date()
+    return new Date(base.getTime() + editAddDays.value * 86400000)
+  }
+  return parseExpiry(editTarget.value?.expire_date)
+})
+
+const editNewLimitBytes = computed<number | null | undefined>(() => {
+  // undefined = invalid/incomplete input, null = unlimited
+  const row = editTarget.value
+  if (!row) return undefined
+  if (editDataMode.value === 'keep') return row.limit_bytes ?? null
+  if (editDataMode.value === 'unlimited') return null
+  if (editDataMode.value === 'total_gb') {
+    return editTotalGb.value && editTotalGb.value > 0
+      ? Math.round(editTotalGb.value * 1000 ** 3)
+      : undefined
+  }
+  // add_gb: leftover carries over (max(old, used) + add), like backend.
+  if (!editAddGb.value || !hasQuota(row)) return undefined
+  const addBytes = Math.round(editAddGb.value * 1000 ** 3)
+  const next = addBytes > 0
+    ? Math.max(Number(row.limit_bytes), Number(row.bytes_used || 0)) + addBytes
+    : Number(row.limit_bytes) + addBytes
+  return next > 0 ? next : undefined
+})
+
+const editPreview = computed(() => {
+  const row = editTarget.value
+  if (!row) return ''
+  const parts: string[] = []
+  if (editExpiryMode.value !== 'keep') {
+    const dt = editNewExpiry.value
+    if (!dt) return 'သက်တမ်းရက် မှန်အောင် ထည့်ပါ'
+    const p = (n: number) => String(n).padStart(2, '0')
+    const left = Math.round((dt.getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000)
+    parts.push(`📅 သက်တမ်း ${p(dt.getDate())}.${p(dt.getMonth() + 1)}.${dt.getFullYear()}` +
+      (left < 0 ? ` (ကုန်ပြီးသား ${Math.abs(left)} ရက်!)` : left === 0 ? ' (ဒီနေ့ကုန်မယ်)' : ` (${left} ရက်ကျန်)`))
+  }
+  if (editDataMode.value !== 'keep') {
+    const limit = editNewLimitBytes.value
+    if (limit === undefined) return 'GB ပမာဏ မှန်အောင် ထည့်ပါ'
+    if (limit === null) {
+      parts.push('♾️ Data Unlimited ဖြစ်မယ်')
+    } else {
+      const used = row.bytes_used
+      const remaining = used === null || used === undefined
+        ? ''
+        : limit < used
+          ? ' · ⚠️ သုံးပြီးသားထက် နည်းနေလို့ Data ပြည့်နေမယ်'
+          : ` · ကျန် ${formatData(limit - used)}`
+      parts.push(`📊 စုစုပေါင်း ${formatData(limit)}${remaining}`)
+    }
+  }
+  return parts.join('\n')
+})
+
+const editValid = computed(() => {
+  if (editExpiryMode.value === 'keep' && editDataMode.value === 'keep') return false
+  if (editExpiryMode.value !== 'keep' && !editNewExpiry.value) return false
+  if (editDataMode.value !== 'keep' && editNewLimitBytes.value === undefined) return false
+  return true
+})
+
+async function runEdit() {
+  const row = editTarget.value
+  if (!row || editBusy.value || !editValid.value) return
+  editBusy.value = true
+  triggerHaptic('medium')
+  try {
+    const res = await editKey(row.server, row.key_id, {
+      expiry_mode: editExpiryMode.value,
+      expiry_date: editExpiryMode.value === 'date' ? editDate.value : undefined,
+      add_days: editExpiryMode.value === 'add_days' ? editAddDays.value ?? undefined : undefined,
+      data_mode: editDataMode.value,
+      total_gb: editDataMode.value === 'total_gb' ? editTotalGb.value ?? undefined : undefined,
+      add_gb: editDataMode.value === 'add_gb' ? editAddGb.value ?? undefined : undefined,
+    })
+    if (res.success) {
+      triggerHapticNotification('success')
+      const limitText = res.new_limit_bytes === null || res.new_limit_bytes === undefined
+        ? '∞ Unlimited'
+        : formatData(res.new_limit_bytes)
+      message.success(`ပြင်ပြီးပါပြီ — သက်တမ်း ${res.new_expire_date || '—'} · Data ${limitText}`)
+      if (res.warnings?.length) message.warning(res.warnings.join(' '))
+      editOpen.value = false
+      editTarget.value = null
+      await loadKeys()
+    } else {
+      message.error(res.message || res.error || 'Key ပြင်မရပါ')
+    }
+  } catch (err: any) {
+    triggerHapticNotification('error')
+    message.error(err?.response?.data?.message || err?.response?.data?.error || 'Key ပြင်မရပါ')
+  } finally {
+    editBusy.value = false
   }
 }
 
@@ -761,7 +912,19 @@ defineExpose({
               +30 Days Extend
             </NButton>
 
-            <NButton size="small" secondary @click="handleMove(k)">Move</NButton>
+            <NButton
+              class="action-edit"
+              size="small"
+              secondary
+              @click="openEdit(k)"
+            >
+              <template #icon>
+                <CreateOutline />
+              </template>
+              Edit
+            </NButton>
+
+            <NButton class="action-move" size="small" secondary @click="handleMove(k)">Move</NButton>
             <NButton
               class="action-delete"
               size="small"
@@ -994,6 +1157,99 @@ defineExpose({
         >
           {{ confirmVerb }}
         </NButton>
+      </div>
+    </NModal>
+
+    <!-- Free key edit: expiry / GB -->
+    <NModal :block-scroll="false"
+      v-model:show="editOpen"
+      preset="card"
+      :bordered="false"
+      :auto-focus="false"
+      :mask-closable="!editBusy"
+      class="edit-modal"
+      style="max-width: 440px; width: calc(100vw - 32px);"
+    >
+      <div v-if="editTarget" class="edit-body">
+        <div class="edit-head">
+          <span class="edit-title">✏️ Key ပြင်မယ်</span>
+          <span class="expiry-pill" :class="expiryClass(editTarget.expire_date)">
+            {{ expiryLabel(editTarget.expire_date) }}
+          </span>
+        </div>
+        <p class="edit-key-name">{{ editTarget.label || editTarget.name }}</p>
+        <p class="edit-current">
+          Server {{ editTarget.server }} · ID {{ editTarget.key_id }}<br />
+          📅 အခု သက်တမ်း {{ editTarget.expire_date || 'မရှိ (Unlimited Day)' }}<br />
+          📊 အခု Data {{ hasQuota(editTarget) ? usageText(editTarget) : '∞ Unlimited' }}
+        </p>
+
+        <div class="edit-section">
+          <p class="edit-section-title">📅 သက်တမ်း (ရက်)</p>
+          <div class="edit-chips">
+            <button type="button" class="edit-chip" :class="{ active: editExpiryMode === 'keep' }"
+                    @click="editExpiryMode = 'keep'">မပြောင်း</button>
+            <button type="button" class="edit-chip" :class="{ active: editExpiryMode === 'add_days' }"
+                    @click="editExpiryMode = 'add_days'">ရက် ထည့် / လျှော့</button>
+            <button type="button" class="edit-chip" :class="{ active: editExpiryMode === 'date' }"
+                    @click="editExpiryMode = 'date'">ရက်စွဲ ရွေး</button>
+          </div>
+          <div v-if="editExpiryMode === 'add_days'" class="edit-field">
+            <NInputNumber v-model:value="editAddDays" :min="-3650" :max="3650" :step="1"
+                          placeholder="ဥပမာ 30 (လျှော့ချင် -7)" />
+            <div class="edit-quick">
+              <button v-for="d in [7, 30, 90, -7]" :key="d" type="button" class="edit-chip small"
+                      :class="{ active: editAddDays === d }" @click="editAddDays = d">
+                {{ d > 0 ? `+${d}` : d }} ရက်
+              </button>
+            </div>
+          </div>
+          <div v-if="editExpiryMode === 'date'" class="edit-field">
+            <input v-model="editDate" type="date" class="edit-date-input" />
+          </div>
+        </div>
+
+        <div class="edit-section">
+          <p class="edit-section-title">📊 Data (GB)</p>
+          <div class="edit-chips">
+            <button type="button" class="edit-chip" :class="{ active: editDataMode === 'keep' }"
+                    @click="editDataMode = 'keep'">မပြောင်း</button>
+            <button type="button" class="edit-chip" :class="{ active: editDataMode === 'add_gb' }"
+                    :disabled="!hasQuota(editTarget)"
+                    @click="editDataMode = 'add_gb'">GB ထည့် / လျှော့</button>
+            <button type="button" class="edit-chip" :class="{ active: editDataMode === 'total_gb' }"
+                    @click="editDataMode = 'total_gb'">စုစုပေါင်း GB</button>
+            <button type="button" class="edit-chip" :class="{ active: editDataMode === 'unlimited' }"
+                    @click="editDataMode = 'unlimited'">♾️ Unlimited</button>
+          </div>
+          <p v-if="!hasQuota(editTarget)" class="edit-note">
+            အခု Unlimited ဖြစ်နေလို့ GB ထည့်လို့မရပါ — စုစုပေါင်း GB သတ်မှတ်ပါ။
+          </p>
+          <div v-if="editDataMode === 'add_gb'" class="edit-field">
+            <NInputNumber v-model:value="editAddGb" :min="-100000" :max="100000" :step="1"
+                          :precision="2" placeholder="ဥပမာ 50 (လျှော့ချင် -10)" />
+            <div class="edit-quick">
+              <button v-for="g in [10, 25, 50, 100, -10]" :key="g" type="button" class="edit-chip small"
+                      :class="{ active: editAddGb === g }" @click="editAddGb = g">
+                {{ g > 0 ? `+${g}` : g }} GB
+              </button>
+            </div>
+          </div>
+          <div v-if="editDataMode === 'total_gb'" class="edit-field">
+            <NInputNumber v-model:value="editTotalGb" :min="0" :max="100000" :step="1"
+                          :precision="2" placeholder="စုစုပေါင်း GB (ဥပမာ 150)" />
+          </div>
+        </div>
+
+        <p v-if="editPreview" class="edit-preview">{{ editPreview }}</p>
+
+        <div class="edit-actions">
+          <NButton class="edit-cancel" :disabled="editBusy" @click="closeEdit">မပြင်တော့ဘူး</NButton>
+          <NButton class="edit-save" type="primary" :loading="editBusy"
+                   :disabled="!editValid" @click="runEdit">
+            ✅ သိမ်းမယ်
+          </NButton>
+        </div>
       </div>
     </NModal>
 
@@ -1766,9 +2022,18 @@ defineExpose({
   /* Copy/Delete become icon-only; Extend keeps its label and takes the slack */
   .key-actions {
     display: grid;
-    grid-template-columns: 46px 1fr 46px;
+    grid-template-columns: 46px 1fr 1fr;
+    grid-template-areas:
+      'copy extend edit'
+      'delete move move';
     gap: 8px;
   }
+
+  .action-copy { grid-area: copy; }
+  .action-extend { grid-area: extend; }
+  .action-edit { grid-area: edit; }
+  .action-move { grid-area: move; }
+  .action-delete { grid-area: delete; }
 
   .key-actions :deep(.n-button) {
     width: 100%;
@@ -1792,6 +2057,150 @@ defineExpose({
     flex-wrap: wrap;
     justify-content: center;
   }
+}
+
+
+/* ── Free key edit modal ─────────────────────────────────────────── */
+.edit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px;
+}
+
+.edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.edit-title {
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.edit-key-name {
+  margin: 0;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.edit-current {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(124, 58, 237, 0.08);
+  border: 1px solid rgba(167, 139, 250, 0.22);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.edit-section {
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.edit-section-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.edit-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.edit-chip {
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.edit-chip.small {
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.edit-chip.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(16, 185, 129, 0.12);
+  font-weight: 700;
+}
+
+.edit-chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.edit-field {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-field :deep(.n-input-number) {
+  width: 100%;
+}
+
+.edit-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.edit-date-input {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 15px;
+  color-scheme: dark;
+}
+
+.edit-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.edit-preview {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-line;
+}
+
+.edit-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.edit-cancel,
+.edit-save {
+  flex: 1;
+  min-height: 44px;
 }
 
 /* Insights-style glass tint, tuned for this view (2026-12-22) */
