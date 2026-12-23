@@ -28,12 +28,17 @@ const overviewData = ref<any>(null)
 const lastRefreshedAt = ref('')
 
 // Computed cluster stats
-const totalBandwidthGb = computed(() => {
-  if (!overviewData.value?.servers) return '0.0'
-  const sum = overviewData.value.servers
-    .reduce((acc: number, s: any) => acc + (Number(s.total_transferred_gb) || 0), 0)
-  return sum.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 })
-})
+function fmtDataGb(gb:any):string{const v=Number(gb)||0;return v>=1000?`${(v/1000).toFixed(2)} TB`:`${v.toLocaleString(undefined,{maximumFractionDigits:2})} GB`}
+const totalGbNum=computed(()=> (overviewData.value?.servers||[]).reduce((a:number,x:any)=>a+(Number(x.total_transferred_gb)||0),0))
+const totalBandwidthGb=computed(()=>fmtDataGb(totalGbNum.value))
+const maxServerGb=computed(()=>Math.max(1,...(overviewData.value?.servers||[]).map((x:any)=>Number(x.total_transferred_gb)||0)))
+function serverShare(srv:any){return totalGbNum.value?Math.round((Number(srv.total_transferred_gb)||0)/totalGbNum.value*100):0}
+// Real daily snapshots (this device): today usage + 7d sparkline, no demo data.
+const snapshots=ref<Record<string,number>>({})
+function recordSnapshot(){try{const today=new Date().toISOString().slice(0,10);const raw=JSON.parse(localStorage.getItem('he-data-snapshots')||'{}');if(raw[today]===undefined&&totalGbNum.value>0){raw[today]=totalGbNum.value;const keys=Object.keys(raw).sort().slice(-14);const trimmed:any={};keys.forEach(k=>trimmed[k]=raw[k]);localStorage.setItem('he-data-snapshots',JSON.stringify(trimmed));snapshots.value=trimmed}else snapshots.value=raw}catch{snapshots.value={}}}
+const todayUsageGb=computed(()=>{const t=new Date().toISOString().slice(0,10);const base=snapshots.value[t];return base===undefined?null:Math.max(0,totalGbNum.value-base)})
+const sparkPoints=computed(()=>{const entries=Object.entries(snapshots.value).sort().slice(-7);if(entries.length<2)return'';const vals=entries.map(([,v])=>Number(v));const min=Math.min(...vals),max=Math.max(...vals),range=Math.max(1,max-min);return entries.map(([,v],i)=>`${(i/(entries.length-1))*100},${34-((Number(v)-min)/range)*30}`).join(' ')})
+const sparkDays=computed(()=>Object.keys(snapshots.value).sort().slice(-7).length)
 
 const activeServersCount = computed(() => {
   if (!overviewData.value?.servers) return 0
@@ -68,6 +73,7 @@ async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: bo
   if (!silent) loading.value = true
   try {
     overviewData.value = await fetchOverview(force)
+    recordSnapshot()
     const now = new Date()
     lastRefreshedAt.value = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   } catch (err: any) {
@@ -277,7 +283,7 @@ defineExpose({
 
                   <div class="metric-item">
                     <span class="m-label">Data</span>
-                    <span class="m-val font-mono text-emerald">{{ srv.total_transferred_gb }} GB</span>
+                    <span class="m-val font-mono text-emerald">{{ fmtDataGb(srv.total_transferred_gb) }}</span>
                   </div>
                 </div>
 
@@ -303,6 +309,13 @@ defineExpose({
                 </div>
               </div>
             </div>
+            <div class="panel-card" style="margin-top:14px"><h3 class="panel-heading">Server Data Compare</h3>
+              <div v-for="srv in overviewData.servers" :key="'cmp'+srv.id" class="compare-row">
+                <span class="compare-name">{{ srv.name }}</span>
+                <div class="compare-track"><div class="compare-fill" :style="{width:Math.max(2,(Number(srv.total_transferred_gb)||0)/maxServerGb*100)+'%'}"></div></div>
+                <span class="compare-val font-mono">{{ fmtDataGb(srv.total_transferred_gb) }} · {{ serverShare(srv) }}%</span>
+              </div>
+            </div>
           </div>
 
           <!-- Right: Telemetry Summary & Quick Actions -->
@@ -314,7 +327,7 @@ defineExpose({
               <div class="telemetry-items">
                 <div class="telemetry-row">
                   <span class="t-label">Network Load</span>
-                  <span class="t-val font-mono text-emerald">{{ totalBandwidthGb }} GB</span>
+                  <span class="t-val font-mono text-emerald">{{ totalBandwidthGb }}</span>
                 </div>
 
                 <div class="telemetry-row">
@@ -327,6 +340,8 @@ defineExpose({
                   <span class="t-val font-mono">{{ activeServersCount }} of {{ totalServersCount }}</span>
                 </div>
 
+                <div class="telemetry-row"><span class="t-label">Today Usage</span><span class="t-val font-mono text-emerald">{{ todayUsageGb===null?'—':fmtDataGb(todayUsageGb) }}</span></div>
+                <div class="telemetry-row"><span class="t-label">Data Trend · 7d</span><span v-if="sparkPoints"><svg width="110" height="38" viewBox="0 0 100 38"><polyline :points="sparkPoints" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linejoin="round"/></svg></span><span v-else class="t-val font-mono">{{ sparkDays }}/7 days</span></div>
                 <div class="telemetry-row">
                   <span class="t-label">Cluster Status</span>
                   <NTag

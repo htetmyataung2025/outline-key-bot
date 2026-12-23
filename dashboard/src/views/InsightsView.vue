@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { fetchOverview, triggerHaptic, sendBroadcast, fetchBroadcastStatus, continueBroadcast, cancelBroadcast, fetchCustomers, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
+import { fetchOverview, triggerHaptic, sendBroadcast, fetchBroadcastStatus, continueBroadcast, cancelBroadcast, fetchCustomers, fetchKeys, fetchProfit, checkServerAlert, downloadBackup, fetchSettings, updateSettings } from '@/api'
 import { NSpin, useMessage } from 'naive-ui'
 import {
   ServerOutline,
@@ -103,6 +103,11 @@ function shortDay(date: string): string {
   return String(date || '').slice(8, 10).replace(/^0/, '')
 }
 
+const topDataKeys=ref<any[]>([])
+async function loadTopData(){try{const r=await fetchKeys({page_size:1000});topDataKeys.value=(r.items||[]).filter((k:any)=>k.bytes_used!=null).sort((a:any,b:any)=>Number(b.bytes_used)-Number(a.bytes_used)).slice(0,5)}catch{topDataKeys.value=[]}}
+function fmtBytes(b:any){const gb=(Number(b)||0)/1000**3;return gb>=1000?`${(gb/1000).toFixed(2)} TB`:`${gb.toFixed(1)} GB`}
+function fmtDataGb(gb:any){const v=Number(gb)||0;return v>=1000?`${(v/1000).toFixed(2)} TB`:`${v.toLocaleString()} GB`}
+const maxTopBytes=computed(()=>Math.max(1,...topDataKeys.value.map((k:any)=>Number(k.bytes_used)||0)))
 function fmtKs(v: any): string {
   return (Number(v) || 0).toLocaleString()
 }
@@ -141,6 +146,7 @@ function handleManualRefresh() {
 
 onMounted(() => {
   loadTools()
+  loadTopData()
   loadData()
   resumeBroadcast()
 })
@@ -261,10 +267,18 @@ defineExpose({
           <div v-for="w in insights.bandwidth_warnings" :key="'bw' + w.id" class="ins-warning">
             <WarningOutline class="ins-warning-icon" />
             <span class="ins-warning-name">{{ w.name }} bandwidth</span>
-            <span class="ins-warning-val font-mono">{{ fmtKs(w.total_transferred_gb) }} GB</span>
+            <span class="ins-warning-val font-mono">{{ fmtDataGb(w.total_transferred_gb) }}</span>
           </div>
         </div>
 
+        <div v-if="topDataKeys.length" class="ins-section">
+          <div class="ins-section-head"><BarChartOutline class="ins-section-icon" /><span>Top Data Keys</span></div>
+          <div v-for="(k,i) in topDataKeys" :key="k.server+'_'+k.key_id" class="compare-row">
+            <span class="compare-name">{{ i+1 }}. {{ k.label || k.name }}</span>
+            <div class="compare-track"><div class="compare-fill" :style="{width:Math.max(3,Number(k.bytes_used)/maxTopBytes*100)+'%'}"></div></div>
+            <span class="compare-val font-mono">{{ fmtBytes(k.bytes_used) }}</span>
+          </div>
+        </div>
         <!-- Daily revenue chart -->
         <div v-if="dailyRevenue.length" class="ins-section">
           <div class="ins-section-head ins-section-head-split">

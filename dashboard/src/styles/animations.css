@@ -214,3 +214,18 @@ html{scroll-behavior:smooth}
  100%{border-color:rgba(52,211,153,.5)!important}
 }
 .page-content,.layout-main{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+
+/* Data usage: shimmer, pulse, ring, compare */
+.usage-bar .n-progress-graph-line-fill{position:relative;overflow:hidden}
+.usage-bar .n-progress-graph-line-fill::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);transform:translateX(-100%);animation:he-shimmer 2.2s infinite}
+@keyframes he-shimmer{to{transform:translateX(100%)}}
+.usage-danger-pulse{animation:he-usage-pulse 1.2s ease-in-out infinite}
+@keyframes he-usage-pulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.5) drop-shadow(0 0 6px rgba(239,68,68,.8))}}
+.low-gb-badge{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;background:rgba(239,68,68,.16);color:#f87171;font-size:11px;font-weight:700;animation:he-usage-pulse 1.2s infinite}
+.usage-ring{flex:none}
+.compare-row{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12px}
+.compare-name{width:74px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compare-track{flex:1;height:10px;border-radius:6px;background:rgba(255,255,255,.06);overflow:hidden}
+.compare-fill{height:100%;border-radius:6px;background:linear-gradient(90deg,#8b5cf6,#06b6d4,#10b981);transition:width .8s cubic-bezier(.34,1.56,.64,1)}
+.compare-val{width:92px;flex:none;text-align:right}
+@media (prefers-reduced-motion: reduce){.usage-bar .n-progress-graph-line-fill::after,.usage-danger-pulse,.low-gb-badge{animation:none}}

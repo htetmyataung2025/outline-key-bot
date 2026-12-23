@@ -148,6 +148,9 @@ function usageClass(k: any): string {
   return 'ok'
 }
 
+function leftGb(k:any):number|null{if(!hasQuota(k)||k.bytes_used==null)return null;return Math.max(0,(Number(k.limit_bytes)-Number(k.bytes_used))/1000**3)}
+function isLowGb(k:any):boolean{const l=leftGb(k);return l!==null&&(l<=5||usagePercent(k)>=90)}
+function ringDash(k:any):string{const c=2*Math.PI*15;return `${usagePercent(k)/100*c} ${c}`}
 function usageText(k: any): string {
   const limit = formatData(k.limit_bytes)
   if (k.bytes_used === null || k.bytes_used === undefined) return `— / ${limit}`
@@ -927,7 +930,7 @@ defineExpose({
             >
               <CellularOutline class="usage-icon" />
               <NProgress
-                class="usage-bar"
+                class="usage-bar" :class="{'usage-danger-pulse': usagePercent(k)>=90}"
                 type="line"
                 :percentage="usagePercent(k)"
                 :show-indicator="false"
@@ -936,9 +939,11 @@ defineExpose({
                 :color="usageColor(k)"
                 rail-color="rgba(255, 255, 255, 0.06)"
               />
+              <svg class="usage-ring" width="38" height="38" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="4"/><circle cx="19" cy="19" r="15" fill="none" :stroke="usageColor(k)" stroke-width="4" stroke-linecap="round" :stroke-dasharray="ringDash(k)" transform="rotate(-90 19 19)"/><text x="19" y="23" text-anchor="middle" font-size="9" fill="#fff">{{ usagePercent(k) }}%</text></svg>
               <span class="usage-text font-mono" :class="usageClass(k)">
-                {{ usageText(k) }}
+                {{ usageText(k) }}<template v-if="leftGb(k)!==null"> · Left {{ leftGb(k)!.toFixed(1) }} GB</template>
               </span>
+              <span v-if="isLowGb(k)" class="low-gb-badge">⚠️ GB ကုန်ခါနီး</span>
             </div>
             <div v-else class="key-usage key-usage--unlimited">
               <CellularOutline class="usage-icon" />
