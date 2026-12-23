@@ -2,9 +2,9 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchOverview, triggerHaptic } from '@/api'
+import { heLogo } from '@/logo'
 import {
   NTag,
-  NSpin,
   NProgress,
   useMessage,
 } from 'naive-ui'
@@ -117,7 +117,7 @@ defineExpose({
 
 <template>
   <div class="overview-container">
-    <NSpin :show="loading">
+    <div v-if="loading && !overviewData" class="he-loading"><img :src="heLogo" alt="H&E" /><div class="he-loading-bar"><i></i></div></div>
       <div v-if="overviewData" class="overview-grid">
         <!-- ROW 1: 4 KPI Cards (Desktop 4-col, Mobile 2x2 grid) -->
         <div class="kpi-row">
@@ -401,7 +401,7 @@ defineExpose({
           </div>
         </div>
       </div>
-    </NSpin>
+    
   </div>
 </template>
 
@@ -1047,4 +1047,5 @@ defineExpose({
   border-color: rgba(167, 139, 250, 0.15);
   border-radius: 16px;
 }
+.he-loading{display:flex;flex-direction:column;align-items:center;gap:18px;padding:90px 0}.he-loading img{width:104px;animation:heSplashFloat 2.2s ease-in-out infinite;filter:drop-shadow(0 0 24px rgba(139,92,246,.75))}.he-loading-bar{width:140px;height:6px;border-radius:99px;overflow:hidden;background:rgba(255,255,255,.12)}.he-loading-bar i{display:block;height:100%;width:45%;border-radius:99px;background:linear-gradient(90deg,#8b5cf6,#ec4899,#06b6d4,#10b981);animation:heSplashBar 1.1s ease-in-out infinite alternate}
 </style>

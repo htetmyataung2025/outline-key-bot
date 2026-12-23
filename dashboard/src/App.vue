@@ -15,6 +15,7 @@ import { KeyOutline, LockClosedOutline, PersonOutline } from '@vicons/ionicons5'
 import { themeOverrides } from '@/theme'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import SideNav from '@/components/layout/SideNav.vue'
+import { heLogo } from '@/logo'
 import { adminLogin, fetchSlips, fetchOverview, fetchDataVersion, openVersionStream } from '@/api'
 
 const pendingSlipsCount = ref(0)
@@ -30,6 +31,8 @@ function toggleMenu() {
 }
 watch(() => route.path, () => { menuOpen.value = false })
 const currentViewRef = ref<any>(null)
+const showSplash = ref(true)
+const splashLeaving = ref(false)
 const isAuthenticated = ref(false)
 
 // Auth Modal — Admin ID + password, identical in the browser and the
@@ -140,6 +143,7 @@ function handleLogout() {
 }
 
 onMounted(() => {
+  setTimeout(() => { splashLeaving.value = true; setTimeout(() => { showSplash.value = false }, 450) }, 1500)
   // Initialize Telegram WebApp SDK if running inside Telegram
   try {
     if (window.Telegram?.WebApp) {
@@ -291,6 +295,12 @@ onUnmounted(() => {
   <NConfigProvider :theme="darkTheme" :theme-overrides="themeOverrides">
     <NMessageProvider>
       <NDialogProvider>
+        <div v-if="showSplash" class="he-splash" :class="{ leaving: splashLeaving }">
+          <img class="he-splash-logo" :src="heLogo" alt="H&E" />
+          <div class="he-splash-title">H &amp; E FEATURE</div>
+          <div class="he-splash-sub">Control Center</div>
+          <div class="he-splash-bar"><i></i></div>
+        </div>
         <div class="app-layout shell" :class="{ collapsed, open: menuOpen }"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
           <AppHeader
             :pending-slips-count="pendingSlipsCount"
@@ -427,6 +437,17 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.2);
 }
+
+.he-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:radial-gradient(60% 50% at 50% 38%,rgba(139,92,246,.28),transparent 70%),#070814;transition:opacity .45s ease,transform .45s ease}
+.he-splash.leaving{opacity:0;transform:scale(1.04);pointer-events:none}
+.he-splash-logo{width:128px;height:auto;animation:heSplashFloat 2.2s ease-in-out infinite;filter:drop-shadow(0 0 26px rgba(139,92,246,.75))}
+.he-splash-title{font-size:26px;font-weight:900;letter-spacing:.14em;color:#fff}
+.he-splash-sub{font-size:13px;letter-spacing:.3em;text-transform:uppercase;color:#a5b4fc}
+.he-splash-bar{width:150px;height:6px;border-radius:99px;overflow:hidden;background:rgba(255,255,255,.12);margin-top:14px}
+.he-splash-bar i{display:block;height:100%;width:45%;border-radius:99px;background:linear-gradient(90deg,#8b5cf6,#ec4899,#06b6d4,#10b981);animation:heSplashBar 1.1s ease-in-out infinite alternate}
+@keyframes heSplashFloat{50%{transform:translateY(-10px) scale(1.04);filter:drop-shadow(0 0 40px rgba(139,92,246,.95))}}
+@keyframes heSplashBar{from{transform:translateX(-60%)}to{transform:translateX(190%)}}
+@media (prefers-reduced-motion:reduce){.he-splash-logo,.he-splash-bar i{animation:none}}
 </style>
 
 <style scoped>
