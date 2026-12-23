@@ -163,3 +163,16 @@ button:active,.n-button:active{transform:scale(.88)!important}
   }
   button,.n-button{transition:none!important}
 }
+
+/* Fix 2026-12-23: aurora must stay behind solid cards, inputs always visible */
+.blob{opacity:.32!important;filter:blur(70px)!important;z-index:0!important}
+.b3{opacity:.22!important}
+.app-layout::before,.app-layout::after{z-index:0!important;opacity:.25!important}
+.layout-main,.page-content{position:relative;z-index:1}
+.kpi-card,.ins-stat,.server-card,.plan-card,.panel-card,.side-panel,.filter-card,.key-card,.code-card,.settings-card,.info-panel,.records-panel,.stat-chip,.footer-card,.node-row-card,.ins-section,.insights-card,.summary-card,.tools-panel,.n-card{
+  background:rgba(13,15,34,.78)!important;border-radius:18px!important;overflow:hidden;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.n-modal .n-card,.n-dialog{background:rgba(16,18,40,.96)!important}
+.n-input,.n-input-number .n-input,.n-select .n-base-selection{
+  background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.22)!important;border-radius:12px!important}
+.n-input__border,.n-base-selection__border{border:1px solid rgba(255,255,255,.22)!important;border-radius:12px!important}
