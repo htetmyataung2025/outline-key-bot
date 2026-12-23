@@ -939,9 +939,10 @@ defineExpose({
                 :color="usageColor(k)"
                 rail-color="rgba(255, 255, 255, 0.06)"
               />
-              <svg class="usage-ring" width="38" height="38" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="4"/><circle cx="19" cy="19" r="15" fill="none" :stroke="usageColor(k)" stroke-width="4" stroke-linecap="round" :stroke-dasharray="ringDash(k)" transform="rotate(-90 19 19)"/><text x="19" y="23" text-anchor="middle" font-size="9" fill="#fff">{{ usagePercent(k) }}%</text></svg>
+              <svg class="usage-ring" width="34" height="34" viewBox="0 0 38 38"><defs><linearGradient :id="'rg'+k.server+'-'+k.key_id" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#8b5cf6"/><stop offset="55%" :stop-color="usageColor(k)"/><stop offset="100%" stop-color="#22d3ee"/></linearGradient></defs><circle cx="19" cy="19" r="15" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="4"/><circle class="usage-ring-arc" cx="19" cy="19" r="15" fill="none" :stroke="'url(#rg'+k.server+'-'+k.key_id+')'" stroke-width="4" stroke-linecap="round" :stroke-dasharray="ringDash(k)" transform="rotate(-90 19 19)"/><text x="19" y="22.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#fff">{{ usagePercent(k) }}%</text></svg>
               <span class="usage-text font-mono" :class="usageClass(k)">
-                {{ usageText(k) }}<template v-if="leftGb(k)!==null"> · Left {{ leftGb(k)!.toFixed(1) }} GB</template>
+                <span class="usage-line">{{ usageText(k) }}</span>
+                <span v-if="leftGb(k)!==null" class="usage-left">Left {{ leftGb(k)!.toFixed(1) }} GB</span>
               </span>
               <span v-if="isLowGb(k)" class="low-gb-badge">⚠️ GB ကုန်ခါနီး</span>
             </div>

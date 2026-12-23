@@ -291,6 +291,7 @@ defineExpose({
                 <div class="node-footer-bar">
                   <div class="progress-wrap">
                     <NProgress
+                      class="server-data-bar"
                       type="line"
                       :percentage="Math.min(100, Math.round((srv.total_transferred_gb / 50000) * 100))"
                       :show-indicator="false"
