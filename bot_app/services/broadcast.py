@@ -27,13 +27,15 @@ import html as _html
 import re
 import time
 import uuid
+from contextlib import contextmanager
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.services.app_notify import push_app_notification
 from bot_app.services.orders import load_all_users
-from bot_app.storage.kv import clear_kv_cache, redis_get, redis_set
+from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete_if_value,
+    redis_get, redis_set, redis_set_nx)
 
 _JOB_KEY = "broadcast_job"
 _CHUNK_CAP = 120  # sends per advance — mirrors points_reminder's cap
@@ -122,6 +124,33 @@ def job_status(job=None) -> dict:
     }
 
 
+@contextmanager
+def _broadcast_lock(name):
+    """One advancer/starter at a time across serverless instances.
+
+    CC auto-resume + reminder pinger + Bot continue button could all
+    advance the same job concurrently: each loaded the same cursor
+    and sent the same recipients twice (2026-12-24 audit). Yields
+    True when this caller may proceed. Busy -> False (caller no-ops;
+    the holder is already sending). KV down in production -> False
+    (fail closed: a delayed broadcast beats a duplicated one).
+    Dev/tests without KV proceed unlocked.
+    """
+    token = uuid.uuid4().hex
+    lock = redis_set_nx(f"broadcast_{name}_lock", 90, value=token)
+    if lock is False or (lock is None and kv_configured()):
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        if lock is True:
+            try:
+                redis_delete_if_value(f"broadcast_{name}_lock", token)
+            except Exception:
+                pass
+
+
 def cancel_broadcast():
     """Stop the running job; already-sent recipients keep the message."""
     job = _load_job()
@@ -145,6 +174,14 @@ def _app_body(kind: str, text: str) -> str:
 
 
 def start_broadcast(admin_id, kind: str, text: str, photo_id=None):
+    with _broadcast_lock("start") as may_start:
+        if not may_start:
+            existing = get_active_job()
+            return existing, False
+        return _start_broadcast_locked(admin_id, kind, text, photo_id)
+
+
+def _start_broadcast_locked(admin_id, kind: str, text: str, photo_id=None):
     """Create a job unless one is already running.
 
     Returns ``(job, created)`` — when a broadcast is already in flight,
@@ -238,6 +275,13 @@ def _deliver(bot, job, uid) -> None:
 
 
 def advance_broadcast(bot, job=None, budget_s: float = _BUDGET_S, cap: int = _CHUNK_CAP):
+    with _broadcast_lock("advance") as may_advance:
+        if not may_advance:
+            return job if job is not None else get_active_job()
+        return _advance_broadcast_locked(bot, job=job, budget_s=budget_s, cap=cap)
+
+
+def _advance_broadcast_locked(bot, job=None, budget_s: float = _BUDGET_S, cap: int = _CHUNK_CAP):
     """Send the next chunk of the active job. Returns the job (or None).
 
     ``job`` may be passed by the caller that just created it (the common
@@ -273,6 +317,10 @@ def advance_broadcast(bot, job=None, budget_s: float = _BUDGET_S, cap: int = _CH
         if _PACE_S:
             _sleep(_PACE_S)
 
+    stored = _load_job()
+    if stored and stored.get("id") == job.get("id") and stored.get("status") == "cancelled":
+        job["status"] = "cancelled"
+        job["finished_at"] = stored.get("finished_at") or int(time.time())
     if job.get("status") == "running" and job["cursor"] >= len(recipients):
         job["status"] = "done"
         job["finished_at"] = int(time.time())

@@ -11,6 +11,7 @@ Supports:
 """
 
 from functools import wraps
+import base64
 import hashlib
 import hmac
 import json
@@ -49,6 +50,41 @@ def get_admin_secret_key() -> str:
     Never fallback to a default password. If unset, desktop Bearer auth is disabled.
     """
     return os.environ.get("ADMIN_SECRET_KEY", "").strip()
+
+
+SESSION_TTL_SECONDS = 12 * 3600
+
+
+def issue_admin_session(admin_id: str) -> str:
+    """Short-lived signed session token minted at login.
+
+    The dashboard stores THIS in localStorage instead of the real
+    ADMIN_SECRET_KEY password, so a leaked browser storage no longer
+    hands over the permanent secret (2026-12-24 audit). Signed with
+    the secret; rotating the secret revokes every session.
+    """
+    payload = f"{admin_id}.{int(time.time()) + SESSION_TTL_SECONDS}"
+    sig = hmac.new(get_admin_secret_key().encode(), payload.encode(),
+                   hashlib.sha256).hexdigest()
+    body = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    return f"sess.{body}.{sig}"
+
+
+def verify_admin_session(token: str, admin_id: str) -> bool:
+    if not token.startswith("sess.") or not get_admin_secret_key():
+        return False
+    try:
+        _, body, sig = token.split(".", 2)
+        payload = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode()
+        owner, exp = payload.rsplit(".", 1)
+        expected = hmac.new(get_admin_secret_key().encode(), payload.encode(),
+                            hashlib.sha256).hexdigest()
+        return (hmac.compare_digest(sig, expected)
+                and owner == str(admin_id)
+                and int(exp) > int(time.time())
+                and is_admin(owner))
+    except Exception:
+        return False
 
 
 def check_admin_credentials(admin_id: str, password: str) -> tuple[int, str] | None:
@@ -168,8 +204,10 @@ def require_admin_api(f):
             secret = get_admin_secret_key()
             if not secret:
                 return jsonify({"error": "Desktop admin access is not enabled. Set ADMIN_SECRET_KEY in .env"}), 403
-            if hmac.compare_digest(token, secret):
-                admin_id = request.headers.get("X-Admin-ID", "").strip()
+            admin_id = request.headers.get("X-Admin-ID", "").strip()
+            # Session token (preferred) or legacy raw secret (kept for
+            # already-logged-in dashboards; new logins mint sessions).
+            if verify_admin_session(token, admin_id) or hmac.compare_digest(token, secret):
                 if not admin_id:
                     return jsonify({
                         "error": "X-Admin-ID header is required: log in via the Control Center (Admin ID + password)"
@@ -178,6 +216,16 @@ def require_admin_api(f):
                     return jsonify({"error": "Forbidden: This Admin ID is not authorized"}), 403
                 g.admin_user = {"id": admin_id, "username": "Admin"}
                 return f(*args, **kwargs)
+            # Failed bearer guesses count against the same per-IP
+            # login limiter — endpoints must not be an unlimited
+            # password oracle bypassing /login's rate limit.
+            from bot_app.helpers.rate_limit import (
+                client_ip_from_headers, register_login_attempt,
+            )
+            _count, exceeded = register_login_attempt(
+                client_ip_from_headers(request.headers))
+            if exceeded:
+                return jsonify({"error": "Too many attempts. Try again later."}), 429
             return jsonify({"error": "Invalid admin token"}), 401
 
         # 3. Missing credentials

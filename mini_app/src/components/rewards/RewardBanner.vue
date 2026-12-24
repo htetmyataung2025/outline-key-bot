@@ -82,6 +82,18 @@ const claimButtonText = computed(() => {
       <p v-if="!state.hasToppedUp" style="font-size: 12px; color: #f87171; margin: 0 0 8px 0;">
         🔒 Points ဖြင့် လဲယူရန် အနည်းဆုံး တစ်ကြိမ် ငွေဖြည့်ထားရန် လိုအပ်ပါသည်။
       </p>
+      <div v-if="state.servers.length" style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+        <button
+          v-for="srv in state.servers"
+          :key="srv.id"
+          class="amount-chip"
+          :class="{ active: state.selectedServerId === srv.id }"
+          type="button"
+          @click="state.selectedServerId = srv.id"
+        >
+          {{ srv.flag }} {{ srv.name }}
+        </button>
+      </div>
       <button
         class="soft-btn"
         style="width: 100%; justify-content: center; font-size: 13px;"

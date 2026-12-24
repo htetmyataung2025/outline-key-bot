@@ -2,13 +2,17 @@
 
 import json
 import os
+import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from bot_app.timeutil import myanmar_now
 
 from bot_app.extensions import bot
 from bot_app.services.billing import update_user_balance
-from bot_app.storage.kv import kv_configured, redis_delete, redis_get, redis_set, redis_set_nx
+from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
+    redis_delete_if_value, redis_get, redis_set, redis_set_nx)
 from bot_app.storage.paths import AUDIT_LOGS_FILE, SLIPS_FILE
 
 
@@ -25,17 +29,71 @@ def load_all_slips() -> dict:
     return {}
 
 
-def save_all_slips(slips: dict):
-    redis_set("admin_slips_data", slips)
+def save_all_slips(slips: dict) -> bool:
+    """Persist slips; True only when the authoritative store took it.
+
+    Callers moving money MUST check this: crediting first and then
+    silently failing to mark APPROVED left the slip PENDING for a
+    second credit (duplicate-credit audit, 2026-12-24).
+    """
+    redis_ok = bool(redis_set("admin_slips_data", slips))
     # Keep the agent watcher's lightweight pending index exact
     # (best-effort; never blocks the slip save).
     from bot_app.services.agent_pending import update_slips
     update_slips(slips)
+    file_ok = False
     try:
         with open(SLIPS_FILE, "w") as f:
             json.dump(slips, f, indent=2)
+        file_ok = True
     except Exception:
         pass
+    clear_kv_cache("admin_slips_data")
+    return redis_ok if kv_configured() else (redis_ok or file_ok)
+
+
+@contextmanager
+def _slips_blob_lock():
+    """Serialise whole-blob slip read-modify-writes (record vs review).
+
+    Two concurrent submissions (or a submission racing an approval)
+    each loaded the whole blob and the later save wiped the other's
+    record. Token-owned, retries ~5 s, fail-closed in production.
+    """
+    token = uuid.uuid4().hex
+    lock = None
+    for attempt in range(51):
+        try:
+            lock = redis_set_nx("slips_blob_lock", 30, value=token)
+        except TypeError:
+            lock = redis_set_nx("slips_blob_lock", 30)
+        if lock is not False:
+            break
+        if attempt < 50:
+            time.sleep(0.1)
+    if lock is False or (lock is None and kv_configured()):
+        raise RuntimeError("slips_unavailable")
+    try:
+        yield
+    finally:
+        if lock is True:
+            try:
+                redis_delete_if_value("slips_blob_lock", token)
+            except Exception:
+                pass
+
+
+def _persist_slip(slip: dict) -> bool:
+    """Write ONE slip record into a freshly loaded blob under the blob
+    lock, so a review can never wipe a slip recorded while it ran."""
+    try:
+        with _slips_blob_lock():
+            clear_kv_cache("admin_slips_data")
+            slips = load_all_slips()
+            slips[str(slip.get("id"))] = slip
+            return save_all_slips(slips)
+    except RuntimeError:
+        return False
 
 
 # Bot Update #33: duplicate-slip guard. A customer re-submitting the
@@ -153,7 +211,12 @@ def find_duplicate_transaction(tx_ref_full="", tx_ref="", exclude_slip_id=None,
     return None
 
 
-def record_slip(
+def record_slip(*args, **kwargs) -> dict:
+    with _slips_blob_lock():
+        return _record_slip_locked(*args, **kwargs)
+
+
+def _record_slip_locked(
     slip_id: str,
     chat_id: int | str,
     amount: int,
@@ -522,19 +585,32 @@ def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Adm
                 "duplicate_of_slip_id": str(already_approved.get("id")),
                 "code": 409,
             }
-        # 1. Credit the wallet FIRST. On failure the slip stays PENDING
-        # so it can be reviewed again once the wallet is back.
-        try:
-            new_balance, _ = update_user_balance(chat_id, amount)
-        except RuntimeError:
-            return {"success": False, "error": "wallet_unavailable", "code": 503}
-
-        # 2. Only now mark APPROVED and persist it.
+        # 1. CLAIM first: mark APPROVED (credited=False) and persist,
+        # checking the save actually landed. Crediting first meant a
+        # failed APPROVED save left the slip PENDING and a re-approve
+        # credited twice. Now a crash/failure after the claim can at
+        # worst leave an APPROVED-but-uncredited slip (visible via
+        # credited=False, never auto re-credited) — never double money.
         slip["status"] = "APPROVED"
+        slip["credited"] = False
         slip["reviewed_by"] = str(reviewed_by)
         slip["reviewed_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
         slip["review_reason"] = reason or "Payment approved"
-        save_all_slips(slips)
+        if not _persist_slip(slip):
+            slip["status"] = "PENDING"
+            return {"success": False, "error": "service_unavailable", "code": 503}
+
+        # 2. Credit the wallet. On failure roll the claim back to
+        # PENDING so it can be reviewed again once the wallet is back.
+        try:
+            new_balance, _ = update_user_balance(chat_id, amount)
+        except RuntimeError:
+            slip["status"] = "PENDING"
+            slip["credited"] = False
+            _persist_slip(slip)
+            return {"success": False, "error": "wallet_unavailable", "code": 503}
+        slip["credited"] = True
+        _persist_slip(slip)  # best-effort; APPROVED already blocks re-credit
 
         # 3. Reflect the verdict on the admin Telegram notifications
         _sync_admin_messages(slip, f"✅ <b>APPROVED (+{amount:,} MMK)</b>")
@@ -602,7 +678,9 @@ def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Adm
         slip["reviewed_by"] = str(reviewed_by)
         slip["reviewed_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
         slip["review_reason"] = reason or "Payment rejected"
-        save_all_slips(slips)
+        if not _persist_slip(slip):
+            slip["status"] = "PENDING"
+            return {"success": False, "error": "service_unavailable", "code": 503}
 
         # Reflect the verdict on the admin Telegram notifications
         reject_badge = f"❌ <b>REJECTED</b>\n{reason}" if reason else "❌ <b>REJECTED</b>"

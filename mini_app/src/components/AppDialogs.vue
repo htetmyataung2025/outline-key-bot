@@ -90,10 +90,20 @@ function handleOpenVpnApp(appId: VpnAppId, keyObj?: VpnKey) {
   openVpnApp(appId, keyObj?.key, keyObj?.go_url)
 }
 
+// Renew/New choice: shown only when a same-plan key already exists on
+// the selected server (parity with Bot/App — no silent auto-renew).
+const purchaseMode = ref<'new' | 'renew'>('renew')
+const hasRenewableKey = computed(() => {
+  const plan = activePlan.value
+  const srv = state.servers.find(s => s.id === state.selectedServerId)
+  if (!plan || !srv || plan.manual) return false
+  return state.keys.some(k => k.plan === plan.name && k.server === srv.name)
+})
+
 async function handleConfirmPurchase() {
   const plan = activePlan.value
   if (!plan || !canConfirmPurchase.value) return
-  await purchasePlan(plan.name, state.selectedServerId)
+  await purchasePlan(plan.name, state.selectedServerId, hasRenewableKey.value ? purchaseMode.value : 'auto')
 }
 
 function selectField(event: MouseEvent) {
@@ -273,6 +283,14 @@ onScopeDispose(() => cancelAnimationFrame(awardFrame))
             >
               {{ srv.flag }} {{ srv.name }}
             </button>
+          </div>
+        </div>
+
+        <div v-if="hasRenewableKey" style="margin-bottom: 14px;">
+          <span class="form-label" style="display: block; margin-bottom: 6px;">ဝယ်ယူမှု အမျိုးအစား:</span>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="amount-chip" :class="{ active: purchaseMode === 'renew' }" type="button" @click="purchaseMode = 'renew'">♻️ Renew လုပ်မည်</button>
+            <button class="amount-chip" :class="{ active: purchaseMode === 'new' }" type="button" @click="purchaseMode = 'new'">🔑 Key အသစ် ဝယ်မည်</button>
           </div>
         </div>
 

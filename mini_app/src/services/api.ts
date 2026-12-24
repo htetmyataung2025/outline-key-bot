@@ -89,7 +89,7 @@ export const api = {
   /** 1-Click VPN Plan purchase using wallet balance.
    * M40: serverId is required — there is no default server. Callers must
    * pass a server id taken from the loaded server list. */
-  async purchasePlan(planCode: string, serverId: string): Promise<{
+  async purchasePlan(planCode: string, serverId: string, purchaseMode: 'auto' | 'new' | 'renew' = 'auto'): Promise<{
     success: boolean
     order_id: string
     vpn_key: string
@@ -102,12 +102,12 @@ export const api = {
     return request('/api/user/purchase', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plan_code: planCode, server_id: serverId }),
+      body: JSON.stringify({ plan_code: planCode, server_id: serverId, purchase_mode: purchaseMode }),
     })
   },
 
   /** Redeem loyalty points for a Starter Plan key (25GB / 30 days) */
-  async redeemPoints(): Promise<{
+  async redeemPoints(serverId?: string): Promise<{
     success: boolean
     order_id: string
     vpn_key: string
@@ -119,6 +119,7 @@ export const api = {
     return request('/api/user/redeem-points', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server_id: serverId || '' }),
     })
   },
 

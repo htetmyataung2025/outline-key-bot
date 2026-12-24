@@ -142,9 +142,10 @@ async function handleLogin() {
   loginLoading.value = true
   loginError.value = ''
   try {
-    await adminLogin(id, pw)
+    const loginRes = await adminLogin(id, pw)
     localStorage.setItem('admin_id', id)
-    localStorage.setItem('admin_token', pw)
+    // Store the short-lived session token, never the real password.
+    localStorage.setItem('admin_token', loginRes.session_token || pw)
     // Splash back up before the view mounts, so the first sync happens
     // behind the logo and the page appears with data already on it.
     showSplash.value = true

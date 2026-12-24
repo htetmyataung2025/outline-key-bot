@@ -447,7 +447,7 @@ export function createMiniApp() {
   }
 
   /** 1-Click purchase using wallet balance */
-  async function purchasePlan(planName: PlanName, serverId: string = state.selectedServerId) {
+  async function purchasePlan(planName: PlanName, serverId: string = state.selectedServerId, purchaseMode: 'auto' | 'new' | 'renew' = 'auto') {
     if (!api.hasAuth()) {
       showToast('Demo preview ဖြစ်သောကြောင့် ဝယ်ယူ၍မရသေးပါ', 'info')
       return
@@ -463,7 +463,7 @@ export function createMiniApp() {
     try {
       const targetPlan = state.plans.find(p => p.name === planName)
       const planCode = targetPlan?.code || planName.toLowerCase()
-      const res = await api.purchasePlan(planCode, serverId)
+      const res = await api.purchasePlan(planCode, serverId, purchaseMode)
 
       state.walletBalance = res.remaining_balance ?? res.new_balance ?? state.walletBalance
       if (res.key_details) {
@@ -495,7 +495,7 @@ export function createMiniApp() {
 
     state.isSubmitting = true
     try {
-      const res = await api.redeemPoints()
+      const res = await api.redeemPoints(state.selectedServerId)
       state.points = res.new_points
       if (res.key_details) {
         state.keys.unshift(res.key_details)

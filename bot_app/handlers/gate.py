@@ -1,9 +1,10 @@
+import hashlib
 import os
 import re
 import time
 
 import telebot
-from telebot.types import MenuButtonDefault, WebAppInfo
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonDefault, WebAppInfo
 
 from bot_app.config import (
     DASHBOARD_URL,
@@ -42,18 +43,34 @@ def send_welcome(message):
                     x for x in [getattr(_u, "first_name", ""), getattr(_u, "last_name", "")]
                     if x
                 ).strip()
-                redis_set(f"app_link:{_code}", {
+                # Confirmation step (2026-12-24 audit): opening a link
+                # someone sent must NOT silently hand that person's app
+                # a token for THIS account. Park the code as pending
+                # and only activate it when the account owner taps
+                # Confirm here. Callback carries a hash, not the code
+                # (Telegram callback_data is capped at 64 bytes).
+                _pending_id = hashlib.sha256(_code.encode()).hexdigest()[:32]
+                redis_set(f"app_link_pending:{_pending_id}", {
+                    "code": _code,
                     "chat_id": chat_id,
                     "name": _full,
                     "username": getattr(_u, "username", "") or "",
                     "exp": int(time.time()) + 600,
                 })
+                _markup = InlineKeyboardMarkup()
+                _markup.row(
+                    InlineKeyboardButton("✅ ခွင့်ပြုမည်", callback_data=f"app_link_ok:{_pending_id}"),
+                    InlineKeyboardButton("❌ မလုပ်ပါ", callback_data=f"app_link_no:{_pending_id}"),
+                )
                 bot.send_message(
                     chat_id,
-                    "✅ <b>H&E VPN App နှင့် ချိတ်ဆက်ပြီးပါပြီ!</b>\n\n"
-                    "App ထဲမှာ လူကြီးမင်းရဲ့ Wallet လက်ကျန်ငွေ၊ Points နှင့် "
-                    "ဝယ်ယူမှု မှတ်တမ်းတွေကို ကြည့်နိုင်ပါပြီ။ App သို့ ပြန်သွားပါ။",
+                    "📱 <b>H&E VPN App ချိတ်ဆက်ရန် တောင်းဆိုမှုရှိပါသည်</b>\n\n"
+                    "လူကြီးမင်း ကိုယ်တိုင် App ထဲက ချိတ်ဆက်တာဆိုရင် "
+                    "<b>ခွင့်ပြုမည်</b> ကို နှိပ်ပါ။\n"
+                    "မိမိမလုပ်ထားဘဲ ဒီစာ ရောက်လာတာဆိုရင် <b>မလုပ်ပါ</b> ကို နှိပ်ပါ — "
+                    "ခွင့်မပြုသရွေ့ ဘယ်သူမှ လူကြီးမင်းအကောင့်ကို မရနိုင်ပါ။",
                     parse_mode="HTML",
+                    reply_markup=_markup,
                 )
             except Exception:
                 pass
@@ -138,3 +155,44 @@ def handle_verify_subscription(call):
         bot.send_message(chat_id, welcome_back_text(), reply_markup=get_main_menu_keyboard(chat_id))
     else:
         bot.answer_callback_query(call.id, "❌ Channel ထဲသို့ မဝင်ရောက်ရသေးပါခင်ဗျာ။ အရင်ဆုံး Join ပေးပါ။", show_alert=True)
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or "").startswith(("app_link_ok:", "app_link_no:")))
+def handle_app_link_confirm(call):
+    """Activate (or drop) a pending app-link only on the owner's tap."""
+    from bot_app.storage.kv import redis_delete, redis_get, redis_set
+
+    action, _, pending_id = (call.data or "").partition(":")
+    chat_id = call.message.chat.id
+    pending = redis_get(f"app_link_pending:{pending_id}")
+    if not isinstance(pending, dict) or str(pending.get("chat_id")) != str(chat_id):
+        bot.answer_callback_query(call.id, "ဒီတောင်းဆိုမှု သက်တမ်းကုန်သွားပါပြီ။ App ထဲက ပြန်ချိတ်ပါ။", show_alert=True)
+        return
+    redis_delete(f"app_link_pending:{pending_id}")
+    if action == "app_link_no":
+        bot.answer_callback_query(call.id, "ပယ်ချပြီးပါပြီ။")
+        try:
+            bot.edit_message_text(
+                "❌ App ချိတ်ဆက်မှုကို ပယ်ချပြီးပါပြီ။",
+                chat_id=chat_id, message_id=call.message.message_id,
+            )
+        except Exception:
+            pass
+        return
+    if int(pending.get("exp") or 0) < int(time.time()):
+        bot.answer_callback_query(call.id, "သက်တမ်းကုန်သွားပါပြီ။ App ထဲက ပြန်ချိတ်ပါ။", show_alert=True)
+        return
+    redis_set(f"app_link:{pending['code']}", {
+        "chat_id": pending["chat_id"],
+        "name": pending.get("name", ""),
+        "username": pending.get("username", ""),
+        "exp": int(time.time()) + 600,
+    })
+    bot.answer_callback_query(call.id, "✅ ချိတ်ဆက်ပြီးပါပြီ။")
+    try:
+        bot.edit_message_text(
+            "✅ <b>H&E VPN App နှင့် ချိတ်ဆက်ပြီးပါပြီ!</b>\n\nApp သို့ ပြန်သွားပါ။",
+            chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML",
+        )
+    except Exception:
+        pass

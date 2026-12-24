@@ -97,6 +97,7 @@ def auth_user():
 
 
 _SERVER_REGION_RULES: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
+    (("bangkok", "thailand", "thai", "th"), "Bangkok", "TH", "🇹🇭"),
     (("tokyo", "jp", "japan"), "Tokyo", "JP", "🇯🇵"),
     (("frankfurt", "germany", "de"), "Frankfurt", "DE", "🇩🇪"),
     (("hong kong", "hk"), "Hong Kong", "HK", "🇭🇰"),
@@ -519,9 +520,10 @@ def get_bootstrap():
             "months": months,
         })
 
-    # Available Servers
+    # Available Servers — enabled only: an Off server (SG-2) must not
+    # be offered in the Mini App buy picker (parity with Bot/App).
     servers_list = []
-    for srv in configured_servers:
+    for srv in get_enabled_servers():
         sid = str(srv.get("id"))
         srv_name, srv_location, srv_country, srv_flag = _resolve_server_meta(sid)
         servers_list.append({
@@ -798,13 +800,25 @@ def purchase_plan():
     # Owner rule (2026-12-05): bonus pays for NEW keys only — never
     # renewals. Bot Update #49: a buy renews when the customer already
     # has an active same-plan key on the requested server.
+    # Renew/New choice (parity with Bot/App): the Mini App dialog now
+    # asks when a same-plan key exists. "new" forces a fresh key,
+    # "renew" requires an eligible key, absent = legacy auto-renew.
+    purchase_mode = str(data.get("purchase_mode") or "auto").strip().lower()
+    if purchase_mode not in ("auto", "new", "renew"):
+        purchase_mode = "auto"
     is_renewal = False
-    if is_renewable_plan(plan_code, plan) and not is_admin_user:
+    if purchase_mode != "new" and is_renewable_plan(plan_code, plan) and not is_admin_user:
         try:
             is_renewal = bool(get_user_plan_keys(uid, server_num,
                                                  plan_code, plan))
         except Exception:
             is_renewal = False
+    if purchase_mode == "renew" and not is_renewal and not is_admin_user:
+        return jsonify({
+            "success": False,
+            "error": "renew_not_available",
+            "message": "Renew လုပ်ရန် သက်တမ်းရှိသော တူညီသည့် Plan Key မရှိပါ။ Key အသစ် ဝယ်ယူပါ။",
+        }), 400
 
     # If customer has expiring redeem credit, force server 1 (SG-1) like bot
     has_redeem_credit = (bonus_bal > 0) and not is_admin_user
@@ -1158,6 +1172,15 @@ def upload_topup_slip():
         except Exception:
             file_bytes = None
 
+    # A slip without a photo is unverifiable — refuse it outright
+    # (parity with Bot/App intakes; 2026-12-24 audit).
+    if not file_bytes:
+        return jsonify({
+            "success": False,
+            "error": "slip_photo_required",
+            "message": "ငွေလွှဲပြေစာ Screenshot ပုံ တင်ပေးရန် လိုအပ်ပါသည်။",
+        }), 400
+
     # Bot Update #20: read the amount off the slip photo itself — when OCR
     # finds one it replaces the amount the customer entered in the Mini App.
     tx_ref = ""
@@ -1443,7 +1466,27 @@ def replace_key(key_id):
 
 @user_bp.route("/redeem-points", methods=["POST"])
 def redeem_points():
-    """Redeem loyalty points for a Starter Plan key (25GB / 30 days)."""
+    """Redeem loyalty points for a Starter Plan key (25GB / 30 days).
+
+    Server choice + stock cap + double-tap lock, parity with Bot/App
+    (was: always SG-1, no stock check, double-tap could redeem twice).
+    """
+    uid = current_user_id()
+    lock = redis_set_nx(f"miniapp_redeem_lock:{uid}", 120)
+    if lock is False:
+        return jsonify({"success": False, "error": "redeem_in_progress",
+                        "message": "လဲယူမှု လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည် — ခဏစောင့်ပါ။"}), 409
+    if lock is None and kv_configured():
+        return jsonify({"success": False, "error": "service_unavailable",
+                        "message": "Service is temporarily unavailable — please try again."}), 503
+    try:
+        return _redeem_points_locked()
+    finally:
+        if lock is True:
+            redis_delete(f"miniapp_redeem_lock:{uid}")
+
+
+def _redeem_points_locked():
     if not points_enabled():
         return jsonify({"success": False, "error": "Points system is disabled", "message": "Points စနစ်ကို ယာယီ ပိတ်ထားပါသည်။"}), 400
 
@@ -1452,6 +1495,18 @@ def redeem_points():
     _maint_msg = maintenance_block_message(uid)
     if _maint_msg:
         return jsonify({"success": False, "error": "maintenance", "message": _maint_msg}), 503
+    _data = request.get_json(silent=True) or {}
+    _enabled = get_enabled_servers()
+    server_num = str(_data.get("server_id") or "").strip()
+    if not server_num:
+        server_num = str(_enabled[0].get("id")) if _enabled else "1"
+    if _enabled and server_num not in {str(srv.get("id")) for srv in _enabled}:
+        return jsonify({"success": False, "error": "unknown_server",
+                        "message": "The selected server is not available."}), 400
+    _starter = PLANS.get("starter") or {}
+    if not stock_available(server_num, _starter):
+        return jsonify({"success": False, "error": "server_stock_out",
+                        "message": stock_out_message(server_num)}), 400
     res = redeem_starter(uid)
     if not res.get("ok"):
         error = res.get("error")
@@ -1471,7 +1526,7 @@ def redeem_points():
     vpn_key = key_name = expire_date = None
     try:
         vpn_key, key_name, expire_date = create_outline_key(
-            "1", user_name, plan_info=plan, target_chat_id=uid,
+            server_num, user_name, plan_info=plan, target_chat_id=uid,
             custom_days=30, is_giveaway=True, order_id=order_id,
         )
     except Exception:
@@ -1486,10 +1541,11 @@ def redeem_points():
             "message": "ဆာဗာလိုင်း မရရှိသဖြင့် မအောင်မြင်ပါ။ သုံးထားသော Points များကို ပြန်လည် ထည့်သွင်းပေးထားပါသည်။",
         }), 502
 
+    record_stock_sale(server_num, plan)
     save_user_purchase_record(
         chat_id=uid, order_id=order_id, plan_name=f"{plan['name']} (Points Reward)",
         disp_gb=plan.get("data", "25 GB"), months_count=1, price_str="0 Ks (Points)",
-        server_num="1", expire_date=expire_date, vpn_key=vpn_key,
+        server_num=server_num, expire_date=expire_date, vpn_key=vpn_key,
         purchase_type="points",
     )
     save_key_mapping(user_name.strip().lower(), uid)
@@ -1501,7 +1557,7 @@ def redeem_points():
         "disp_gb": plan.get("data", "25 GB"),
         "months": 1,
         "price_str": "0 Ks (Points)",
-        "server": "1",
+        "server": server_num,
         "expire_date": expire_date,
         "vpn_key": vpn_key,
     }
@@ -1514,7 +1570,7 @@ def redeem_points():
             f"🎉 <b>Points ဖြင့် Starter Plan လဲယူမှု အောင်မြင်ပါသည်! (Mini App)</b>\n\n"
             f"🧾 Order ID: <code>{order_id}</code>\n"
             f"🛍️ Plan: {plan['name']} (25 GB)\n"
-            f"📡 Server: {get_server_display_name('1')}\n"
+            f"📡 Server: {get_server_display_name(server_num)}\n"
             f"⏰ သက်တမ်း: {expire_date}\n"
             f"💎 ကျန်ရှိ Points: {res.get('new_balance', 0):,}\n\n"
             f"🔑 <b>လူကြီးမင်း၏ VPN Key:</b>\n<code>{vpn_key}</code>\n\n"

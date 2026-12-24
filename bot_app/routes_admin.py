@@ -11,7 +11,8 @@ import requests
 from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
 from bot_app.config import ADMIN_CHAT_IDS, TELEGRAM_TOKEN
-from bot_app.helpers.auth import check_admin_credentials, current_admin_id, require_admin_api
+from bot_app.helpers.auth import (check_admin_credentials, current_admin_id,
+    issue_admin_session, require_admin_api)
 from bot_app.helpers.rate_limit import (
     clear_login_attempts,
     client_ip_from_headers,
@@ -101,7 +102,8 @@ def admin_login():
     if failure:
         return jsonify({"error": failure[1]}), failure[0]
     clear_login_attempts(ip)
-    return jsonify({"ok": True, "admin": {"id": admin_id}}), 200
+    return jsonify({"ok": True, "admin": {"id": admin_id},
+                    "session_token": issue_admin_session(admin_id)}), 200
 
 
 # ---------------------------------------------------------------------------
