@@ -1881,6 +1881,101 @@ def app_key_replace():
     })
 
 
+# --- Auto Renew toggle (App side; execution in services.lifecycle) --------
+# Same per-key opt-in the Bot exposes (🔁 Auto Renew), shared backend
+# state: toggling in the App shows in the Bot and vice versa. Only
+# eligible keys are listed — normal paid renewable plans; points /
+# giveaway / manual-HMA / no-expiry / expired keys are absent (the
+# lifecycle scan already excludes giveaway/no-expiry/expired, and
+# points keys identify as plan_code None). Off-server keys are listed
+# with server_enabled false: enabling is refused, disabling always
+# works.
+
+def _auto_renew_eligible_keys(chat_id):
+    from bot_app.services.lifecycle import scan_customer_keys
+    from bot_app.services.outline import is_renewable_plan
+
+    out = []
+    for item in scan_customer_keys(chat_id):
+        plan = PLANS.get(item.get("plan_code") or "")
+        if not plan or not is_renewable_plan(item.get("plan_code"), plan):
+            continue
+        out.append((item, plan))
+    return out
+
+
+@app_bp.route("/auto-renew", methods=["GET"])
+def app_auto_renew_list():
+    if _rate_limited(_client_bucket("auto_renew_list"), 60):
+        return _rate_limit_response()
+    chat_id = _bearer_chat_id()
+    if not chat_id:
+        return jsonify({"error": "unauthorized"}), 401
+    from bot_app.services.lifecycle import is_auto_renew_enabled
+
+    keys = []
+    for item, plan in _auto_renew_eligible_keys(chat_id):
+        keys.append({
+            "server_id": str(item["server"]),
+            "key_id": str(item["key_id"]),
+            "server_label": get_server_label(item["server"]),
+            "plan_code": item["plan_code"],
+            "plan_name": str(plan.get("name") or "").replace(" Plan", ""),
+            "price_ks": int(plan.get("price") or 0),
+            "expire_date": item["expire_date"],
+            "days_left": item["days_left"],
+            "enabled": is_auto_renew_enabled(
+                chat_id, item["server"], item["key_id"]),
+            "server_enabled": bool(item.get("server_enabled")),
+        })
+    return jsonify({"keys": keys})
+
+
+@app_bp.route("/auto-renew", methods=["POST"])
+def app_auto_renew_toggle():
+    if _rate_limited(_client_bucket("auto_renew_toggle"), 30):
+        return _rate_limit_response()
+    chat_id = _bearer_chat_id()
+    if not chat_id:
+        return jsonify({"error": "unauthorized"}), 401
+    body = request.get_json(silent=True) or {}
+    server_id = str(body.get("server_id") or "").strip()
+    key_id = str(body.get("key_id") or "").strip()
+    enabled = body.get("enabled")
+    if not server_id or not key_id or not isinstance(enabled, bool):
+        return jsonify({"error": "invalid_request"}), 400
+
+    # Ownership + same-plan re-validated against the live scan, so a
+    # forged body cannot toggle someone else's key (same rule as the
+    # Bot toggle handler).
+    from bot_app.services.lifecycle import scan_customer_keys, set_auto_renew
+    from bot_app.services.outline import is_renewable_plan
+
+    item = next(
+        (k for k in scan_customer_keys(chat_id)
+         if str(k["server"]) == server_id and str(k["key_id"]) == key_id),
+        None)
+    if item is None:
+        return jsonify({"error": "key_not_found"}), 404
+    plan = PLANS.get(item.get("plan_code") or "")
+    if not plan or not is_renewable_plan(item.get("plan_code"), plan):
+        return jsonify({"error": "plan_not_renewable"}), 400
+    if enabled and not item.get("server_enabled"):
+        return jsonify({"error": "server_off"}), 400
+
+    set_auto_renew(chat_id, server_id, key_id, item["plan_code"], enabled,
+                   expire_date=item["expire_date"])
+    return jsonify({
+        "success": True,
+        "server_id": server_id,
+        "key_id": key_id,
+        "enabled": enabled,
+        "plan_code": item["plan_code"],
+        "price_ks": int(plan.get("price") or 0),
+        "expire_date": item["expire_date"],
+    })
+
+
 @app_bp.route("/notifications", methods=["GET"])
 def app_notifications():
     if _rate_limited(_client_bucket("notifications"), 60):

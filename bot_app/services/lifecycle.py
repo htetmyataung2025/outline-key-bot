@@ -143,6 +143,11 @@ def _plan_code_for_key(chat_id, access_url, limit_bytes):
     from bot_app.services.outline import _plan_name_for_key, normalize_plan_name
     rec_plan = _plan_name_for_key(chat_id, access_url)
     if rec_plan is not None:
+        # Points keys never renew (owner rule) — a latest record of
+        # "Starter Plan (Points Reward)" must not identify as a
+        # renewable Starter for Auto Renew / renew reminders.
+        if "points reward" in str(rec_plan).lower():
+            return None
         target = normalize_plan_name(rec_plan)
         for code, plan in PLANS.items():
             if normalize_plan_name(plan.get("name")) == target:
