@@ -379,7 +379,7 @@ defineExpose({ loadData: loadDetail })
                   </thead>
                   <tbody>
                     <tr v-for="(p, i) in pagedPurchases" :key="i">
-                      <td>{{ p.purchase_label || (p.is_renewal ? '♻️ Renew' : p.purchase_type === 'new' ? '🔑 New Key' : '—') }}</td>
+                      <td>{{ p.purchase_label || (p.is_renewal ? '♻️ Renew' : p.purchase_type === 'new' ? '🔑 Key' : '—') }}</td>
                       <td class="rec-strong">{{ p.plan_name || '—' }}</td>
                       <td>{{ p.disp_gb || '—' }}</td>
                       <td>{{ p.months || 1 }}</td>

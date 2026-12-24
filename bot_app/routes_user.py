@@ -1104,7 +1104,7 @@ def purchase_plan():
             try:
                 bot.send_message(
                     aid,
-                    f"<b>{'♻️ H&E VPN Mini App မှ Renew ဝယ်ယူမှု' if is_renewal else '🛍️ H&E VPN Mini App မှ ကီးအသစ်ဝယ်ယူမှု'}</b>\n\n"
+                    f"<b>{'♻️ H&E VPN Mini App မှ Renew ဝယ်ယူမှု' if is_renewal else '🛍️ H&E VPN Mini App မှ ကီးဝယ်ယူသွားပါပြီ'}</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{uid}</code>)\n"

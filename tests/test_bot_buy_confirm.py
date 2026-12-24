@@ -61,7 +61,7 @@ def test_buy_button_shows_confirm_no_debit(isolated_state, monkeypatch, mock_bot
     assert "buyok_starter_1" in _markup_datas(mock_bot)
     assert "buycancel" in _markup_datas(mock_bot)
     text = _last_text(mock_bot)
-    assert "New Key" in text and "1,000" in text
+    assert "🔑 Key" in text and "New Key" not in text and "1,000" in text
 
 
 def test_renew_button_shows_confirm_no_debit(isolated_state, monkeypatch, mock_bot):

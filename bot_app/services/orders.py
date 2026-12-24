@@ -33,7 +33,7 @@ def load_all_user_history(fresh=False):
 PURCHASE_TYPE_LABELS = {
     "renewal": "♻️ Renew",
     "auto_renew": "🔁 Auto Renew",
-    "new": "🔑 New Key",
+    "new": "🔑 Key",
     "points": "🎁 Points Key",
     "promo": "🎁 Promo Key",
     "manual": "⚡ Manual Plan",
@@ -70,13 +70,14 @@ def purchase_label(record):
     if record.get("replacement"):
         return PURCHASE_TYPE_LABELS["replacement"]
     # Canonical label from purchase_type wins over the stored label so
-    # a label rename (owner 2026-12-24: "🆕 Key အသစ်" -> "🔑 New Key")
+    # a label rename (owner 2026-12-25: "🔑 New Key" -> "🔑 Key";
+    # Renew already says Renew, so the other label is just Key)
     # also applies to records written before the rename.
     ptype = record.get("purchase_type")
     if ptype in PURCHASE_TYPE_LABELS:
         return PURCHASE_TYPE_LABELS[ptype]
     label = record.get("purchase_label")
-    if label == "🆕 Key အသစ်":
+    if label in ("🆕 Key အသစ်", "🔑 New Key"):
         return PURCHASE_TYPE_LABELS["new"]
     if label:
         return label

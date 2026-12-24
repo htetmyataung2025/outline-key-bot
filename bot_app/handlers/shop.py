@@ -306,7 +306,7 @@ def _confirm_screen(call, *, plan_code, server_num, choice_val=None):
     server_disp = "Admin မှ ပြင်ဆင်ပေးမည်" if plan.get("manual") else get_server_label(server_num)
     text = (
         f"{'♻️ <b>Renew အတည်ပြုရန်</b>' if is_renewal else '🔑 <b>Key အသစ် ဝယ်ယူမှု အတည်ပြုရန်</b>'}\n\n"
-        f"🏷️ <b>အမျိုးအစား:</b> {'♻️ Renew' if is_renewal else '🔑 New Key'}\n\n"
+        f"🏷️ <b>အမျိုးအစား:</b> {'♻️ Renew' if is_renewal else '🔑 Key'}\n\n"
         f"🛍️ <b>Plan:</b> {plan['name']}\n\n"
         f"🗃️ <b>Data:</b> {plan['data']} ( ၁လစာ )\n\n"
         f"📡 <b>Server:</b> {server_disp}\n\n"
@@ -551,7 +551,7 @@ def _renew_choice_impl(call):
             try:
                 bot.send_message(
                     aid,
-                    f"<b>{'♻️ Customer Renew လုပ်သွားပါပြီ' if is_renewal else '🛍️ Customer ကီးအသစ်ဝယ်ယူသွားပါပြီခင်ဗျာ'}</b>\n\n"
+                    f"<b>{'♻️ Customer Renew လုပ်သွားပါပြီ' if is_renewal else '🛍️ Customer ကီးဝယ်ယူသွားပါပြီခင်ဗျာ'}</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
@@ -779,8 +779,8 @@ def _buy_with_wallet_impl(call):
             try:
                 bot.send_message(
                     aid,
-                    f"🛍️ <b>Customer ကီးအသစ်ဝယ်ယူသွားပါပြီခင်ဗျာ</b>\n\n"
-                    f"🏷️ အမျိုးအစား: <b>🔑 New Key</b>\n"
+                    f"🛍️ <b>Customer ကီးဝယ်ယူသွားပါပြီခင်ဗျာ</b>\n\n"
+                    f"🏷️ အမျိုးအစား: <b>🔑 Key</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
