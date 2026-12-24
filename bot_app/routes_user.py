@@ -1155,8 +1155,8 @@ def upload_topup_slip():
     except (ValueError, TypeError):
         amount = 0
 
-    if amount < 500:
-        return jsonify({"success": False, "error": "Minimum top-up amount is 500 Ks"}), 400
+    if amount < 1000:
+        return jsonify({"success": False, "error": "Minimum top-up amount is 1,000 Ks"}), 400
 
     user_info = getattr(g, "current_user", {}) or {}
     username = user_info.get("username") or user_info.get("name") or "MiniAppUser"

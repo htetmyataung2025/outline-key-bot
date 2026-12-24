@@ -560,8 +560,8 @@ export function createMiniApp() {
   /** Submit payment slip receipt for OCR/Admin approval */
   async function submitTopUp(): Promise<boolean> {
     const amount = topUpAmount.value
-    if (!Number.isInteger(amount) || amount < 500 || amount > 10_000_000) {
-      showToast('500 Ks မှ 10,000,000 Ks အတွင်း ငွေပမာဏထည့်ပါ', 'info')
+    if (!Number.isInteger(amount) || amount < 1000 || amount > 10_000_000) {
+      showToast('1,000 Ks မှ 10,000,000 Ks အတွင်း ငွေပမာဏထည့်ပါ', 'info')
       return false
     }
     if (!state.receipt?.file) {
@@ -661,8 +661,8 @@ export function createMiniApp() {
 
   function showPayment(): boolean {
     const amount = topUpAmount.value
-    if (!Number.isInteger(amount) || amount < 500 || amount > 10_000_000) {
-      showToast('500 Ks မှ 10,000,000 Ks အတွင်း ငွေပမာဏထည့်ပါ', 'info')
+    if (!Number.isInteger(amount) || amount < 1000 || amount > 10_000_000) {
+      showToast('1,000 Ks မှ 10,000,000 Ks အတွင်း ငွေပမာဏထည့်ပါ', 'info')
       return false
     }
     openDialog({ kind: 'payment', method: state.paymentMethod, amount })

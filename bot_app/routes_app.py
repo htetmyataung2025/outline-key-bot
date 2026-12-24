@@ -1036,8 +1036,8 @@ def _app_topup_impl():
         amount = int(re.sub(r"[^\d]", "", str(body.get("amount") or "0")) or 0)
     except (TypeError, ValueError):
         amount = 0
-    if amount < 500:
-        return jsonify({"success": False, "error": "Minimum top-up amount is 500 Ks"}), 400
+    if amount < 1000:
+        return jsonify({"success": False, "error": "Minimum top-up amount is 1,000 Ks"}), 400
     method = str(body.get("method") or "KBZ").strip().upper()[:16] or "KBZ"
     idem = str(body.get("idempotency_key") or "").strip()
     if len(idem) > 64:

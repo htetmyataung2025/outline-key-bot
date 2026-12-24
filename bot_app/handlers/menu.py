@@ -248,8 +248,8 @@ def handle_all_messages(message):
         clean_amt_str = re.sub(r'[^\d]', '', input_value)
         if clean_amt_str and clean_amt_str.isdigit():
             amt = int(clean_amt_str)
-            if amt < 500:
-                bot.reply_to(message, "⚠️ အနည်းဆုံး ဖြည့်သွင်းငွေမှာ <b>500 Ks</b> ဖြစ်ပါသည်ခင်ဗျာ။ ကျေးဇူးပြု၍ ပြန်လည်ရိုက်ထည့်ပေးပါ:", parse_mode="HTML")
+            if amt < 1000:
+                bot.reply_to(message, "⚠️ အနည်းဆုံး ဖြည့်သွင်းငွေမှာ <b>1,000 Ks</b> ဖြစ်ပါသည်ခင်ဗျာ။ ကျေးဇူးပြု၍ ပြန်လည်ရိုက်ထည့်ပေးပါ:", parse_mode="HTML")
                 return
             set_custom_topup_state(chat_id, False)
             set_topup_state(chat_id, amt)

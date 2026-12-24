@@ -418,14 +418,14 @@ def resolve_slip_amount(selected, detected):
     price, or sits within ±10% of the selection. Anything else — e.g. a
     "Balance 50,000 Ks" line or a "Service Fee 500 Ks" line misread as
     the transfer — is treated as a misread: the selection stands and
-    the slip is flagged. A detected amount under the 500 Ks minimum
+    the slip is flagged. A detected amount under the 1,000 Ks minimum
     top-up is never trusted.
     """
     try:
         selected = int(selected or 0)
     except (TypeError, ValueError):
         selected = 0
-    if detected is not None and detected >= 500 and _plausible_slip_amount(selected, detected):
+    if detected is not None and detected >= 1000 and _plausible_slip_amount(selected, detected):
         return detected, "ocr"
     return selected, "selected"
 
