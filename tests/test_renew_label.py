@@ -109,9 +109,9 @@ def test_app_renew_admin_alert_says_renew(client, isolated_state, mock_bot,
               if str(chat_id) in ADMIN_IDS]
     assert len(alerts) == 2
     for text in alerts:
-        assert "Renew လုပ်မှု" in text
+        assert "♻️ H&E VPN App မှ Renew ဝယ်ယူမှု" in text
         assert "♻️ Renew" in text
-        assert "Key အသစ် ဝယ်ယူမှု" not in text
+        assert "ကီးအသစ်ဝယ်ယူမှု" not in text
 
 
 def test_old_stored_new_key_label_renamed():
