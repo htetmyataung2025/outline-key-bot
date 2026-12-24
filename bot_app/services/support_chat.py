@@ -87,6 +87,10 @@ def append_message(chat_id, sender: str, text: str, mtype: str = None,
     msgs = load_thread(chat_id)
     msgs.append(msg)
     _save_thread(chat_id, msgs)
+    # Keep the agent watcher's lightweight pending index exact
+    # (best-effort; never blocks the message).
+    from bot_app.services.agent_pending import update_support
+    update_support(chat_id, sender, msg["ts"], len(msgs[-_MAX_MSGS:]))
     if sender == "user":
         _touch_index(chat_id, escalated=False)
     else:
@@ -106,6 +110,8 @@ def clear_thread(chat_id) -> None:
         redis_delete(_thread_key(chat_id))
     except Exception:
         pass
+    from bot_app.services.agent_pending import clear_support
+    clear_support(chat_id)
     try:
         idx = _load_index()
         if str(chat_id) in idx:

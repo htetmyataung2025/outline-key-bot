@@ -2141,6 +2141,51 @@ def app_support_agent_promo_key():
 # a pending slip through the same review_slip choke point the
 # Telegram button and the dashboard use, recorded as "H&E Agent".
 
+@app_bp.route("/agent/pending", methods=["GET"])
+def app_agent_pending_combined():
+    """Combined lightweight pending check for the agent watcher.
+
+    One tiny index read (slip ids + support chat ids waiting)
+    instead of loading both full queues every poll. The woken
+    agent and the backup cron still read the full queues before
+    acting, so this only decides whether to wake — never what
+    to approve or reply. First call after deploy rebuilds the
+    index from the full queues once.
+    """
+    if not _agent_authorized():
+        return jsonify({"error": "unauthorized"}), 401
+    from bot_app.services.agent_pending import read_index, store_index
+    from bot_app.services.support_chat import owner_present
+    idx = read_index()
+    if idx is None:
+        from bot_app.services.slips import pending_slips_for_agent
+        from bot_app.services.support_chat import pending_threads
+        slips = {str(s.get("id")): s.get("created_at") or ""
+                 for s in pending_slips_for_agent()}
+        support = {
+            str(t.get("chat_id")): {
+                "updated": t.get("updated") or 0,
+                "count": len(t.get("messages") or []),
+            }
+            for t in pending_threads()
+        }
+        store_index(slips, support)
+        idx = {"slips": slips, "support": support}
+    return jsonify({
+        "owner_present": owner_present(),
+        "slips": {
+            "count": len(idx["slips"]),
+            "pending": [{"id": k, "created_at": v}
+                        for k, v in sorted(idx["slips"].items())],
+        },
+        "support": {
+            "count": len(idx["support"]),
+            "pending": [{"chat_id": k, **(v if isinstance(v, dict) else {})}
+                        for k, v in sorted(idx["support"].items())],
+        },
+    })
+
+
 @app_bp.route("/agent/slips/pending", methods=["GET"])
 def app_agent_slips_pending():
     if not _agent_authorized():

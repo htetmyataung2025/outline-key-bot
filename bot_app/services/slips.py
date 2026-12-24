@@ -27,6 +27,10 @@ def load_all_slips() -> dict:
 
 def save_all_slips(slips: dict):
     redis_set("admin_slips_data", slips)
+    # Keep the agent watcher's lightweight pending index exact
+    # (best-effort; never blocks the slip save).
+    from bot_app.services.agent_pending import update_slips
+    update_slips(slips)
     try:
         with open(SLIPS_FILE, "w") as f:
             json.dump(slips, f, indent=2)
