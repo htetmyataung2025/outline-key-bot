@@ -33,7 +33,7 @@ def load_all_user_history(fresh=False):
 PURCHASE_TYPE_LABELS = {
     "renewal": "♻️ Renew",
     "auto_renew": "🔁 Auto Renew",
-    "new": "🆕 Key အသစ်",
+    "new": "🔑 New Key",
     "points": "🎁 Points Key",
     "promo": "🎁 Promo Key",
     "manual": "⚡ Manual Plan",
@@ -69,12 +69,17 @@ def purchase_label(record):
         return PURCHASE_TYPE_LABELS["unknown"]
     if record.get("replacement"):
         return PURCHASE_TYPE_LABELS["replacement"]
-    label = record.get("purchase_label")
-    if label:
-        return label
+    # Canonical label from purchase_type wins over the stored label so
+    # a label rename (owner 2026-12-24: "🆕 Key အသစ်" -> "🔑 New Key")
+    # also applies to records written before the rename.
     ptype = record.get("purchase_type")
     if ptype in PURCHASE_TYPE_LABELS:
         return PURCHASE_TYPE_LABELS[ptype]
+    label = record.get("purchase_label")
+    if label == "🆕 Key အသစ်":
+        return PURCHASE_TYPE_LABELS["new"]
+    if label:
+        return label
     if record.get("is_renewal") or record.get("renew"):
         return PURCHASE_TYPE_LABELS["renewal"]
     price = str(record.get("price_str") or "")
@@ -123,7 +128,7 @@ def _annotate_purchase_types(records):
         if cleaned:
             seen_keys.add(cleaned)
         if record.get("purchase_type"):
-            record.setdefault("purchase_label", purchase_label(record))
+            record["purchase_label"] = purchase_label(record)
             record["is_renewal"] = bool(
                 record.get("is_renewal") or record.get("renew")
                 or record.get("purchase_type") in ("renewal", "auto_renew"))

@@ -1089,7 +1089,7 @@ def purchase_plan():
             try:
                 bot.send_message(
                     aid,
-                    f"{'♻️' if is_renewal else '🆕'} <b>Mini App မှ {'Renew လုပ်မှု' if is_renewal else 'Key အသစ် ဝယ်ယူမှု'}:</b>\n\n"
+                    f"{'♻️' if is_renewal else '🔑'} <b>Mini App မှ {'Renew လုပ်မှု' if is_renewal else 'New Key ဝယ်ယူမှု'}:</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{uid}</code>)\n"

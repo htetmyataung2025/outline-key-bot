@@ -27,7 +27,7 @@ def test_purchase_type_fields_renew_vs_new():
     new = purchase_type_fields(is_renewal=False)
     assert new["is_renewal"] is False
     assert new["purchase_type"] == "new"
-    assert new["purchase_label"] == "🆕 Key အသစ်"
+    assert new["purchase_label"] == "🔑 New Key"
 
     auto = purchase_type_fields(purchase_type="auto_renew")
     assert auto["is_renewal"] is True
@@ -79,7 +79,7 @@ def test_purchase_history_carries_renew_label(isolated_state):
     assert items["PD-RENEW1"]["purchase_label"] == "♻️ Renew"
     assert items["PD-NEW001"]["is_renewal"] is False
     assert items["PD-NEW001"]["purchase_type"] == "new"
-    assert items["PD-NEW001"]["purchase_label"] == "🆕 Key အသစ်"
+    assert items["PD-NEW001"]["purchase_label"] == "🔑 New Key"
 
 
 def test_app_renew_admin_alert_says_renew(client, isolated_state, mock_bot,
@@ -112,3 +112,17 @@ def test_app_renew_admin_alert_says_renew(client, isolated_state, mock_bot,
         assert "Renew လုပ်မှု" in text
         assert "♻️ Renew" in text
         assert "Key အသစ် ဝယ်ယူမှု" not in text
+
+
+def test_old_stored_new_key_label_renamed():
+    """Records written before the 2026-12-24 rename stored the old
+    label; display must show the new one."""
+    assert purchase_label({"purchase_type": "new",
+                           "purchase_label": "🆕 Key အသစ်"}) == "🔑 New Key"
+    assert purchase_label({"purchase_label": "🆕 Key အသစ်"}) == "🔑 New Key"
+    records = [{"timestamp": "24/12/2026 (03:31 AM)", "order_id": "PD-OLD9",
+                "plan_name": "Starter Plan", "price_str": "1,000 Ks",
+                "vpn_key": KEY, "purchase_type": "new",
+                "purchase_label": "🆕 Key အသစ်"}]
+    _annotate_purchase_types(records)
+    assert records[0]["purchase_label"] == "🔑 New Key"

@@ -70,8 +70,8 @@ def test_app_buy_sends_admin_sale_alert(client, isolated_state, mock_bot, monkey
     alerts = _admin_texts(mock_bot)
     assert len(alerts) == 2
     for text in alerts:
-        assert "H&E VPN App မှ Key အသစ် ဝယ်ယူမှု" in text
-        assert "🆕 Key အသစ်" in text
+        assert "H&E VPN App မှ New Key ဝယ်ယူမှု" in text
+        assert "🔑 New Key" in text
         assert data["order_id"] in text
         assert "Starter" in text
         assert "1,000 MMK" in text
