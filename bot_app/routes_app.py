@@ -323,7 +323,9 @@ def list_plans():
     except Exception:
         servers = []
 
-    return jsonify({"currency": "Ks", "plans": plans, "servers": servers}), 200
+    resp = jsonify({"currency": "Ks", "plans": plans, "servers": servers})
+    resp.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+    return resp, 200
 
 
 @app_bp.route("/payment-accounts", methods=["GET"])
@@ -338,8 +340,10 @@ def list_payment_accounts():
     if _rate_limited(_client_bucket("payment-accounts"), PLANS_RATE_LIMIT):
         return _rate_limit_response()
     from bot_app.services.settings import get_system_settings
-    return jsonify({"accounts": payment_accounts(),
-                    "qr_image": get_system_settings().get("payment_qr", "")}), 200
+    resp = jsonify({"accounts": payment_accounts(),
+                    "qr_image": get_system_settings().get("payment_qr", "")})
+    resp.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+    return resp, 200
 
 
 @app_bp.route("/key-detail", methods=["POST"])
