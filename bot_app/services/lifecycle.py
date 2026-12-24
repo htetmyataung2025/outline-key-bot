@@ -165,7 +165,7 @@ def _plan_code_for_key(chat_id, access_url, limit_bytes):
     return None
 
 
-def scan_customer_keys(chat_id=None):
+def scan_customer_keys(chat_id=None, include_usage=True):
     """Live renewable keys on configured servers.
 
     ``chat_id`` given -> only that customer's keys (Auto Renew list);
@@ -175,6 +175,12 @@ def scan_customer_keys(chat_id=None):
     key_id, name, expire_date (dd.mm.yyyy), days_left, plan_code
     (may be None when unidentifiable), remaining_gb (may be None),
     server_enabled.
+
+    Servers are fetched in parallel (owner 2026-12-24: the serial
+    scan made the App Auto Renew list/toggle wait seconds).
+    ``include_usage=False`` skips the per-server transfer-metrics
+    fetch entirely — remaining_gb stays None; the App list/toggle
+    paths do not use it, only reminder/key-label text does.
     """
     from bot_app.services.outline import (
         _parse_expiry_from_name, fetch_access_keys, fetch_transfer_metrics,
@@ -190,13 +196,23 @@ def scan_customer_keys(chat_id=None):
     # caches would serve stale data to the dashboard/app afterwards.
     live = {}
     usage = {}
-    for srv in servers:
+
+    def _fetch_server(srv):
         sid = str(srv.get("id"))
         api_url = resolve_server_api_url(sid) or (srv.get("api_url") or "")
         keys = fetch_access_keys(api_url)
-        if keys is not None:
-            live[sid] = keys
-            usage[sid] = fetch_transfer_metrics(api_url)
+        metrics = fetch_transfer_metrics(api_url) \
+            if keys is not None and include_usage else {}
+        return sid, keys, metrics
+
+    if servers:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(
+                max_workers=min(8, len(servers))) as executor:
+            for sid, keys, metrics in executor.map(_fetch_server, servers):
+                if keys is not None:
+                    live[sid] = keys
+                    usage[sid] = metrics
 
     out = []
     for sid, keys in live.items():
@@ -217,7 +233,7 @@ def scan_customer_keys(chat_id=None):
                 continue
             limit = (k.get("dataLimit") or {}).get("bytes")
             remaining_gb = None
-            if limit is not None:
+            if limit is not None and include_usage:
                 used = (usage.get(str(sid)) or {}).get(str(k.get("id")), 0) or 0
                 remaining_gb = max(limit - used, 0) / 1000 ** 3
             out.append({

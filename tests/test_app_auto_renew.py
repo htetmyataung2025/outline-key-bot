@@ -24,7 +24,7 @@ def _item(server="1", key_id="793", plan_code="starter", enabled=True,
 
 def _setup(monkeypatch, isolated_state, items):
     monkeypatch.setattr(lifecycle, "scan_customer_keys",
-                        lambda chat_id=None: list(items))
+                        lambda chat_id=None, **kw: list(items))
     monkeypatch.setattr(ra, "_rate_limited", lambda bucket, limit: False)
     from bot_app import flask_app
     return flask_app.test_client()
@@ -146,3 +146,58 @@ def test_points_record_identifies_as_not_renewable(monkeypatch):
                         lambda chat_id, url: "Starter Plan")
     assert lifecycle._plan_code_for_key(UID, "ss://x", 25_000_000_000) \
         == "starter"
+
+
+def test_scan_parallel_and_usage_skippable(monkeypatch):
+    """scan_customer_keys fetches servers in parallel and, with
+    include_usage=False, never calls transfer metrics (App list/
+    toggle speed, owner 2026-12-24)."""
+    import threading
+    import time
+
+    import bot_app.services.outline as outline
+
+    servers = [{"id": str(i), "api_url": f"https://srv{i}/secret"}
+               for i in range(1, 6)]
+    monkeypatch.setattr(outline, "get_configured_servers",
+                        lambda: list(servers))
+    monkeypatch.setattr(outline, "resolve_server_api_url",
+                        lambda sid: f"https://srv{sid}/secret")
+    monkeypatch.setattr(outline, "server_enabled", lambda srv: True)
+    monkeypatch.setattr(outline, "_plan_name_for_key",
+                        lambda chat_id, url: "Starter Plan")
+
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0, "metrics_calls": 0}
+
+    def fake_fetch_keys(api_url):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(0.05)
+        with lock:
+            state["active"] -= 1
+        sid = api_url.split("//srv")[1].split("/")[0]
+        return [{
+            "id": "793", "name": "User (77700100) 24.01.2027",
+            "accessUrl": "ss://x",
+            "dataLimit": {"bytes": 25_000_000_000},
+        }] if sid == "1" else []
+
+    def fake_metrics(api_url):
+        with lock:
+            state["metrics_calls"] += 1
+        return {"793": 5_000_000_000}
+
+    monkeypatch.setattr(outline, "fetch_access_keys", fake_fetch_keys)
+    monkeypatch.setattr(outline, "fetch_transfer_metrics", fake_metrics)
+
+    keys = lifecycle.scan_customer_keys(77700100, include_usage=False)
+    assert [k["key_id"] for k in keys] == ["793"]
+    assert keys[0]["remaining_gb"] is None
+    assert state["metrics_calls"] == 0
+    assert state["peak"] > 1  # servers fetched concurrently
+
+    keys = lifecycle.scan_customer_keys(77700100)
+    assert keys[0]["remaining_gb"] == 20.0
+    assert state["metrics_calls"] == 5

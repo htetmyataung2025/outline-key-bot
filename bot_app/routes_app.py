@@ -1942,7 +1942,7 @@ def _auto_renew_eligible_keys(chat_id):
     from bot_app.services.outline import is_renewable_plan
 
     out = []
-    for item in scan_customer_keys(chat_id):
+    for item in scan_customer_keys(chat_id, include_usage=False):
         plan = PLANS.get(item.get("plan_code") or "")
         if not plan or not is_renewable_plan(item.get("plan_code"), plan):
             continue
@@ -1957,8 +1957,10 @@ def app_auto_renew_list():
     chat_id = _bearer_chat_id()
     if not chat_id:
         return jsonify({"error": "unauthorized"}), 401
-    from bot_app.services.lifecycle import is_auto_renew_enabled
+    from bot_app.services.lifecycle import load_auto_renew
 
+    # One KV load for the whole list (was one load per key).
+    toggles = load_auto_renew().get(str(chat_id)) or {}
     keys = []
     for item, plan in _auto_renew_eligible_keys(chat_id):
         keys.append({
@@ -1970,8 +1972,8 @@ def app_auto_renew_list():
             "price_ks": int(plan.get("price") or 0),
             "expire_date": item["expire_date"],
             "days_left": item["days_left"],
-            "enabled": is_auto_renew_enabled(
-                chat_id, item["server"], item["key_id"]),
+            "enabled": bool((toggles.get(
+                f"{item['server']}:{item['key_id']}") or {}).get("enabled")),
             "server_enabled": bool(item.get("server_enabled")),
         })
     return jsonify({"keys": keys})
@@ -1998,7 +2000,7 @@ def app_auto_renew_toggle():
     from bot_app.services.outline import is_renewable_plan
 
     item = next(
-        (k for k in scan_customer_keys(chat_id)
+        (k for k in scan_customer_keys(chat_id, include_usage=False)
          if str(k["server"]) == server_id and str(k["key_id"]) == key_id),
         None)
     if item is None:
