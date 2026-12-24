@@ -375,10 +375,11 @@ defineExpose({ loadData: loadDetail })
               <div v-if="purchases.length" class="rec-scroll">
                 <table class="rec-table">
                   <thead>
-                    <tr><th>Plan</th><th>Data</th><th>Months</th><th>Price</th><th>Expires</th><th>Date</th></tr>
+                    <tr><th>Type</th><th>Plan</th><th>Data</th><th>Months</th><th>Price</th><th>Expires</th><th>Date</th></tr>
                   </thead>
                   <tbody>
                     <tr v-for="(p, i) in pagedPurchases" :key="i">
+                      <td>{{ p.purchase_label || (p.is_renewal ? '♻️ Renew' : p.purchase_type === 'new' ? '🆕 Key အသစ်' : '—') }}</td>
                       <td class="rec-strong">{{ p.plan_name || '—' }}</td>
                       <td>{{ p.disp_gb || '—' }}</td>
                       <td>{{ p.months || 1 }}</td>

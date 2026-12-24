@@ -37,6 +37,8 @@ from bot_app.services.orders import (
     load_orders,
     load_redeem_codes,
     load_sales_history,
+    purchase_label,
+    purchase_type_fields,
     save_key_mapping,
     save_redeem_codes,
     save_sale_transaction,
@@ -928,7 +930,7 @@ def purchase_plan():
 
         # Handle manual plan (e.g. 5-device custom plan)
         if plan.get("manual"):
-            save_sale_transaction("VIP", uid, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id)
+            save_sale_transaction("VIP", uid, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id, purchase_type="manual")
             admin_alert = (
                 f"⚡ <b>စိတ်ကြိုက်သုံး 5 Device Plan အော်ဒါအသစ် (Mini App - ငွေပေးချေပြီး)</b>\n\n"
                 f"🧾 Order ID: <code>{order_id}</code>\n"
@@ -987,7 +989,7 @@ def purchase_plan():
         expire_date = None
         try:
             if is_renewal:
-                vpn_key, key_name, expire_date, _ = renew_or_create_plan_key(
+                vpn_key, key_name, expire_date, is_renewal = renew_or_create_plan_key(
                     server_num, user_name, uid, plan_code, plan, months_count=months_count, custom_days=apply_days, order_id=order_id
                 )
             else:
@@ -1026,7 +1028,7 @@ def purchase_plan():
                 "message": "ဆာဗာလိုင်း မရရှိသဖြင့် ဝယ်ယူမှု မအောင်မြင်ပါ။ ငွေကို အလိုအလျောက် ပြန်လည် ထည့်သွင်းပေးထားပါသည်။",
             }), 502
 
-        save_sale_transaction(server_num, uid, plan_code, plan['name'], months_count, amount, order_id=order_id)
+        save_sale_transaction(server_num, uid, plan_code, plan['name'], months_count, amount, order_id=order_id, is_renewal=is_renewal)
         if not is_admin_user:
             record_stock_sale(server_num, plan)
         save_user_purchase_record(
@@ -1039,9 +1041,13 @@ def purchase_plan():
             server_num=server_num,
             expire_date=expire_date,
             vpn_key=vpn_key,
+            plan_code=plan_code,
+            is_renewal=is_renewal,
         )
         save_key_mapping(user_name.strip().lower(), uid)
 
+        _type_label = purchase_type_fields(
+            is_renewal=is_renewal)["purchase_label"]
         key_rec = {
             "timestamp": myanmar_now().strftime("%d/%m/%Y (%I:%M %p)"),
             "order_id": order_id,
@@ -1052,6 +1058,7 @@ def purchase_plan():
             "server": str(server_num),
             "expire_date": expire_date,
             "vpn_key": vpn_key,
+            **purchase_type_fields(is_renewal=is_renewal),
         }
         key_details = _format_user_key(key_rec, idx=1)
 
@@ -1063,7 +1070,8 @@ def purchase_plan():
                 exp_info_text += f" <i>(Redeem Wallet ငွေအလိုက် {apply_days} ရက် သက်တမ်း)</i>"
             user_disp_bal = "♾️" if is_admin_user else f"{new_bal:,} MMK"
             success_text = (
-                f"🎉 <b>ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ! (Mini App)</b>\n\n"
+                f"🎉 <b>{'Renew လုပ်မှု' if is_renewal else 'ဝယ်ယူမှု'} အောင်မြင်ပါသည်ခင်ဗျာ! (Mini App)</b>\n\n"
+                f"🏷️ <b>အမျိုးအစား:</b> {_type_label}\n\n"
                 f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
                 f"🛍️ <b>Plan:</b> {plan['name']} ({disp_gb})\n\n"
                 f"📡 <b>Server:</b> {get_server_display_name(server_num)}\n\n"
@@ -1081,7 +1089,8 @@ def purchase_plan():
             try:
                 bot.send_message(
                     aid,
-                    f"🛍️ <b>Mini App မှ ကီးဝယ်ယူမှု:</b>\n\n"
+                    f"{'♻️' if is_renewal else '🆕'} <b>Mini App မှ {'Renew လုပ်မှု' if is_renewal else 'Key အသစ် ဝယ်ယူမှု'}:</b>\n\n"
+                    f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{uid}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
@@ -1104,7 +1113,9 @@ def purchase_plan():
             "new_balance": new_bal,
             "remaining_balance": new_bal,
             "key_details": key_details,
-            "message": "ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ!",
+            "is_renewal": is_renewal,
+            **purchase_type_fields(is_renewal=is_renewal),
+            "message": f"{'Renew လုပ်မှု' if is_renewal else 'ဝယ်ယူမှု'} အောင်မြင်ပါသည်ခင်ဗျာ!",
         }
         if idem:
             redis_set(f"miniapp_buy:{uid}:{idem}",
@@ -1479,6 +1490,7 @@ def redeem_points():
         chat_id=uid, order_id=order_id, plan_name=f"{plan['name']} (Points Reward)",
         disp_gb=plan.get("data", "25 GB"), months_count=1, price_str="0 Ks (Points)",
         server_num="1", expire_date=expire_date, vpn_key=vpn_key,
+        purchase_type="points",
     )
     save_key_mapping(user_name.strip().lower(), uid)
 
@@ -1679,6 +1691,9 @@ def get_history():
             "price": rec.get("price_str") or f"{rec.get('price', 0):,} Ks",
             "date": rec.get("timestamp") or rec.get("date") or "Recent",
             "status": "Active" if rec.get("status") != "expired" else "Expired",
+            "is_renewal": bool(rec.get("is_renewal") or rec.get("renew")),
+            "purchase_type": rec.get("purchase_type") or "unknown",
+            "purchase_label": purchase_label(rec),
         })
 
     formatted_slips = []

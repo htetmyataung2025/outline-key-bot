@@ -17,7 +17,7 @@ from bot_app.services.billing import (get_user_balance, get_user_balance_breakdo
                                       refund_deduction, update_user_balance,
                                       update_user_balance_detailed)
 from bot_app.services.orders import (
-    load_orders, load_sales_history,
+    load_orders, load_sales_history, purchase_type_fields,
     save_key_mapping, save_sale_transaction, save_user_purchase_record,
 )
 from bot_app.services.outline import (
@@ -388,7 +388,7 @@ def _renew_choice_impl(call):
             bot.send_message(chat_id, "❌ ဆာဗာလိုင်းမရသဖြင့် မဆောင်ရွက်နိုင်ပါ။ ငွေအား ပြန်လည်ထည့်သွင်းပေးထားပါသည်။", reply_markup=get_back_inline_keyboard())
             return
 
-        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1, amount, order_id=order_id)
+        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1, amount, order_id=order_id, is_renewal=is_renewal)
         if not is_admin:
             record_stock_sale(server_num, plan)
         save_user_purchase_record(
@@ -400,7 +400,9 @@ def _renew_choice_impl(call):
             price_str=f"{amount:,} Ks",
             server_num=server_num,
             expire_date=expire_date,
-            vpn_key=vpn_key
+            vpn_key=vpn_key,
+            plan_code=plan_code,
+            is_renewal=is_renewal
         )
 
         clean_name = user_name.strip().lower()
@@ -410,9 +412,11 @@ def _renew_choice_impl(call):
         if apply_days:
             exp_info_text += f" <i>(Redeem Wallet ငွေအလိုက် {apply_days} ရက် သက်တမ်း)</i>"
 
+        _type_label = purchase_type_fields(is_renewal=is_renewal)["purchase_label"]
         user_disp_bal = "♾️" if is_admin else f"{new_bal:,} MMK"
         success_text = (
-            f"🎉 <b>ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ!</b>\n\n"
+            f"🎉 <b>{'Renew လုပ်မှု' if is_renewal else 'ဝယ်ယူမှု'} အောင်မြင်ပါသည်ခင်ဗျာ!</b>\n\n"
+            f"🏷️ <b>အမျိုးအစား:</b> {_type_label}\n\n"
             f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
             f"🛍️ <b>Plan:</b> {plan['name']} ({disp_gb})\n\n"
             f"📡 <b>Server:</b> {get_server_label(server_num)}\n\n"
@@ -426,6 +430,26 @@ def _renew_choice_impl(call):
             bot.edit_message_text(success_text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
         except Exception:
             bot.send_message(chat_id, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
+
+        # Admin sale alert (owner 2026-12-24): this renew-choice path
+        # never alerted admins, so a renewal looked like a new sale
+        # (or was invisible). Title + type line say Renew vs new key.
+        for aid in ADMIN_CHAT_IDS:
+            try:
+                bot.send_message(
+                    aid,
+                    f"{'♻️' if is_renewal else '🆕'} <b>Customer {'Renew လုပ်သွားပါပြီခင်ဗျာ။' if is_renewal else 'Key အသစ် ဝယ်ယူသွားပါပြီခင်ဗျာ။'}</b>\n\n"
+                    f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
+                    f"🧾 Order ID: <code>{order_id}</code>\n"
+                    f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
+                    f"🛍️ Plan: {plan['name']}\n"
+                    f"📡 Server: {get_server_label(server_num)}\n"
+                    f"💵 ရရှိငွေ: {amount:,} MMK\n"
+                    f"⏰ သက်တမ်း: {expire_date} ({f'Redeem ငွေဖြင့် {apply_days} ရက်' if apply_days else '၁လစာ'})",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
     finally:
         if stock_lock is True:
             redis_delete(stock_key)
@@ -534,7 +558,7 @@ def _buy_with_wallet_impl(call):
         user_name = f"{user_first} {user_last}".strip() or "HMA Customer"
 
         if plan.get("manual"):
-            save_sale_transaction("VIP", chat_id, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id)
+            save_sale_transaction("VIP", chat_id, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id, purchase_type="manual")
         
             admin_alert = (
                 f"⚡ <b>စိတ်ကြိုက်သုံး 5 Device Plan အော်ဒါအသစ် (ငွေပေးချေပြီး)</b>\n\n"
@@ -589,7 +613,7 @@ def _buy_with_wallet_impl(call):
             bot.send_message(chat_id, "❌ ဆာဗာလိုင်းမရသဖြင့် Key မွေးမရပါ။ ကျသင့်ငွေအား Wallet ထဲသို့ ပြန်လည် ထည့်သွင်းပေးထားပါသည်။", reply_markup=get_back_inline_keyboard())
             return
 
-        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1, amount, order_id=order_id)
+        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1, amount, order_id=order_id, is_renewal=False)
         if not is_admin:
             record_stock_sale(server_num, plan)
         save_user_purchase_record(
@@ -601,7 +625,9 @@ def _buy_with_wallet_impl(call):
             price_str=f"{amount:,} Ks",
             server_num=server_num,
             expire_date=expire_date,
-            vpn_key=vpn_key
+            vpn_key=vpn_key,
+            plan_code=plan_code,
+            is_renewal=False
         )
 
         clean_name = user_name.strip().lower()
@@ -632,7 +658,8 @@ def _buy_with_wallet_impl(call):
             try:
                 bot.send_message(
                     aid,
-                    f"🛍️ <b>Customer ကီးဝယ်ယူသွားပါပြီခင်ဗျာ။</b>\n\n"
+                    f"🆕 <b>Customer Key အသစ် ဝယ်ယူသွားပါပြီခင်ဗျာ။</b>\n\n"
+                    f"🏷️ အမျိုးအစား: <b>🆕 Key အသစ်</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"

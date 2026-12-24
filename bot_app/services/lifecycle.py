@@ -530,14 +530,16 @@ def _auto_renew_one(item, entry):
             return "failed", "renew_failed_refunded"
 
         save_sale_transaction(server, chat_id, plan_code, plan["name"],
-                              1, amount, order_id=order_id)
+                              1, amount, order_id=order_id,
+                              is_renewal=True, purchase_type="auto_renew")
         if not is_admin:
             record_stock_sale(server, plan)
         save_user_purchase_record(
             chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
             disp_gb=plan["data"], months_count=1,
             price_str=f"{amount:,} Ks", server_num=server,
-            expire_date=expire_date, vpn_key=vpn_key, plan_code=plan_code)
+            expire_date=expire_date, vpn_key=vpn_key, plan_code=plan_code,
+            is_renewal=True, purchase_type="auto_renew")
 
         # Keep the toggle ON for the next cycle; record new expiry.
         set_auto_renew(chat_id, server, key_id, plan_code, True,
@@ -546,6 +548,7 @@ def _auto_renew_one(item, entry):
             "order_id": order_id, "expire_date": expire_date,
             "amount": amount, "vpn_key": vpn_key,
             "new_balance": deduction.get("new_balance"),
+            "plan_name": plan["name"], "server": server,
         }
     finally:
         if stock_lock is True:
@@ -587,6 +590,23 @@ def run_auto_renewals(keys=None):
                 f"💳 လက်ကျန်ငွေ: <b>{int(detail['new_balance'] or 0):,} MMK</b>\n\n"
                 f"ကျန် GB နှင့် ရက်များ ဆက်ရထားပါသည်။ Key အဟောင်းကိုပဲ ဆက်သုံးနိုင်ပါသည် 🙏",
                 app_title="🔁 Auto Renew အောင်မြင်ပါပြီ")
+            # Admin alert (owner 2026-12-24): auto renewals were
+            # invisible to admins / indistinguishable from new sales.
+            for aid in ADMIN_CHAT_IDS:
+                try:
+                    bot.send_message(
+                        aid,
+                        f"🔁 <b>Customer Auto Renew လုပ်သွားပါပြီခင်ဗျာ။</b>\n\n"
+                        f"🏷️ အမျိုးအစား: <b>🔁 Auto Renew</b>\n"
+                        f"🧾 Order ID: <code>{detail['order_id']}</code>\n"
+                        f"👤 Customer ID: <code>{item['chat_id']}</code>\n"
+                        f"🔑 {label}\n"
+                        f"🛍️ Plan: {detail.get('plan_name', '')}\n"
+                        f"💵 ရရှိငွေ: {detail['amount']:,} MMK\n"
+                        f"⏰ သက်တမ်းအသစ်: {detail['expire_date']}",
+                        parse_mode="HTML")
+                except Exception:
+                    pass
         elif status in ("insufficient", "blocked", "failed"):
             failed += 1
             # One failure notice per key+expiry, however often we retry.

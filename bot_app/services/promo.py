@@ -166,7 +166,7 @@ def _repair_claim(chat_id: str, claim: dict) -> str:
                 plan_name="Free Promo (Facebook)",
                 disp_gb=f"{PROMO_GB} GB",
                 months_count=1,
-                price_str="0 Ks (Promo)",
+                price_str="0 Ks (Promo)", purchase_type="promo",
                 server_num=str(entry.get("server") or claim.get("server")
                                or PROMO_SERVER),
                 expire_date=entry.get("expire_date")
@@ -306,7 +306,7 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
                 plan_name="Free Promo (Facebook)",
                 disp_gb=f"{PROMO_GB} GB",
                 months_count=1,
-                price_str="0 Ks (Promo)",
+                price_str="0 Ks (Promo)", purchase_type="promo",
                 server_num=server_id,
                 expire_date=expire_date,
                 vpn_key=vpn_key,

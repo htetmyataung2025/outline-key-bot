@@ -65,6 +65,9 @@ export interface PurchaseRecord {
   price?: string
   date?: string
   status?: string
+  is_renewal?: boolean
+  purchase_type?: string
+  purchase_label?: string
 }
 
 export interface SlipRecord {

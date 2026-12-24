@@ -22,8 +22,8 @@ from bot_app.services.billing import (
 )
 from bot_app.services.orders import (
     get_order_id_for_key, get_user_combined_purchase_records, is_code_expired,
-    load_all_users, load_redeem_codes, save_redeem_codes, save_user_id,
-    save_user_purchase_record,
+    load_all_users, load_redeem_codes, purchase_label, save_redeem_codes,
+    save_user_id, save_user_purchase_record,
 )
 from bot_app.services.outline import (
     _parse_expiry_from_name, fetch_key_from_server, get_configured_servers,
@@ -383,7 +383,8 @@ def handle_all_messages(message):
                 price_str="-",
                 server_num="VIP",
                 expire_date=expire_date,
-                vpn_key=input_value
+                vpn_key=input_value,
+                purchase_type="manual"
             )
             save_persistent_key("VIP", f"custom_{order_id}", f"{plan_name} ({target_user_id}) {expire_date}", input_value, None, order_id, target_user_id)
 
@@ -511,7 +512,8 @@ def handle_all_messages(message):
             key_block = f"<code>{vpn_k}</code>" if vpn_k != "N/A" else "<i>(Key လဲလှယ်ရန် Menu ရှိ '♻️ Key လဲရန်' အသုံးပြုနိုင်ပါသည်)</i>"
 
             item_txt = (
-                f"<b>#{idx} | ဝယ်ယူမှု အချက်အလက်</b>\n\n"
+                f"<b>#{idx} | {purchase_label(rec)} အချက်အလက်</b>\n\n"
+                f"🏷️ <b>အမျိုးအစား:</b> {purchase_label(rec)}\n\n"
                 f"🧾 <b>Order ID:</b> <code>{rec.get('order_id', 'N/A')}</code>\n\n"
                 f"📅 <b>အချိန်:</b> <code>{rec.get('timestamp', 'N/A')}</code>\n\n"
                 f"🛍️ <b>Plan:</b> {rec.get('plan_name', '')} ({rec.get('disp_gb', '')})\n\n"

@@ -333,6 +333,7 @@ def _redeem_do_after_checks(call, chat_id, server_id, plan, admin):
         chat_id=chat_id, order_id=order_id, plan_name=f"{plan['name']} (Points Reward)",
         disp_gb=plan.get("data", "25 GB"), months_count=1, price_str="0 Ks (Points)",
         server_num=server_id, expire_date=expire_date, vpn_key=vpn_key,
+        purchase_type="points",
     )
     if not admin:
         record_stock_sale(server_id, plan)

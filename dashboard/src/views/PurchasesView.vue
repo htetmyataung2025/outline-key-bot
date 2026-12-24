@@ -41,6 +41,9 @@ interface PurchaseItem {
   expire_date: string
   vpn_key: string
   kind: 'paid' | 'points'
+  is_renewal?: boolean
+  purchase_type?: string
+  purchase_label?: string
   source: string
   username: string
   full_name: string
@@ -250,6 +253,8 @@ defineExpose({ loadData: loadPurchases })
           <div class="cell c-plan">
             <span class="plan-name">
               {{ item.plan_name }}
+              <NTag v-if="item.is_renewal" size="tiny" type="success" :bordered="false" class="kind-tag">{{ item.purchase_label || '♻️ Renew' }}</NTag>
+              <NTag v-else-if="item.purchase_type === 'new'" size="tiny" type="warning" :bordered="false" class="kind-tag">🆕 Key အသစ်</NTag>
               <NTag v-if="item.kind === 'points'" size="tiny" type="info" :bordered="false" class="kind-tag">Points</NTag>
             </span>
             <span class="plan-sub">
@@ -312,6 +317,10 @@ defineExpose({ loadData: loadPurchases })
               {{ customerLabel(detailItem) || detailItem.chat_id }}
               <span class="customer-link-id font-mono">· {{ detailItem.chat_id }}</span>
             </button>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">Type</span>
+            <span class="detail-value">{{ detailItem.purchase_label || (detailItem.is_renewal ? '♻️ Renew' : '🆕 Key အသစ်') }}</span>
           </div>
           <div class="detail-row">
             <span class="detail-label">Plan</span>

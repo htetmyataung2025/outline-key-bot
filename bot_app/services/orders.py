@@ -30,7 +30,121 @@ def load_all_user_history(fresh=False):
             pass
     return {}
 
-def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_count, price_str, server_num, expire_date, vpn_key, plan_code=None):
+PURCHASE_TYPE_LABELS = {
+    "renewal": "♻️ Renew",
+    "auto_renew": "🔁 Auto Renew",
+    "new": "🆕 Key အသစ်",
+    "points": "🎁 Points Key",
+    "promo": "🎁 Promo Key",
+    "manual": "⚡ Manual Plan",
+    "replacement": "🔄 Replacement",
+    "unknown": "🔑 Key",
+}
+
+
+def purchase_type_fields(is_renewal=False, purchase_type=None):
+    """Canonical renew/new marker stored on every purchase/sale record.
+
+    Owner 2026-12-24: an admin sale alert / history row must say whether
+    the customer renewed an existing key or bought a new one. Both
+    stores (sales_history + user_purchases_data) carry the same fields
+    so Bot, App, Mini App, Auto Renew and Control Center all agree.
+    """
+    if purchase_type is None:
+        purchase_type = "renewal" if is_renewal else "new"
+    if purchase_type in ("renewal", "auto_renew"):
+        is_renewal = True
+    return {
+        "is_renewal": bool(is_renewal),
+        "renew": bool(is_renewal),
+        "purchase_type": purchase_type,
+        "purchase_label": PURCHASE_TYPE_LABELS.get(
+            purchase_type, PURCHASE_TYPE_LABELS["unknown"]),
+    }
+
+
+def purchase_label(record):
+    """Display label for a purchase/sale record (old rows included)."""
+    if not isinstance(record, dict):
+        return PURCHASE_TYPE_LABELS["unknown"]
+    if record.get("replacement"):
+        return PURCHASE_TYPE_LABELS["replacement"]
+    label = record.get("purchase_label")
+    if label:
+        return label
+    ptype = record.get("purchase_type")
+    if ptype in PURCHASE_TYPE_LABELS:
+        return PURCHASE_TYPE_LABELS[ptype]
+    if record.get("is_renewal") or record.get("renew"):
+        return PURCHASE_TYPE_LABELS["renewal"]
+    price = str(record.get("price_str") or "")
+    if "Points" in price:
+        return PURCHASE_TYPE_LABELS["points"]
+    if "Promo" in price:
+        return PURCHASE_TYPE_LABELS["promo"]
+    return PURCHASE_TYPE_LABELS["unknown"]
+
+
+def _annotate_purchase_types(records):
+    """Fill renew/new fields on records that predate the marker.
+
+    A later record carrying the SAME ss:// key as an earlier record
+    for the same customer is a renewal (the key itself never changed);
+    the first record for a key is the new-key purchase. Explicit
+    markers written at purchase time always win. Records with no key
+    link stay "unknown" rather than guessing.
+    """
+    from bot_app.utils import clean_ss_url
+    seen_keys = set()
+
+    def _sort_key(pair):
+        raw = str(pair[1].get("timestamp") or pair[1].get("date") or "")
+        for fmt in ("%d/%m/%Y (%I:%M %p)", "%Y-%m-%d %H:%M:%S",
+                    "%d.%m.%Y", "%d/%m/%Y", "%Y-%m-%d"):
+            try:
+                return (datetime.strptime(raw.strip(), fmt), pair[0])
+            except ValueError:
+                continue
+        return (datetime.min, pair[0])
+
+    ordered = sorted(enumerate(records), key=_sort_key)
+    for _idx, record in ordered:
+        if not isinstance(record, dict):
+            continue
+        if "_explicit_type" in record:
+            if not record.pop("_explicit_type") and not (
+                    record.get("is_renewal") or record.get("renew")):
+                record.pop("purchase_type", None)
+                record.pop("purchase_label", None)
+        cleaned = clean_ss_url(record.get("vpn_key") or "")
+        if cleaned in ("", "N/A"):
+            cleaned = ""
+        already_seen = bool(cleaned and cleaned in seen_keys)
+        if cleaned:
+            seen_keys.add(cleaned)
+        if record.get("purchase_type"):
+            record.setdefault("purchase_label", purchase_label(record))
+            record["is_renewal"] = bool(
+                record.get("is_renewal") or record.get("renew")
+                or record.get("purchase_type") in ("renewal", "auto_renew"))
+            record["renew"] = record["is_renewal"]
+            continue
+        if record.get("is_renewal") or record.get("renew"):
+            record.update(purchase_type_fields(is_renewal=True))
+        elif "Points" in str(record.get("price_str") or ""):
+            record.update(purchase_type_fields(purchase_type="points"))
+        elif "Promo" in str(record.get("price_str") or ""):
+            record.update(purchase_type_fields(purchase_type="promo"))
+        elif cleaned and already_seen:
+            record.update(purchase_type_fields(is_renewal=True))
+        elif cleaned:
+            record.update(purchase_type_fields(is_renewal=False))
+        else:
+            record.update(purchase_type_fields(purchase_type="unknown"))
+    return records
+
+
+def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_count, price_str, server_num, expire_date, vpn_key, plan_code=None, is_renewal=False, purchase_type=None):
     clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
     history_data = load_all_user_history()
     uid = str(chat_id)
@@ -48,7 +162,9 @@ def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_coun
         "price_str": price_str,
         "server": str(server_num),
         "expire_date": expire_date,
-        "vpn_key": vpn_key
+        "vpn_key": vpn_key,
+        **purchase_type_fields(is_renewal=is_renewal,
+                               purchase_type=purchase_type),
     }
     history_data[uid].append(record)
     redis_set("user_purchases_data", history_data)
@@ -319,7 +435,11 @@ def get_user_combined_purchase_records(chat_id):
             "price_str": f"{s.get('price', 0):,} Ks",
             "server": srv_num,
             "expire_date": exp_date_found,
-            "vpn_key": matched_key_link
+            "vpn_key": matched_key_link,
+            **purchase_type_fields(
+                is_renewal=bool(s.get("is_renewal") or s.get("renew")),
+                purchase_type=s.get("purchase_type")),
+            "_explicit_type": bool(s.get("purchase_type")),
         }
         records.append(legacy_rec)
         if s_ord != "N/A":
@@ -383,6 +503,7 @@ def get_user_combined_purchase_records(chat_id):
             "expire_date": k_data.get("expire_date", "မသိရှိပါ"),
             "vpn_key": access_url,
             "key_id": str(k_data.get("key_id", "")),
+            **purchase_type_fields(purchase_type="unknown"),
         }
         records.append(reg_rec)
         if cleaned_url:
@@ -390,7 +511,7 @@ def get_user_combined_purchase_records(chat_id):
         if k_ord != "N/A":
             known_orders.add(k_ord)
 
-    return records
+    return _annotate_purchase_types(records)
 
 # 🔍 OCR Space Helper Functions
 
@@ -526,7 +647,7 @@ def load_sales_history(fresh=False):
             pass
     return []
 
-def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_count, price_int, order_id=None):
+def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_count, price_int, order_id=None, is_renewal=False, purchase_type=None):
     clear_kv_cache("sales_history")  # writer: never mutate a cached copy
     sales = load_sales_history()
     now = myanmar_now()
@@ -542,7 +663,9 @@ def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_coun
         "plan_code": plan_code,
         "months": months_count,
         "price": int(price_int) if price_int else 0,
-        "order_id": order_id or "N/A"
+        "order_id": order_id or "N/A",
+        **purchase_type_fields(is_renewal=is_renewal,
+                               purchase_type=purchase_type),
     }
     sales.append(sale_data)
     redis_set("sales_history", sales)
@@ -715,6 +838,10 @@ def get_purchase_history(days=None, server=None, search=None, limit=500):
                 "vpn_key": rec.get("vpn_key", ""),
                 "kind": "points" if "Points" in str(rec.get("price_str", "")) else "paid",
                 "source": "history",
+                **purchase_type_fields(
+                    is_renewal=bool(rec.get("is_renewal") or rec.get("renew")),
+                    purchase_type=rec.get("purchase_type")),
+                "_explicit_type": bool(rec.get("purchase_type")),
             }
             if order_id != "N/A" and order_id not in merged:
                 merged[order_id] = item
@@ -733,6 +860,12 @@ def get_purchase_history(days=None, server=None, search=None, limit=500):
                 item["price"] = price
                 item["price_str"] = item["price_str"] or f"{price:,} Ks"
             item["source"] = "both"
+            if s.get("purchase_type"):
+                item["_explicit_type"] = True
+            if s.get("is_renewal") or s.get("renew") or s.get("purchase_type") in ("renewal", "auto_renew"):
+                item.update(purchase_type_fields(
+                    is_renewal=True,
+                    purchase_type=s.get("purchase_type") or "renewal"))
             if item["_dt"] is None:
                 item["_dt"] = dt
             continue
@@ -751,12 +884,25 @@ def get_purchase_history(days=None, server=None, search=None, limit=500):
             "vpn_key": "",
             "kind": "paid",
             "source": "sale",
+            **purchase_type_fields(
+                is_renewal=bool(s.get("is_renewal") or s.get("renew")),
+                purchase_type=s.get("purchase_type")),
+            "_explicit_type": bool(s.get("purchase_type")),
         }
         if order_id != "N/A":
             merged[order_id] = item
         else:
             extras.append(item)
 
+    # Old rows without the marker: same key bought again = renewal.
+    _by_customer = {}
+    for _item in list(merged.values()) + extras:
+        _by_customer.setdefault(str(_item.get("chat_id", "")), []).append(_item)
+    for _rows in _by_customer.values():
+        # Clear only the synthetic "new" default on rows that had no
+        # marker at purchase time, so key repetition can upgrade a
+        # later old row to renewal; explicit markers always win.
+        _annotate_purchase_types(_rows)
     items = [_finalize(i) for i in merged.values()]
     extras = [_finalize(i) for i in extras]
     # N/A-order duplicates can exist in both stores; drop extras whose

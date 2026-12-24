@@ -18,6 +18,12 @@ def _configured_servers(monkeypatch):
     would return [] and every buy would 400 — stub the production
     server list (1-4) here.
     """
+    monkeypatch.setattr(ra, "get_enabled_servers", lambda: [
+        {"id": "1", "name": "Server 1 (SG-1)", "api_url": "https://sandbox.local/s1"},
+        {"id": "2", "name": "Server 2 (SG-2)", "api_url": "https://sandbox.local/s2"},
+        {"id": "3", "name": "Server 3 (JP)", "api_url": "https://sandbox.local/s3"},
+        {"id": "4", "name": "Server 4 (US)", "api_url": "https://sandbox.local/s4"},
+    ])
     monkeypatch.setattr(ra, "get_configured_servers", lambda: [
         {"id": "1", "name": "Server 1 (SG-1)", "api_url": "https://sandbox.local/s1"},
         {"id": "2", "name": "Server 2 (SG-2)", "api_url": "https://sandbox.local/s2"},
@@ -64,7 +70,8 @@ def test_app_buy_sends_admin_sale_alert(client, isolated_state, mock_bot, monkey
     alerts = _admin_texts(mock_bot)
     assert len(alerts) == 2
     for text in alerts:
-        assert "H&E VPN App မှ ကီးဝယ်ယူမှု" in text
+        assert "H&E VPN App မှ Key အသစ် ဝယ်ယူမှု" in text
+        assert "🆕 Key အသစ်" in text
         assert data["order_id"] in text
         assert "Starter" in text
         assert "1,000 MMK" in text

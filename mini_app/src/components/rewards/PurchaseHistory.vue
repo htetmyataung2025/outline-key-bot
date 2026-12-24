@@ -96,7 +96,7 @@ const allEntries = computed<HistoryEntry[]>(() => {
     return {
       kind: 'purchase',
       key: item.order_id && item.order_id !== 'N/A' ? `pur-${item.order_id}-${idx}` : `pur-${idx}`,
-      title: `${item.plan_name}${item.disp_gb ? ` · ${item.disp_gb}` : ''}`,
+      title: `${item.purchase_label ? `${item.purchase_label} · ` : ''}${item.plan_name}${item.disp_gb ? ` · ${item.disp_gb}` : ''}`,
       subtitle: `${item.order_id} · ${item.date || 'Recent'}`,
       amountText: `− ${item.price || '—'}`,
       amountTone: 'negative',

@@ -793,6 +793,9 @@ def app_purchases():
             "expire_date": r.get("expire_date"),
             "vpn_key": r.get("vpn_key"),
             "replacement": bool(r.get("replacement")),
+            "is_renewal": bool(r.get("is_renewal") or r.get("renew")),
+            "purchase_type": r.get("purchase_type") or "unknown",
+            "purchase_label": purchase_label(r),
             # Live registry values on the newest record per key only
             # (cumulative limit after renewals); null otherwise.
             "key_id": key_id,
@@ -835,6 +838,8 @@ from bot_app.services.billing import (get_user_balance, refund_deduction,
 from bot_app.services.orders import (
     load_orders,
     load_sales_history,
+    purchase_label,
+    purchase_type_fields,
     save_key_mapping,
     save_sale_transaction,
     save_user_purchase_record,
@@ -1493,14 +1498,15 @@ def _app_buy_impl():
             }), 502
 
         save_sale_transaction(server_num, chat_id, plan_code, plan["name"], 1,
-                              amount, order_id=order_id)
+                              amount, order_id=order_id,
+                              is_renewal=is_renewal)
         if not is_admin:
             record_stock_sale(server_num, plan)
         save_user_purchase_record(
             chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
             disp_gb=plan["data"], months_count=1, price_str=f"{amount:,} Ks",
             server_num=server_num, expire_date=expire_date, vpn_key=vpn_key,
-            plan_code=plan_code)
+            plan_code=plan_code, is_renewal=is_renewal)
         save_key_mapping(user_name.strip().lower(), chat_id)
 
         # Bot Update #52: full key/balance fields so the App need not
@@ -1529,6 +1535,8 @@ def _app_buy_impl():
             "data_limit_bytes": (_entry or {}).get("limit_bytes")
                                 if _entry else plan.get("bytes"),
             "data_used_bytes": (_live_used_bytes(server_num, str(renew_key_id)) if is_renewal else 0),
+            "is_renewal": is_renewal,
+            **purchase_type_fields(is_renewal=is_renewal),
             "new_balance": new_bal,
             "balance_main_ks": _main,
             "balance_bonus_ks": _bonus,
@@ -1536,14 +1544,18 @@ def _app_buy_impl():
         }
         redis_set(f"app_buy:{chat_id}:{idem}",
                   _idem_record(result, plan_code, server_num, amount))
+        _type_label = purchase_type_fields(
+            is_renewal=is_renewal)["purchase_label"]
         push_app_notification(
-            chat_id, "purchase", "ဝယ်ယူမှု အောင်မြင်ပါပြီ 🎉",
-            f"{plan['name']} · {order_id} · Expire {expire_date}")
+            chat_id, "purchase",
+            f"{'Renew လုပ်မှု' if is_renewal else 'ဝယ်ယူမှု'} အောင်မြင်ပါပြီ 🎉",
+            f"{_type_label} · {plan['name']} · {order_id} · Expire {expire_date}")
         # Mirror the bot purchase: deliver the key in Telegram too.
         try:
             _bot.send_message(
                 chat_id,
-                f"🎉 <b>ဝယ်ယူမှု အောင်မြင်ပါသည်ခင်ဗျာ!</b>\n\n"
+                f"🎉 <b>{'Renew လုပ်မှု' if is_renewal else 'ဝယ်ယူမှု'} အောင်မြင်ပါသည်ခင်ဗျာ!</b>\n\n"
+                f"🏷️ <b>အမျိုးအစား:</b> {_type_label}\n\n"
                 f"🧾 <b>Order ID:</b> <code>{order_id}</code>\n\n"
                 f"🛍️ <b>Plan:</b> {plan['name']} ({plan['data']})\n\n"
                 f"📡 <b>Server:</b> {get_server_label(server_num)}\n\n"
@@ -1558,7 +1570,8 @@ def _app_buy_impl():
             try:
                 _bot.send_message(
                     aid,
-                    f"🛍️ <b>H&E VPN App မှ ကီးဝယ်ယူမှု:</b>\n\n"
+                    f"{'♻️' if is_renewal else '🆕'} <b>H&E VPN App မှ {'Renew လုပ်မှု' if is_renewal else 'Key အသစ် ဝယ်ယူမှု'}:</b>\n\n"
+                    f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
@@ -1714,7 +1727,8 @@ def _app_points_redeem_impl():
             plan_name=f"{plan['name']} (Points Reward)",
             disp_gb=plan.get("data", "25 GB"), months_count=1,
             price_str="0 Ks (Points)", server_num=server_id,
-            expire_date=expire_date, vpn_key=vpn_key, plan_code="starter")
+            expire_date=expire_date, vpn_key=vpn_key, plan_code="starter",
+            purchase_type="points")
         if not _is_admin(chat_id):
             record_stock_sale(server_id, plan)
         save_key_mapping(user_name.strip().lower(), chat_id)
