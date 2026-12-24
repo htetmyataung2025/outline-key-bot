@@ -193,3 +193,35 @@ img,video,canvas,svg{max-width:100%}
 @media (max-width:760px){
   .page-content{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))!important}
 }
+
+/* Modal safe-area fix 2026-12-24 (owner screenshot): tall modals (Key Edit)
+   were centred full-screen, top clipped under the iOS status bar/Dynamic
+   Island so the X close button could not be tapped. Applies to every
+   NModal (preset card + NCard): wrapper scrolls, content clears the
+   safe areas, card height is capped to the visible viewport and scrolls
+   inside, header (with X) and footer stay pinned while scrolling. */
+.n-modal-body-wrapper{overflow-y:auto!important;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.n-modal-scroll-content{
+  box-sizing:border-box;min-height:100dvh;
+  padding:calc(env(safe-area-inset-top,0px) + 14px) calc(env(safe-area-inset-right,0px) + 12px)
+          calc(env(safe-area-inset-bottom,0px) + 14px) calc(env(safe-area-inset-left,0px) + 12px);
+}
+.n-modal{
+  margin:auto!important;
+  max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 28px)!important;
+  overflow-y:auto!important;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+}
+.n-modal .n-card__header{
+  position:sticky;top:0;z-index:6;
+  background:rgba(20,22,48,.96);border-radius:18px 18px 0 0;
+}
+.n-modal .n-card__footer{
+  position:sticky;bottom:0;z-index:6;
+  background:rgba(20,22,48,.96);border-radius:0 0 18px 18px;
+}
+.n-modal .n-card__close{
+  width:38px!important;height:38px!important;min-width:38px;
+  display:inline-flex;align-items:center;justify-content:center;
+  border-radius:12px;background:rgba(255,255,255,.10);
+  font-size:18px;color:#eef0ff;flex-shrink:0;
+}
