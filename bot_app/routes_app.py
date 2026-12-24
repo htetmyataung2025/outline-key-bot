@@ -1570,7 +1570,7 @@ def _app_buy_impl():
             try:
                 _bot.send_message(
                     aid,
-                    f"{'♻️' if is_renewal else '🔑'} <b>H&E VPN App မှ {'Renew လုပ်မှု' if is_renewal else 'New Key ဝယ်ယူမှု'}:</b>\n\n"
+                    f"{'♻️' if is_renewal else '🛍️'} <b>H&E VPN App မှ {'Renew လုပ်မှု' if is_renewal else 'New Key ဝယ်ယူမှု'}:</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"

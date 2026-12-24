@@ -438,7 +438,7 @@ def _renew_choice_impl(call):
             try:
                 bot.send_message(
                     aid,
-                    f"{'♻️' if is_renewal else '🔑'} <b>Customer {'Renew လုပ်သွားပါပြီခင်ဗျာ။' if is_renewal else 'New Key ဝယ်ယူသွားပါပြီခင်ဗျာ။'}</b>\n\n"
+                    f"{'♻️' if is_renewal else '🛍️'} <b>Customer {'Renew လုပ်သွားပါပြီခင်ဗျာ။' if is_renewal else 'New Key ဝယ်ယူသွားပါပြီခင်ဗျာ။'}</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
@@ -658,7 +658,7 @@ def _buy_with_wallet_impl(call):
             try:
                 bot.send_message(
                     aid,
-                    f"🔑 <b>Customer New Key ဝယ်ယူသွားပါပြီခင်ဗျာ။</b>\n\n"
+                    f"🛍️ <b>Customer New Key ဝယ်ယူသွားပါပြီခင်ဗျာ။</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>🔑 New Key</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
                     f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
