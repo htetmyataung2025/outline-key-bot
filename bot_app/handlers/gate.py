@@ -196,3 +196,68 @@ def handle_app_link_confirm(call):
         )
     except Exception:
         pass
+
+
+@bot.message_handler(commands=['unlinkapp'])
+def handle_unlink_app(message):
+    """Lost-phone escape hatch: revoke all app tokens for this account.
+
+    Asks for confirmation first — revoking logs the app out on every
+    device (re-linking from the app restores access; wallet/keys are
+    untouched).
+    """
+    chat_id = message.chat.id
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton("✅ ဖြတ်မည်", callback_data="app_unlink_ok"),
+        InlineKeyboardButton("❌ မလုပ်ပါ", callback_data="app_unlink_no"),
+    )
+    bot.send_message(
+        chat_id,
+        "📱 <b>H&E VPN App ချိတ်ဆက်မှု ဖြတ်မလား?</b>\n\n"
+        "ဖြတ်လိုက်ရင် ဖုန်းတိုင်းမှာ App က အကောင့်ထဲက ထွက်သွားပြီး "
+        "အရင်ချိတ်ထားတဲ့ token တွေ သုံးလို့ မရတော့ပါဘူး။ "
+        "Wallet နဲ့ Key တွေ မပျက်ပါဘူး — App ထဲက ပြန်ချိတ်ရင် "
+        "အရင်အတိုင်း ပြန်သုံးနိုင်ပါတယ်။\n\n"
+        "ဖုန်းပျောက်သွားလို့ တခြားသူ သုံးမရအောင် ဖြတ်ချင်တာဆိုရင် "
+        "<b>ဖြတ်မည်</b> ကို နှိပ်ပါ။",
+        parse_mode="HTML",
+        reply_markup=markup,
+    )
+
+
+@bot.callback_query_handler(
+    func=lambda call: (call.data or "") in ("app_unlink_ok", "app_unlink_no"))
+def handle_unlink_app_confirm(call):
+    chat_id = call.message.chat.id
+    if call.data == "app_unlink_no":
+        bot.answer_callback_query(call.id, "မဖြတ်တော့ပါ။")
+        try:
+            bot.edit_message_text(
+                "❌ App ချိတ်ဆက်မှု မဖြတ်တော့ပါ။",
+                chat_id=chat_id, message_id=call.message.message_id,
+            )
+        except Exception:
+            pass
+        return
+    from bot_app.services.app_token_revoke import revoke_app_tokens
+    try:
+        revoke_app_tokens(chat_id)
+    except RuntimeError:
+        bot.answer_callback_query(
+            call.id,
+            "❌ Service ယာယီ မရပါ — မဖြတ်ရသေးပါ။ ခဏနေမှ ထပ်ကြိုးစားပါ။",
+            show_alert=True,
+        )
+        return
+    bot.answer_callback_query(call.id, "✅ ဖြတ်ပြီးပါပြီ။")
+    try:
+        bot.edit_message_text(
+            "✅ <b>App ချိတ်ဆက်မှု ဖြတ်ပြီးပါပြီ!</b>\n\n"
+            "အရင် token တွေ အကုန် သုံးလို့ မရတော့ပါဘူး။ "
+            "ပြန်သုံးချင်ရင် App ထဲက Telegram အကောင့် ပြန်ချိတ်ပါ။",
+            chat_id=chat_id, message_id=call.message.message_id,
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass

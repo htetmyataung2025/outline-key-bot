@@ -474,7 +474,11 @@ def _app_secret() -> str:
 
 
 def _make_app_token(chat_id) -> str:
-    payload = f"{chat_id}.{int(time.time())}"
+    # Issued strictly AFTER any revocation epoch, so re-linking in the
+    # same second as a revoke still produces a working token.
+    from bot_app.services.app_token_revoke import revoked_before
+    issued = max(int(time.time()), revoked_before(chat_id) + 1)
+    payload = f"{chat_id}.{issued}"
     sig = _hmac.new(_app_secret().encode("utf-8"), payload.encode("utf-8"),
                     hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
@@ -515,8 +519,13 @@ def _verify_app_token(token):
     if not ok:
         return None
     try:
-        int(issued)
+        issued_int = int(issued)
     except ValueError:
+        return None
+    # Revocation (lost phone): tokens issued at/before the account's
+    # revoked-before epoch are dead, however valid the signature is.
+    from bot_app.services.app_token_revoke import revoked_before
+    if issued_int <= revoked_before(chat_id):
         return None
     return chat_id
 
@@ -567,6 +576,29 @@ def auth_poll():
         "name": rec.get("name") or "",
         "username": rec.get("username") or "",
     })
+
+
+@app_bp.route("/auth/revoke", methods=["POST"])
+def auth_revoke():
+    """Revoke every app token issued so far for this account.
+
+    The lost-phone escape hatch: the caller proves account ownership
+    with a currently-valid token, and that token (plus every older
+    one on any device) stops working. Re-linking from the app issues
+    a fresh token. The Bot's /unlinkapp does the same from Telegram.
+    """
+    if _rate_limited(_client_bucket("auth_revoke"), 10):
+        return _rate_limit_response()
+    chat_id = _bearer_chat_id()
+    if not chat_id:
+        return jsonify({"error": "unauthorized"}), 401
+    from bot_app.services.app_token_revoke import revoke_app_tokens
+    try:
+        revoke_app_tokens(chat_id)
+    except RuntimeError:
+        return jsonify({"success": False,
+                        "error": "service_unavailable"}), 503
+    return jsonify({"success": True, "revoked": True})
 
 
 @app_bp.route("/account", methods=["GET"])
@@ -859,6 +891,7 @@ from bot_app.services.points import (
 from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_from_bytes, resolve_slip_amount
 from bot_app.services.slips import (
     DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
+    slip_image_hash,
 )
 from bot_app.timeutil import myanmar_now as _mm_now
 
@@ -1062,7 +1095,8 @@ def _app_topup_impl():
     # Bot Update #33: the same receipt (or the same amount within 15
     # minutes) re-submitted while the first slip is still PENDING gets
     # no new record and no second admin alert.
-    pending_dup = find_pending_duplicate(chat_id, amount, tx_ref_full=tx_ref_full, tx_ref=tx_ref)
+    image_hash = slip_image_hash(file_bytes)
+    pending_dup = find_pending_duplicate(chat_id, amount, tx_ref_full=tx_ref_full, tx_ref=tx_ref, image_hash=image_hash)
     if pending_dup is not None:
         return jsonify({
             "success": False,
@@ -1142,6 +1176,7 @@ def _app_topup_impl():
         ocr_amount=ocr_amount,
         selected_amount=selected_amount,
         unverified_photo=unverified,
+        image_hash=image_hash,
     )
     if recorded.get("duplicate_pending"):
         # Bot Update #33 race backstop: another intake recorded the
@@ -1780,6 +1815,13 @@ def app_key_replace():
     chat_id = _bearer_chat_id()
     if not chat_id:
         return jsonify({"error": "unauthorized"}), 401
+    # Maintenance blocks replacement requests too (a replacement mints
+    # a new key) — same rule as buy/renew/points/promo.
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(chat_id)
+    if _maint_msg:
+        return jsonify({"success": False, "error": "maintenance",
+                        "message": _maint_msg}), 503
     body = request.get_json(silent=True) or {}
     order_id = str(body.get("order_id") or "").strip()
     if not order_id:
@@ -2225,6 +2267,7 @@ def app_support_agent_promo_key():
         "busy": 409,
         "key_creation_failed": 502,
         "no_server_available": 503,
+        "maintenance": 503,
     }.get(res.get("error"), 400)
     return jsonify(res), status
 

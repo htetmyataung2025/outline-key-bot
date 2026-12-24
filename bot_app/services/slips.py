@@ -1,5 +1,6 @@
 """Slips storage and payment verification queue service."""
 
+import hashlib
 import json
 import os
 import time
@@ -128,7 +129,27 @@ def _same_transaction(tx_ref_full: str, tx_ref: str, slip: dict) -> bool:
     return bool(tx_ref) and tx_ref == stored_last6
 
 
-def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="") -> dict | None:
+def slip_image_hash(image_bytes) -> str:
+    """SHA-256 of the slip photo bytes ("" when no bytes).
+
+    Duplicate detection used to rely on the OCR transaction reference
+    alone — when OCR read no reference, the same receipt photo could
+    be re-submitted (even by another customer) and nothing flagged
+    it. The hash catches a byte-identical re-upload on every intake
+    (Bot photo download / App base64 / Mini App file upload). A
+    re-screenshot or re-compressed copy hashes differently, so this
+    complements — never replaces — the transaction checks.
+    """
+    if not image_bytes:
+        return ""
+    try:
+        return hashlib.sha256(bytes(image_bytes)).hexdigest()
+    except Exception:
+        return ""
+
+
+def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="",
+                           image_hash="") -> dict | None:
     """Bot Update #33: the customer's still-PENDING slip that makes a
     new submission a duplicate, or ``None``.
 
@@ -148,6 +169,7 @@ def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="") -> dict |
         return None
     tx_ref_full = (tx_ref_full or "").strip()
     tx_ref = (tx_ref or "").strip()
+    image_hash = (image_hash or "").strip()
     now = myanmar_now()
     for slip in load_all_slips().values():
         if str(slip.get("chat_id")) != str(chat_id):
@@ -155,6 +177,10 @@ def find_pending_duplicate(chat_id, amount, tx_ref_full="", tx_ref="") -> dict |
         if str(slip.get("status", "")).upper() != "PENDING":
             continue
         if _same_transaction(tx_ref_full, tx_ref, slip):
+            return slip
+        # Same photo bytes re-sent while still PENDING — duplicate
+        # even when OCR read no transaction reference at all.
+        if image_hash and (slip.get("image_hash") or "") == image_hash:
             return slip
         if int(slip.get("amount", 0) or 0) != int(amount or 0):
             continue
@@ -211,6 +237,28 @@ def find_duplicate_transaction(tx_ref_full="", tx_ref="", exclude_slip_id=None,
     return None
 
 
+def find_duplicate_image(image_hash="", exclude_slip_id=None,
+                         statuses=("PENDING", "APPROVED")) -> dict | None:
+    """An existing slip (any customer) with the SAME photo bytes.
+
+    The image-hash twin of find_duplicate_transaction: catches a
+    re-used receipt photo when OCR read no transaction reference.
+    A REJECTED original does not count (legitimate resubmission).
+    """
+    image_hash = (image_hash or "").strip()
+    if not image_hash:
+        return None
+    wanted = {str(s).upper() for s in statuses}
+    for slip in load_all_slips().values():
+        if exclude_slip_id is not None and str(slip.get("id")) == str(exclude_slip_id):
+            continue
+        if str(slip.get("status", "")).upper() not in wanted:
+            continue
+        if (slip.get("image_hash") or "") == image_hash:
+            return slip
+    return None
+
+
 def record_slip(*args, **kwargs) -> dict:
     with _slips_blob_lock():
         return _record_slip_locked(*args, **kwargs)
@@ -231,6 +279,7 @@ def _record_slip_locked(
     selected_amount: int | None = None,
     unverified_photo: bool = False,
     extracted_tx_ref: str = "",
+    image_hash: str = "",
 ) -> dict:
     slips = load_all_slips()
     # No ID supplied: mint TP-<tx last 7> (random TP- fallback).
@@ -274,6 +323,7 @@ def _record_slip_locked(
         pending_dup = find_pending_duplicate(
             chat_id, amount,
             tx_ref_full=extracted_tx_ref, tx_ref=extracted_tx_id,
+            image_hash=image_hash,
         )
         if pending_dup is not None:
             duplicate = dict(pending_dup)
@@ -287,6 +337,13 @@ def _record_slip_locked(
     tx_duplicate_of = find_duplicate_transaction(
         tx_ref_full=extracted_tx_ref, tx_ref=extracted_tx_id,
         exclude_slip_id=str(slip_id),
+    )
+    # Same-photo flag: byte-identical receipt already on a
+    # PENDING/APPROVED slip (any customer). Recorded + flagged like
+    # the tx duplicate; review refuses a second credit when the
+    # original photo was already approved.
+    image_duplicate_of = find_duplicate_image(
+        image_hash=image_hash, exclude_slip_id=str(slip_id),
     )
     now = myanmar_now()
     slip_record = {
@@ -322,8 +379,12 @@ def _record_slip_locked(
         "admin_messages": admin_messages or [],
         "admin_caption": admin_caption,
         "tx_duplicate": tx_duplicate_of is not None,
+        "image_hash": (image_hash or "").strip(),
+        "image_duplicate": image_duplicate_of is not None,
         "duplicate_of_slip_id": (
-            str(tx_duplicate_of.get("id")) if tx_duplicate_of else None
+            str(tx_duplicate_of.get("id")) if tx_duplicate_of
+            else (str(image_duplicate_of.get("id"))
+                  if image_duplicate_of else None)
         ),
     }
     slips[str(slip_id)] = slip_record
@@ -393,10 +454,14 @@ def pending_slips_for_agent() -> list:
     """
     slips = load_all_slips()
     tx_counts: dict = {}
+    image_counts: dict = {}
     for s in slips.values():
         key = _tx_duplicate_key(s)
         if key:
             tx_counts[key] = tx_counts.get(key, 0) + 1
+        img = (s.get("image_hash") or "").strip()
+        if img:
+            image_counts[img] = image_counts.get(img, 0) + 1
     out = []
     for s in reversed(get_slips_list("PENDING")):
         tx = (s.get("extracted_tx_id") or "").strip()
@@ -414,6 +479,10 @@ def pending_slips_for_agent() -> list:
             "selected_amount": s.get("selected_amount"),
             "unverified_photo": bool(s.get("unverified_photo")),
             "tx_duplicate": bool(_tx_duplicate_key(s)) and tx_counts.get(_tx_duplicate_key(s), 0) > 1,
+            # Same photo bytes on another slip — agent must not
+            # auto-approve (duplicate check fails), owner decides.
+            "image_duplicate": bool((s.get("image_hash") or "").strip())
+            and image_counts.get((s.get("image_hash") or "").strip(), 0) > 1,
             "created_at": s.get("created_at"),
         })
     return out
@@ -521,8 +590,12 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
         if str(action).upper() == "APPROVE":
             peek = load_all_slips().get(str(slip_id)) or {}
             tx_key = _tx_duplicate_key(peek)
-            if tx_key:
-                tx_lock_key = f"slip_tx_lock:{tx_key}"
+            # Same-photo slips with no OCR reference need the same
+            # mutual exclusion, keyed by the image hash.
+            img_key = (peek.get("image_hash") or "").strip()
+            if tx_key or img_key:
+                tx_lock_key = (f"slip_tx_lock:{tx_key}" if tx_key
+                               else f"slip_img_lock:{img_key}")
                 tx_lock = redis_set_nx(tx_lock_key, 60)
                 if tx_lock is False:
                     return {"success": False, "error": "review_in_progress",
@@ -583,6 +656,26 @@ def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Adm
                     "နှစ်ခါ ငွေမထည့်ပါ။ ဒီ Slip ကို Reject လုပ်ပေးပါ။"
                 ),
                 "duplicate_of_slip_id": str(already_approved.get("id")),
+                "code": 409,
+            }
+        # 0b. Same-photo guard: the identical receipt photo already
+        # approved (whoever submitted it) must never credit twice —
+        # this is the case OCR read no transaction reference from.
+        approved_image = find_duplicate_image(
+            image_hash=slip.get("image_hash") or "",
+            exclude_slip_id=str(slip_id),
+            statuses=("APPROVED",),
+        )
+        if approved_image is not None:
+            return {
+                "success": False,
+                "error": "duplicate_image",
+                "message": (
+                    "ဒီပြေစာပုံကို အရင် Approve လုပ်ပြီး ငွေထည့်ပြီးသား "
+                    f"ဖြစ်ပါတယ် (Slip {approved_image.get('id')}) — "
+                    "နှစ်ခါ ငွေမထည့်ပါ။ ဒီ Slip ကို Reject လုပ်ပေးပါ။"
+                ),
+                "duplicate_of_slip_id": str(approved_image.get("id")),
                 "code": 409,
             }
         # 1. CLAIM first: mark APPROVED (credited=False) and persist,

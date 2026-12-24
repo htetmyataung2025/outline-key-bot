@@ -549,6 +549,13 @@ def handle_all_messages(message):
     # ♻️ Key လဲရန်
     if input_value in ["♻️ Key လဲရန်", "Key လဲရန်"]:
         clear_all_states(chat_id)
+        # Maintenance blocks replacement too (it mints a new key).
+        from bot_app.services.settings import maintenance_block_message
+        _maint_msg = maintenance_block_message(chat_id)
+        if _maint_msg:
+            bot.send_message(chat_id, _maint_msg,
+                             reply_markup=get_back_inline_keyboard())
+            return
         set_replacement_state(chat_id, True)
         replace_guide = (
             "♻️ <b>VPN Key အစားထိုး လဲလှယ်ရန်:</b>\n\n"

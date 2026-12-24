@@ -740,7 +740,11 @@ def normalize_plan_name(name):
 
     "Starter Plan (Points Reward)" -> "starter"; "Ultimate VIP Plan"
     -> "ultimate vip". Strips parenthetical suffixes and a trailing
-    "Plan" so points-reward Starter keys renew as Starter.
+    "Plan" for plan-name matching. NOTE: normalizing alone must never
+    make a points/promo key renewable — callers that decide renew
+    eligibility check the raw record first (owner rule: points keys
+    never renew, incl. after an admin replacement drops the [GW]
+    marker from the key name).
     """
     s = str(name or "").strip().lower()
     s = re.sub(r"\s*\([^)]*\)\s*$", "", s).strip()
@@ -801,8 +805,20 @@ def get_user_plan_keys(chat_id, server_num="1", plan_code=None, plan=None):
             expiry = _parse_expiry_from_name(k_name)
             if expiry is None or expiry < today:
                 continue
+            # Owner rule: points keys NEVER renew — and neither do
+            # free promo keys. The raw record name still says so
+            # ("Starter Plan (Points Reward)" / "Free Promo
+            # (Facebook)") even after an admin replacement re-minted
+            # the key without its [GW] name marker, which used to let
+            # normalize_plan_name() turn it into a renewable Starter
+            # (2026-12-24 audit). Checked unconditionally, not only
+            # when a plan filter is given.
+            rec_plan = _plan_name_for_key(chat_id, k.get("accessUrl", ""))
+            if rec_plan is not None:
+                _raw = str(rec_plan).lower()
+                if "points reward" in _raw or "free promo" in _raw:
+                    continue
             if plan_code is not None:
-                rec_plan = _plan_name_for_key(chat_id, k.get("accessUrl", ""))
                 if rec_plan is not None:
                     if normalize_plan_name(rec_plan) != normalize_plan_name(
                             (plan or {}).get("name")):

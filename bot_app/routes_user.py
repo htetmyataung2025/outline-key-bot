@@ -75,6 +75,7 @@ from bot_app.services.profiles import load_all_profiles
 from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_from_bytes, resolve_slip_amount
 from bot_app.services.slips import (
     DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
+    slip_image_hash,
 )
 from bot_app.timeutil import myanmar_now
 
@@ -1208,7 +1209,8 @@ def upload_topup_slip():
     # Bot Update #33: the same receipt (or the same amount within 15
     # minutes) re-submitted while the first slip is still PENDING gets
     # no new record and no second admin alert.
-    pending_dup = find_pending_duplicate(uid, amount, tx_ref_full=tx_ref_full, tx_ref=tx_ref)
+    image_hash = slip_image_hash(file_bytes)
+    pending_dup = find_pending_duplicate(uid, amount, tx_ref_full=tx_ref_full, tx_ref=tx_ref, image_hash=image_hash)
     if pending_dup is not None:
         return jsonify({
             "success": False,
@@ -1306,6 +1308,7 @@ def upload_topup_slip():
         ocr_amount=ocr_amount,
         selected_amount=selected_amount,
         unverified_photo=unverified,
+        image_hash=image_hash,
     )
 
     if slip_record.get("duplicate_pending"):
@@ -1355,6 +1358,13 @@ def upload_topup_slip():
 def replace_key(key_id):
     """Submit key replacement request to admin review queue."""
     uid = current_user_id()
+    # Maintenance blocks replacement requests too (a replacement mints
+    # a new key) — same rule as buy/renew/points/promo.
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(uid)
+    if _maint_msg:
+        return jsonify({"success": False, "error": "maintenance",
+                        "message": _maint_msg}), 503
     key_id = unquote(key_id).strip()
     records = get_user_combined_purchase_records(uid)
     matched_rec = None

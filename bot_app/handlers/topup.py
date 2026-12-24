@@ -13,6 +13,7 @@ from bot_app.services.orders import save_user_id
 from bot_app.services.profiles import touch_user
 from bot_app.services.slips import (
     find_pending_duplicate, get_slip_by_id, load_all_slips, record_slip, review_slip,
+    slip_image_hash,
 )
 from bot_app.services.states import (
     get_broadcast_state, get_slip_gate_state,
@@ -174,6 +175,15 @@ def handle_photo_messages(message):
 
     photo_file = bot.get_file(message.photo[-1].file_id)
     topup_id, tx_ref, tx_ref_full, ocr_amount, probable = extract_slip_facts(photo_file.file_path)
+    # Same-photo duplicate guard: hash the photo bytes so a re-sent
+    # receipt is caught even when OCR read no transaction reference.
+    # Best-effort — a failed download just leaves the hash empty and
+    # the tx/amount guards still apply.
+    try:
+        image_hash = slip_image_hash(bot.download_file(photo_file.file_path))
+    except Exception:
+        image_hash = ""
+
 
     # Bot Update #21: a photo with NO sign of a payment slip (an app
     # screenshot, a random picture) never enters the review queue. The
@@ -188,6 +198,7 @@ def handle_photo_messages(message):
             "selected_amt": selected_amt,
             "user_name": user_name,
             "username": username,
+            "image_hash": image_hash,
         })
         gate_markup = InlineKeyboardMarkup()
         gate_markup.add(InlineKeyboardButton(
@@ -200,7 +211,7 @@ def handle_photo_messages(message):
     _finalize_topup_slip(
         chat_id, user_name, username, selected_amt,
         topup_id, tx_ref, tx_ref_full, ocr_amount, message.photo[-1].file_id,
-        reply_message=message,
+        reply_message=message, image_hash=image_hash,
     )
 
 
@@ -227,7 +238,7 @@ def _duplicate_pending_reply(slip):
 
 def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
                          topup_id, tx_ref, tx_ref_full, ocr_amount, photo_file_id,
-                         unverified=False, reply_message=None):
+                         unverified=False, reply_message=None, image_hash=""):
     """Record a slip, alert the admins and confirm to the customer.
 
     Shared by the normal photo flow and the Bot Update #21 gate escape
@@ -247,7 +258,8 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
     # no new record and no second admin alert — the customer is told
     # the original is being checked.
     pending_dup = find_pending_duplicate(
-        chat_id, topup_amt, tx_ref_full=tx_ref_full, tx_ref=tx_ref
+        chat_id, topup_amt, tx_ref_full=tx_ref_full, tx_ref=tx_ref,
+        image_hash=image_hash,
     )
     if pending_dup is not None:
         dup_msg = _duplicate_pending_reply(pending_dup)
@@ -318,6 +330,7 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         ocr_amount=ocr_amount,
         selected_amount=selected_amt,
         unverified_photo=unverified,
+        image_hash=image_hash,
     )
     if recorded.get("duplicate_pending"):
         # Bot Update #33 race backstop: another intake recorded the
@@ -389,6 +402,7 @@ def handle_slip_gate_send(call):
         None,
         state.get("file_id") or "",
         unverified=True,
+        image_hash=state.get("image_hash") or "",
     )
     try:
         bot.edit_message_text(

@@ -105,6 +105,22 @@ def _handle_admin_replace_callback_inner(call):
     callback_rem_gb = float(parts[5])
     exp_date = parts[6]
 
+    # Maintenance (2026-12-24 audit): a replacement mints a NEW key, so
+    # it is blocked while maintenance is on — same as buy/renew/points.
+    # Checked against the CUSTOMER (admins approving are exempt only
+    # for their own keys). Nothing is created or deleted; the admin
+    # can approve the same request once maintenance ends.
+    from bot_app.services.settings import maintenance_block_message
+    _maint_msg = maintenance_block_message(target_chat_id)
+    if _maint_msg:
+        _reject_replace(
+            call,
+            "🔧 Maintenance ဖွင့်ထားဆဲ ဖြစ်လို့ Key အသစ် မထုတ်သေးပါ — "
+            "Maintenance ပိတ်ပြီးမှ ဒီ request ကို ပြန် Approve လုပ်ပေးပါ။ "
+            "Key အဟောင်း မထိထားပါ။",
+        )
+        return False
+
     # Target server must be On (Bot Update #57): a replacement mints a
     # NEW key, so it must never land on an Off/unknown server. An empty
     # enabled list means no servers are configured in Settings at all
@@ -228,7 +244,12 @@ def _handle_admin_replace_callback_inner(call):
             new_server_num, user_name,
             custom_gb=None if unlimited_data else rem_gb,
             unlimited_data=unlimited_data,
-            target_chat_id=target_chat_id, custom_expire_date=exp_date
+            target_chat_id=target_chat_id, custom_expire_date=exp_date,
+            # Preserve the giveaway marker: a points/promo key carries
+            # [GW] in its name, and dropping it on replacement made
+            # the re-minted key look like a paid, renewable Starter
+            # (owner rule: points keys never renew).
+            is_giveaway="[gw]" in str(old_key_live.get("name", "")).lower(),
         )
 
         if not new_key:

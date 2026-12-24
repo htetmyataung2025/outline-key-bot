@@ -1,4 +1,9 @@
-"""Bot Update #51: purchases cap, Points Reward renew, renew_key_id=new."""
+"""Bot Update #51: purchases cap, renew_key_id=new.
+
+The Points-Reward-renews-as-Starter behaviour this file originally
+pinned was superseded by the owner rule (2026-12-21): points keys
+NEVER renew — see test_points_reward_key_never_renews below.
+"""
 from bot_app import routes_app
 from bot_app.services import outline
 
@@ -36,7 +41,7 @@ def test_normalize_plan_name_points_reward():
         outline.normalize_plan_name("Pro Plan")
 
 
-def test_points_reward_key_renews_as_starter(monkeypatch):
+def test_points_reward_key_never_renews(monkeypatch):
     from datetime import timedelta
     from bot_app.config import PLANS
     from bot_app.timeutil import myanmar_now
@@ -57,9 +62,10 @@ def test_points_reward_key_renews_as_starter(monkeypatch):
                         lambda cid, url: "Starter Plan (Points Reward)")
     monkeypatch.setattr(outline, "get_usage_by_server",
                         lambda ids=None, force=False: {})
+    # Owner rule: a points key is NOT renewable as Starter (or any
+    # plan), even when its name lost the [GW] marker via replacement.
     out = outline.get_user_plan_keys(123, "1", "starter", PLANS["starter"])
-    assert len(out) == 1 and out[0]["id"] == "k1"
-    # Still not renewable as a different (bigger) plan.
+    assert out == []
     out2 = outline.get_user_plan_keys(123, "1", "premium", PLANS["premium"])
     assert out2 == []
 

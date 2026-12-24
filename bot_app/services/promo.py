@@ -258,6 +258,15 @@ def claim_promo_key(chat_id, fallback_name: str = "") -> dict:
             }
         if not admin and len(claims) >= PROMO_CAP:
             return {"ok": False, "error": "cap_reached"}
+        # Maintenance (2026-12-24 audit): minting a NEW promo key is
+        # blocked while maintenance is on, same as buy/renew/points.
+        # Re-delivering an already-claimed key above stays allowed —
+        # no new key is created. Admins exempt (maintenance helper).
+        from bot_app.services.settings import maintenance_block_message
+        _maint_msg = maintenance_block_message(chat_id)
+        if _maint_msg:
+            return {"ok": False, "error": "maintenance",
+                    "message": _maint_msg}
 
         try:
             profile = get_user_profile(chat_id) or {}
