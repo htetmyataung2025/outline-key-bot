@@ -156,7 +156,7 @@ def test_buy_lock_busy_no_debit(mock_bot, isolated_state, monkeypatch):
         shop, "update_user_balance",
         lambda *a: (_ for _ in ()).throw(AssertionError("debit must not run")),
     )
-    shop.handle_buy_with_wallet(_call("buywallet_starter_1", message_id=601))
+    shop.handle_buy_confirm(_call("buyok_starter_1", message_id=601))
     assert mock_bot.calls["answer_callback"]
     args, kwargs = mock_bot.calls["answer_callback"][-1]
     assert "လုပ်နေပါတယ်" in str(args) or "လုပ်နေပါတယ်" in str(kwargs)
@@ -169,7 +169,7 @@ def test_buy_lock_unreachable_kv_fails_closed(mock_bot, isolated_state, monkeypa
         shop, "update_user_balance",
         lambda *a: (_ for _ in ()).throw(AssertionError("debit must not run")),
     )
-    shop.handle_buy_with_wallet(_call("buywallet_starter_1", message_id=602))
+    shop.handle_buy_confirm(_call("buyok_starter_1", message_id=602))
     assert mock_bot.calls["answer_callback"]
     args, kwargs = mock_bot.calls["answer_callback"][-1]
     assert "ခဏမရပါ" in str(args) or "ခဏမရပါ" in str(kwargs)
@@ -181,7 +181,7 @@ def test_renew_lock_busy_no_debit(mock_bot, isolated_state, monkeypatch):
         shop, "update_user_balance",
         lambda *a: (_ for _ in ()).throw(AssertionError("debit must not run")),
     )
-    shop.handle_renew_choice(_call("renew_choice_ultimate_1_new", message_id=603))
+    shop.handle_renew_confirm(_call("renewok_ultimate_1_new", message_id=603))
     assert mock_bot.calls["answer_callback"]
 
 
@@ -195,7 +195,7 @@ def test_buy_lock_released_after_success(mock_bot, isolated_state, monkeypatch):
     monkeypatch.setattr(shop, "redis_delete", lambda k: del_calls.append(k))
     _stub_shop_buy(monkeypatch, mock_bot, events)
 
-    shop.handle_buy_with_wallet(_call("buywallet_starter_1", message_id=604))
+    shop.handle_buy_confirm(_call("buyok_starter_1", message_id=604))
 
     assert ("debit", UID, -1000) in events
     assert any("ဝယ်ယူမှု အောင်မြင်" in str(a) for a, _ in mock_bot.calls["edit_message_text"])
@@ -219,7 +219,7 @@ def test_admin_buy_skips_stock_lock(mock_bot, isolated_state, monkeypatch):
     monkeypatch.setattr(shop, "redis_delete", lambda k: None)
     _stub_shop_buy(monkeypatch, mock_bot, events)
 
-    shop.handle_buy_with_wallet(_call("buywallet_starter_1", chat_id=ADMIN, message_id=605))
+    shop.handle_buy_confirm(_call("buyok_starter_1", chat_id=ADMIN, message_id=605))
 
     assert not any(k.startswith("stock_lock:") for k in nx_calls)
     assert ("record_stock",) not in events  # admins neither check nor record
@@ -241,7 +241,7 @@ def test_buy_rejects_unknown_server(mock_bot, isolated_state, monkeypatch):
         shop, "update_user_balance",
         lambda *a: (_ for _ in ()).throw(AssertionError("debit must not run")),
     )
-    shop.handle_buy_with_wallet(_call("buywallet_starter_99", message_id=606))
+    shop.handle_buy_confirm(_call("buyok_starter_99", message_id=606))
     assert mock_bot.calls["answer_callback"]
     args, kwargs = mock_bot.calls["answer_callback"][-1]
     assert "Server မမှန်ကန်ပါ" in str(args) or "Server မမှန်ကန်ပါ" in str(kwargs)
@@ -253,7 +253,7 @@ def test_renew_rejects_unknown_server(mock_bot, isolated_state, monkeypatch):
         shop, "update_user_balance",
         lambda *a: (_ for _ in ()).throw(AssertionError("debit must not run")),
     )
-    shop.handle_renew_choice(_call("renew_choice_ultimate_99_new", message_id=607))
+    shop.handle_renew_confirm(_call("renewok_ultimate_99_new", message_id=607))
     assert mock_bot.calls["answer_callback"]
 
 

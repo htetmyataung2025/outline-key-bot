@@ -249,8 +249,121 @@ def send_plan_purchase(chat_id, plan_code):
     bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
 
 
+
+# ── Buy/Renew confirm step (owner 2026-12-24) ───────────────────────
+# Tapping a buy/renew button no longer debits immediately. It shows a
+# confirm screen (plan/GB/price/server, new vs renew); only the
+# ✅ confirm button runs the original debit flow, which re-validates
+# balance, server On/Off, maintenance, stock and renew ownership.
+
+def _confirm_screen(call, *, plan_code, server_num, choice_val=None):
+    """Show confirm screen. choice_val None = new key via buywallet_;
+    otherwise renew_choice_ value ('new' or key id). Returns True if shown."""
+    touch_user(getattr(call, "from_user", None))
+    chat_id = call.message.chat.id
+    plan = PLANS.get(plan_code)
+    if not plan:
+        bot.answer_callback_query(call.id, "❌ Plan မတွေ့ပါ။", show_alert=True)
+        return False
+    if _maintenance_block(call):
+        return False
+    if not _is_valid_buy_server(server_num, plan):
+        bot.answer_callback_query(call.id, "❌ Server မမှန်ကန်ပါ။ Plan များမှ ပြန်ရွေးပေးပါ။", show_alert=True)
+        return False
+    is_renewal = choice_val is not None and choice_val != "new"
+    if is_renewal:
+        if not is_renewable_plan(plan_code, plan):
+            bot.answer_callback_query(call.id, "❌ ဒီ Plan ကို သက်တမ်းတိုး၍ မရပါ။", show_alert=True)
+            return False
+        owned = get_user_plan_keys(chat_id, server_num, plan_code, plan)
+        if str(choice_val) not in [str(k.get("id")) for k in owned]:
+            bot.answer_callback_query(call.id, "❌ သက်တမ်းတိုးမည့် Key မတွေ့ပါ (သက်တမ်းကုန်သွားပြီ ဖြစ်နိုင်ပါသည်)။ Key အသစ် ဝယ်ပေးပါ။", show_alert=True)
+            return False
+    amount = plan["price"]
+    is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    if is_admin:
+        balance_disp = "♾️"
+    elif is_renewal:
+        main_bal, _, _ = get_user_balance_breakdown(chat_id)
+        balance_disp = f"{main_bal:,} MMK (Main Wallet)"
+        if main_bal < amount:
+            bot.answer_callback_query(call.id, "❌ Renew အတွက် လက်ကျန်ငွေ မလုံလောက်ပါ။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။", show_alert=True)
+            return False
+    else:
+        balance = get_user_balance(chat_id)
+        balance_disp = f"{balance:,} MMK"
+        if balance < amount:
+            bot.answer_callback_query(call.id, "❌ လက်ကျန်ငွေ မလုံလောက်ပါ။ ကျေးဇူးပြု၍ ငွေအရင်ဖြည့်ပေးပါ။", show_alert=True)
+            return False
+    bot.answer_callback_query(call.id)
+    if choice_val is None:
+        confirm_data = f"buyok_{plan_code}_{server_num}"
+    else:
+        confirm_data = f"renewok_{plan_code}_{server_num}_{choice_val}"
+    markup = InlineKeyboardMarkup()
+    markup.row(InlineKeyboardButton("✅ အတည်ပြုမည်", callback_data=confirm_data))
+    markup.row(InlineKeyboardButton("❌ မလုပ်ပါ", callback_data="buycancel"))
+    server_disp = "Admin မှ ပြင်ဆင်ပေးမည်" if plan.get("manual") else get_server_label(server_num)
+    text = (
+        f"{'♻️ <b>Renew အတည်ပြုရန်</b>' if is_renewal else '🔑 <b>Key အသစ် ဝယ်ယူမှု အတည်ပြုရန်</b>'}\n\n"
+        f"🏷️ <b>အမျိုးအစား:</b> {'♻️ Renew' if is_renewal else '🔑 New Key'}\n\n"
+        f"🛍️ <b>Plan:</b> {plan['name']}\n\n"
+        f"🗃️ <b>Data:</b> {plan['data']} ( ၁လစာ )\n\n"
+        f"📡 <b>Server:</b> {server_disp}\n\n"
+        f"💵 <b>ကျသင့်ငွေ:</b> {amount:,} MMK\n\n"
+        f"💳 <b>လက်ကျန်ငွေ:</b> {balance_disp}\n\n"
+        + ("💡 ကျန် GB + ရက် ဆက်ရပြီး 30 ရက် ထပ်တိုးပါမည်။ Bonus ငွေဖြင့် Renew လုပ်၍ မရပါ။\n\n" if is_renewal else "")
+        + "👇 သေချာပါက <b>✅ အတည်ပြုမည်</b> ကို နှိပ်ပါ။ အတည်ပြုမှ Wallet မှ ငွေဖြတ်ပါမည်။"
+    )
+    try:
+        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=markup)
+    except Exception:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
+    return True
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "buycancel")
+def handle_buy_cancel(call):
+    bot.answer_callback_query(call.id, "❌ မလုပ်တော့ပါ။ ငွေမဖြတ်ထားပါ။")
+    chat_id = call.message.chat.id
+    text = "❌ <b>ဝယ်ယူမှု မလုပ်တော့ပါ။</b>\n\nWallet မှ ငွေ လုံးဝ မဖြတ်ထားပါခင်ဗျာ။"
+    try:
+        bot.edit_message_text(text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+    except Exception:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("renewok_"))
+def handle_renew_confirm(call):
+    """Confirmed renew/new from renew-choice: run original debit flow."""
+    parts = call.data.split("_")
+    if len(parts) != 4:
+        bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+        return
+    call.data = f"renew_choice_{parts[1]}_{parts[2]}_{parts[3]}"
+    _run_renew_choice(call)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("buyok_"))
+def handle_buy_confirm(call):
+    """Confirmed new-key buy: run original debit flow."""
+    parts = call.data.split("_")
+    if len(parts) != 3:
+        bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+        return
+    call.data = f"buywallet_{parts[1]}_{parts[2]}"
+    _run_buy_with_wallet(call)
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith("renew_choice_"))
 def handle_renew_choice(call):
+    parts = call.data.split("_")
+    if len(parts) != 5:
+        bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+        return
+    _confirm_screen(call, plan_code=parts[2], server_num=parts[3], choice_val=parts[4])
+
+
+def _run_renew_choice(call):
     """Renew entry point: per-user Redis buy lock (audit H1) held across
     balance-check → debit → key creation, so a double-tap / retry cannot
     debit twice. Fail closed when the lock service is unreachable in a
@@ -457,6 +570,14 @@ def _renew_choice_impl(call):
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("buywallet_"))
 def handle_buy_with_wallet(call):
+    parts = call.data.split("_")
+    if len(parts) != 3:
+        bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+        return
+    _confirm_screen(call, plan_code=parts[1], server_num=parts[2])
+
+
+def _run_buy_with_wallet(call):
     """Wallet-buy entry point: per-user Redis buy lock (audit H1), same
     contract as ``handle_renew_choice`` — held across balance-check →
     debit → key creation; the in-memory ``is_callback_processed`` guard
