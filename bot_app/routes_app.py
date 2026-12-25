@@ -37,6 +37,7 @@ import threading
 import time
 from datetime import datetime
 
+import requests
 from flask import Blueprint, Response, jsonify, request
 
 from bot_app.config import PLANS, TELEGRAM_TOKEN, payment_accounts
@@ -342,6 +343,123 @@ def list_payment_accounts():
     from bot_app.services.settings import get_system_settings
     resp = jsonify({"accounts": payment_accounts(),
                     "qr_image": get_system_settings().get("payment_qr", "")})
+    resp.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+    return resp, 200
+
+
+# --- app update check (backend-proxied GitHub release) ----------------------
+# The Android app must NOT call api.github.com directly: the app excludes
+# itself from its own VPN tunnel, so that call leaves via the customer's
+# Myanmar ISP, where api.github.com is slow/blocked and the unauthenticated
+# 60 req/hour/IP GitHub limit is shared across CGNAT users. The backend
+# (Vercel) is reachable direct, so it fetches the latest release once and
+# serves it cached; every installed app then shares one upstream call.
+_GITHUB_LATEST_RELEASE_URL = (
+    "https://api.github.com/repos/htetmyataung2025/outline-key-bot"
+    "/releases/latest"
+)
+_UPDATE_CACHE_TTL_S = 300
+_update_cache_lock = threading.Lock()
+_update_cache: dict = {"payload": None, "fetched_at": 0.0}
+
+
+def _parse_latest_release(root) -> dict | None:
+    """Normalise a GitHub latest-release payload, or None if unusable."""
+    if not isinstance(root, dict) or root.get("draft") or root.get("prerelease"):
+        return None
+    tag = str(root.get("tag_name") or "").strip()
+    match = re.fullmatch(r"v(\d+\.\d+\.\d+)", tag)
+    if not match:
+        return None
+    version = match.group(1)
+    notes = str(root.get("body") or "").strip()
+    if not notes or notes.lower() == "null":
+        notes = "Bug fixes and performance improvements."
+    html_url = str(root.get("html_url") or "").strip()
+    expected_apk = f"HE-VPN-v{version}.apk"
+    apk_url, apk_size, is_direct = "", 0, False
+    for asset in root.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").strip()
+        url = str(asset.get("browser_download_url") or "").strip()
+        try:
+            size = int(asset.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        trusted = url.startswith((
+            "https://github.com/",
+            "https://objects.githubusercontent.com/",
+            "https://release-assets.githubusercontent.com/",
+        ))
+        if name == expected_apk and trusted and size > 0:
+            apk_url, apk_size, is_direct = url, size, True
+            break
+    if not apk_url:
+        apk_url = html_url
+    if not apk_url:
+        return None
+    return {
+        "version": version,
+        "tag_name": tag,
+        "release_notes": notes,
+        "notes": notes,
+        "apk_url": apk_url,
+        "apk_name": expected_apk if is_direct else "",
+        "apk_size_bytes": apk_size,
+        "is_direct_apk": is_direct,
+        "html_url": html_url,
+        "published_at": str(root.get("published_at") or ""),
+    }
+
+
+def _fetch_latest_release() -> dict | None:
+    """Latest release payload, cached 5 min; stale cache on upstream error."""
+    now = time.time()
+    with _update_cache_lock:
+        cached = _update_cache["payload"]
+        if cached and now - _update_cache["fetched_at"] < _UPDATE_CACHE_TTL_S:
+            return cached
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "H&E-VPN-Backend",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        resp = requests.get(_GITHUB_LATEST_RELEASE_URL, headers=headers,
+                            timeout=8)
+        payload = (_parse_latest_release(resp.json())
+                   if resp.status_code == 200 else None)
+    except Exception:
+        payload = None
+    with _update_cache_lock:
+        if payload:
+            _update_cache["payload"] = payload
+            _update_cache["fetched_at"] = time.time()
+            return payload
+        # Upstream failed: serve the last good payload rather than erroring
+        # every customer's update check; only a cold cache returns None.
+        return _update_cache["payload"]
+
+
+@app_bp.route("/update", methods=["GET"])
+def app_update():
+    """Latest Android release for the app's update check/popup.
+
+    No auth (public release info). The app calls this instead of GitHub
+    directly — see the note above. CDN-cached like /plans.
+    """
+    if _rate_limited(_client_bucket("update"), PLANS_RATE_LIMIT):
+        return _rate_limit_response()
+    payload = _fetch_latest_release()
+    if not payload:
+        return jsonify({
+            "error": "update_unavailable",
+            "message": "Could not check for updates right now.",
+        }), 502
+    resp = jsonify(payload)
     resp.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
     return resp, 200
 
