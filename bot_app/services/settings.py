@@ -41,6 +41,7 @@ def _get_default_settings() -> dict:
     if _FALLBACK_SETTINGS is not None:
         return dict(_FALLBACK_SETTINGS)
 
+    from bot_app.services.app_content import normalize_app_content
     from bot_app.config import (
         OCR_API_KEY,
         OUTLINE_API_URL_1,
@@ -83,6 +84,7 @@ def _get_default_settings() -> dict:
         # max(existing env server ids) + 1.
         "next_server_id": max([s["id"] for s in servers], default=0) + 1,
         "maintenance_mode": False,
+        "app_content": normalize_app_content(None),
         "maintenance_message": "🔧 ခဏတာ ပြင်ဆင်နေပါတယ် — မကြာခင် ပြန်ဝယ်လို့ရပါမယ်။",
         "vps_costs": [],
         "payment_qr": "",
@@ -210,6 +212,7 @@ def get_system_settings(force_refresh: bool = False) -> dict:
             "payment_qr": settings_map.get("payment_qr", defaults["payment_qr"]),
             "vps_costs": settings_map.get("vps_costs", defaults["vps_costs"]),
             "maintenance_message": settings_map.get("maintenance_message", defaults["maintenance_message"]),
+            "app_content": settings_map.get("app_content", defaults["app_content"]),
         }
         return _remember_good(merged)
     # rows == []: genuinely empty table — seed initial defaults so the
@@ -249,6 +252,9 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     vps_costs = new_settings.get("vps_costs", current.get("vps_costs", []))
     payment_qr = str(new_settings.get("payment_qr", current.get("payment_qr", "")) or "")
     server_alert_enabled = bool(new_settings.get("server_alert_enabled", current.get("server_alert_enabled", True)))
+    from bot_app.services.app_content import normalize_app_content
+    _raw_content = new_settings.get("app_content", current.get("app_content"))
+    app_content = normalize_app_content(_raw_content if isinstance(_raw_content, dict) else current.get("app_content"))
 
     payload_rows = [
         {"key": "servers", "value": servers, "updated_at": now_str, "updated_by": str(updated_by)},
@@ -264,6 +270,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         {"key": "vps_costs", "value": vps_costs, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "payment_qr", "value": payment_qr, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "server_alert_enabled", "value": server_alert_enabled, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "app_content", "value": app_content, "updated_at": now_str, "updated_by": str(updated_by)},
     ]
 
     global _FALLBACK_SETTINGS
@@ -281,6 +288,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         "vps_costs": vps_costs,
         "payment_qr": payment_qr,
         "server_alert_enabled": server_alert_enabled,
+        "app_content": app_content,
     }
 
     if is_supabase_configured():

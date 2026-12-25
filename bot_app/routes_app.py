@@ -347,6 +347,42 @@ def list_payment_accounts():
     return resp, 200
 
 
+@app_bp.route("/content", methods=["GET"])
+def app_content():
+    """Owner-editable About / Guide / Announcement / Maintenance texts.
+
+    No auth (same public shop info as /plans). Source: Control Center
+    ``app_content`` setting merged over the app's built-in texts, so
+    the response is never empty and blank fields keep built-in wording.
+    Maintenance state rides along so the app can show it on Home
+    without waiting for a blocked purchase. Plain text only — there
+    are deliberately no promo/price/link/image fields.
+    """
+    if _rate_limited(_client_bucket("content"), PLANS_RATE_LIMIT):
+        return _rate_limit_response()
+    from bot_app.services.app_content import normalize_app_content
+    from bot_app.services.settings import get_system_settings
+    try:
+        settings = get_system_settings()
+    except Exception:
+        settings = {}
+    payload = normalize_app_content(settings.get("app_content"))
+    maint_enabled = bool(settings.get("maintenance_mode"))
+    if settings.get("_settings_error") and not settings.get("_settings_stale"):
+        # Fail closed like maintenance_status(): a settings outage must
+        # not silently present sales as open.
+        maint_enabled = True
+    payload["maintenance"] = {
+        "enabled": maint_enabled,
+        "message_my": str(settings.get("maintenance_message") or
+                          "🔧 ခဏတာ ပြင်ဆင်နေပါတယ် — မကြာခင် ပြန်ဝယ်လို့ရပါမယ်။"),
+        "message_en": payload["maintenance"]["message_en"],
+    }
+    resp = jsonify(payload)
+    resp.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+    return resp, 200
+
+
 # --- app update check (backend-proxied GitHub release) ----------------------
 # The Android app must NOT call api.github.com directly: the app excludes
 # itself from its own VPN tunnel, so that call leaves via the customer's

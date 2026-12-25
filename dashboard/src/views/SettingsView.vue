@@ -57,6 +57,57 @@ interface PlanConfig {
   manual?: boolean
 }
 
+interface AppContent {
+  about: {
+    title_my: string; title_en: string; body_my: string; body_en: string
+    features: { icon: string; text_my: string; text_en: string }[]
+    footer_my: string; footer_en: string
+  }
+  guide: {
+    title_my: string; title_en: string
+    steps: { title_my: string; body_my: string; title_en: string; body_en: string }[]
+  }
+  announcement: {
+    id: string; enabled: boolean
+    title_my: string; body_my: string; title_en: string; body_en: string
+  }
+  maintenance: { message_en: string }
+}
+
+const EMPTY_CONTENT: AppContent = {
+  about: { title_my: '', title_en: '', body_my: '', body_en: '', features: [], footer_my: '', footer_en: '' },
+  guide: { title_my: '', title_en: '', steps: [] },
+  announcement: { id: '', enabled: false, title_my: '', body_my: '', title_en: '', body_en: '' },
+  maintenance: { message_en: '' },
+}
+
+// Backend always returns the full shape (built-in defaults merged in);
+// this only guards against a partial/legacy payload.
+function normalizeContent(raw: any): AppContent {
+  const c = raw && typeof raw === 'object' ? raw : {}
+  const about = c.about || {}
+  const guide = c.guide || {}
+  const ann = c.announcement || {}
+  return {
+    about: {
+      title_my: about.title_my || '', title_en: about.title_en || '',
+      body_my: about.body_my || '', body_en: about.body_en || '',
+      features: Array.isArray(about.features) ? about.features : [],
+      footer_my: about.footer_my || '', footer_en: about.footer_en || '',
+    },
+    guide: {
+      title_my: guide.title_my || '', title_en: guide.title_en || '',
+      steps: Array.isArray(guide.steps) ? guide.steps : [],
+    },
+    announcement: {
+      id: ann.id || '', enabled: !!ann.enabled,
+      title_my: ann.title_my || '', body_my: ann.body_my || '',
+      title_en: ann.title_en || '', body_en: ann.body_en || '',
+    },
+    maintenance: { message_en: c.maintenance?.message_en || '' },
+  }
+}
+
 interface PointsConfig {
   enabled: boolean
   claim_cooldown_h: number
@@ -105,6 +156,9 @@ const form = ref<{
   ocr_api_key: string
   plans: Record<string, PlanConfig>
   points: PointsConfig
+  maintenance_mode: boolean
+  maintenance_message: string
+  app_content: AppContent
 }>({
   servers: [],
   next_server_id: 1,
@@ -113,6 +167,9 @@ const form = ref<{
   ocr_api_key: '',
   plans: {},
   points: { ...DEFAULT_POINTS },
+  maintenance_mode: false,
+  maintenance_message: '',
+  app_content: JSON.parse(JSON.stringify(EMPTY_CONTENT)),
 })
 
 const originalSettings = ref<string>('')
@@ -208,6 +265,9 @@ async function loadData() {
       ocr_api_key: data.ocr_api_key || '',
       plans: data.plans || {},
       points: normalizePoints(data.points),
+      maintenance_mode: !!data.maintenance_mode,
+      maintenance_message: data.maintenance_message || '',
+      app_content: normalizeContent(data.app_content),
     }
     originalSettings.value = JSON.stringify(form.value)
   } catch (err: any) {
@@ -229,6 +289,9 @@ async function handleSave() {
       ocr_api_key: form.value.ocr_api_key.trim(),
       plans: form.value.plans,
       points: sanitizePoints(form.value.points),
+      maintenance_mode: form.value.maintenance_mode,
+      maintenance_message: form.value.maintenance_message.trim(),
+      app_content: form.value.app_content,
     })
 
     if (res.success && res.settings) {
@@ -240,6 +303,9 @@ async function handleSave() {
         ocr_api_key: res.settings.ocr_api_key || '',
         plans: res.settings.plans || {},
         points: normalizePoints(res.settings.points),
+        maintenance_mode: !!res.settings.maintenance_mode,
+        maintenance_message: res.settings.maintenance_message || '',
+        app_content: normalizeContent(res.settings.app_content),
       }
       originalSettings.value = JSON.stringify(form.value)
       triggerHapticNotification('success')
@@ -372,6 +438,25 @@ function rowChancePct(weight: number): string {
   const total = totalWeight()
   if (total <= 0) return '0%'
   return `${((Number(weight) / total) * 100).toFixed(1)}%`
+}
+
+// App Content (About / Guide / Announcement / Maintenance message)
+function addFeature() {
+  form.value.app_content.about.features.push({ icon: '✨', text_my: '', text_en: '' })
+}
+function removeFeature(index: number) {
+  form.value.app_content.about.features.splice(index, 1)
+}
+function addStep() {
+  form.value.app_content.guide.steps.push({ title_my: '', body_my: '', title_en: '', body_en: '' })
+}
+function removeStep(index: number) {
+  form.value.app_content.guide.steps.splice(index, 1)
+}
+// Fresh id => customers who dismissed the previous announcement see this one.
+function newAnnouncementId() {
+  form.value.app_content.announcement.id = `ann-${Date.now().toString(36)}`
+  message.info('Announcement ID အသစ် ပေးပြီးပြီ — Save လုပ်မှ အတည်ဖြစ်မယ်။')
 }
 
 onMounted(() => {
@@ -843,6 +928,174 @@ onMounted(() => {
                   </NButton>
                 </NCard>
               </div>
+            </div>
+          </NTabPane>
+          <!-- TAB 6: APP CONTENT -->
+          <NTabPane name="app_content" tab="📱 App Content">
+            <div class="tab-content">
+              <div class="section-desc-row">
+                <span>App ထဲက About / How to Use / Announcement / Maintenance စာသားတွေ — ပြင်ပြီး Save လုပ်ရင် App update မလိုဘဲ ပေါ်လာမယ်။ အလွတ်ထားရင် App ထဲက မူလစာသား ပြန်ပေါ်မယ်။</span>
+              </div>
+
+              <!-- Announcement (plain information only, no promo) -->
+              <NCard size="small" class="settings-card content-card">
+                <div class="content-card-head">
+                  <span class="content-card-title">📢 Announcement</span>
+                  <div class="switch-toggle-wrap">
+                    <span class="switch-status-label" :class="{ 'is-manual': form.app_content.announcement.enabled }">
+                      {{ form.app_content.announcement.enabled ? 'On' : 'Off' }}
+                    </span>
+                    <NSwitch v-model:value="form.app_content.announcement.enabled" size="small" />
+                  </div>
+                </div>
+                <div class="content-grid">
+                  <div class="field-col">
+                    <label class="field-label">ခေါင်းစဉ် (မြန်မာ)</label>
+                    <NInput v-model:value="form.app_content.announcement.title_my" size="small" placeholder="သတင်းခေါင်းစဉ်" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Title (English)</label>
+                    <NInput v-model:value="form.app_content.announcement.title_en" size="small" placeholder="Announcement title" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">အကြောင်းအရာ (မြန်မာ)</label>
+                    <NInput v-model:value="form.app_content.announcement.body_my" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Body (English)</label>
+                    <NInput v-model:value="form.app_content.announcement.body_en" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+                  </div>
+                </div>
+                <div class="content-actions">
+                  <span class="item-hint">ID: {{ form.app_content.announcement.id || '(auto)' }} — စာသားပြောင်းရင် အသစ်အဖြစ် ပြန်ပေါ်မယ်</span>
+                  <NButton size="tiny" secondary @click="newAnnouncementId">ID အသစ်ပေး</NButton>
+                </div>
+              </NCard>
+
+              <!-- Maintenance -->
+              <NCard size="small" class="settings-card content-card">
+                <div class="content-card-head">
+                  <span class="content-card-title">🔧 Maintenance</span>
+                  <div class="switch-toggle-wrap">
+                    <span class="switch-status-label" :class="{ 'is-manual': form.maintenance_mode }">
+                      {{ form.maintenance_mode ? 'ON — ဝယ်မရ' : 'OFF' }}
+                    </span>
+                    <NSwitch v-model:value="form.maintenance_mode" size="small" />
+                  </div>
+                </div>
+                <span class="item-hint">ON ထားရင် Customer ဝယ်/Renew လုပ်မရဘူး (Admin ရတယ်)။ အောက်ကစာသားက Bot / App / Mini App အကုန်လုံးမှာ ပြမယ်။</span>
+                <div class="content-grid">
+                  <div class="field-col">
+                    <label class="field-label">Maintenance စာသား (မြန်မာ)</label>
+                    <NInput v-model:value="form.maintenance_message" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Maintenance message (English)</label>
+                    <NInput v-model:value="form.app_content.maintenance.message_en" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
+                  </div>
+                </div>
+              </NCard>
+
+              <!-- About -->
+              <NCard size="small" class="settings-card content-card">
+                <div class="content-card-head">
+                  <span class="content-card-title">ℹ️ About H&amp;E VPN</span>
+                </div>
+                <div class="content-grid">
+                  <div class="field-col">
+                    <label class="field-label">ခေါင်းစဉ် (မြန်မာ)</label>
+                    <NInput v-model:value="form.app_content.about.title_my" size="small" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Title (English)</label>
+                    <NInput v-model:value="form.app_content.about.title_en" size="small" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">အကြောင်းအရာ (မြန်မာ)</label>
+                    <NInput v-model:value="form.app_content.about.body_my" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Body (English)</label>
+                    <NInput v-model:value="form.app_content.about.body_en" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+                  </div>
+                </div>
+                <div class="content-subhead">
+                  <span>Feature rows</span>
+                  <NButton size="tiny" type="primary" dashed @click="addFeature">
+                    <template #icon><AddOutline /></template>
+                    Add Row
+                  </NButton>
+                </div>
+                <div v-for="(feature, idx) in form.app_content.about.features" :key="idx" class="content-row-card">
+                  <div class="content-row-head">
+                    <NInput v-model:value="feature.icon" size="small" class="content-icon-input" placeholder="✨" />
+                    <NButton quaternary circle size="tiny" type="error" @click="removeFeature(idx)">
+                      <template #icon><TrashOutline /></template>
+                    </NButton>
+                  </div>
+                  <div class="content-grid">
+                    <NInput v-model:value="feature.text_my" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" placeholder="မြန်မာ" />
+                    <NInput v-model:value="feature.text_en" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" placeholder="English" />
+                  </div>
+                </div>
+                <div class="content-grid">
+                  <div class="field-col">
+                    <label class="field-label">Footer (မြန်မာ)</label>
+                    <NInput v-model:value="form.app_content.about.footer_my" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Footer (English)</label>
+                    <NInput v-model:value="form.app_content.about.footer_en" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
+                  </div>
+                </div>
+              </NCard>
+
+              <!-- Guide -->
+              <NCard size="small" class="settings-card content-card">
+                <div class="content-card-head">
+                  <span class="content-card-title">📖 How to Use (Guide)</span>
+                  <NButton size="tiny" type="primary" dashed @click="addStep">
+                    <template #icon><AddOutline /></template>
+                    Add Step
+                  </NButton>
+                </div>
+                <div class="content-grid">
+                  <div class="field-col">
+                    <label class="field-label">ခေါင်းစဉ် (မြန်မာ)</label>
+                    <NInput v-model:value="form.app_content.guide.title_my" size="small" />
+                  </div>
+                  <div class="field-col">
+                    <label class="field-label">Title (English)</label>
+                    <NInput v-model:value="form.app_content.guide.title_en" size="small" />
+                  </div>
+                </div>
+                <div v-for="(step, idx) in form.app_content.guide.steps" :key="idx" class="content-row-card">
+                  <div class="content-row-head">
+                    <span class="content-step-num">{{ idx + 1 }}</span>
+                    <NButton quaternary circle size="tiny" type="error" @click="removeStep(idx)">
+                      <template #icon><TrashOutline /></template>
+                    </NButton>
+                  </div>
+                  <div class="content-grid">
+                    <div class="field-col">
+                      <label class="field-label">အဆင့်ခေါင်းစဉ် (မြန်မာ)</label>
+                      <NInput v-model:value="step.title_my" size="small" />
+                    </div>
+                    <div class="field-col">
+                      <label class="field-label">Step title (English)</label>
+                      <NInput v-model:value="step.title_en" size="small" />
+                    </div>
+                    <div class="field-col">
+                      <label class="field-label">အကြောင်းအရာ (မြန်မာ)</label>
+                      <NInput v-model:value="step.body_my" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+                    </div>
+                    <div class="field-col">
+                      <label class="field-label">Body (English)</label>
+                      <NInput v-model:value="step.body_en" size="small" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+                    </div>
+                  </div>
+                </div>
+              </NCard>
             </div>
           </NTabPane>
         </NTabs>
@@ -1340,5 +1593,41 @@ onMounted(() => {
   background: linear-gradient(155deg, rgba(124, 58, 237, 0.07), var(--surface) 45%, rgba(16, 185, 129, 0.05));
   border-color: rgba(167, 139, 250, 0.15);
   border-radius: 16px;
+}
+
+/* App Content */
+.content-card { border-radius: 14px; }
+.content-card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
+}
+.content-card-title { font-size: 15px; font-weight: 700; color: var(--text-1); }
+.content-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px;
+}
+@media (max-width: 767px) {
+  .content-grid { grid-template-columns: 1fr; }
+}
+.content-actions {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-top: 12px;
+}
+.content-subhead {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 16px; font-size: 13px; font-weight: 600; color: var(--text-2);
+}
+.content-row-card {
+  margin-top: 10px; padding: 12px; border-radius: 12px;
+  border: 1px solid var(--border);
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.10), rgba(14, 165, 233, 0.06));
+}
+.content-row-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.content-icon-input { width: 64px; text-align: center; }
+.content-step-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 8px; font-size: 12px; font-weight: 700;
+  background: rgba(124, 58, 237, 0.25); color: var(--text-1);
 }
 </style>
