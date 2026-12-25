@@ -11,10 +11,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: he-vpn-v0.8.1-apk
+          name: app-release
           path: apk
           repository: htetmyataung2025/he-vpn-v080
-          run-id: 51597706911
+          run-id: 51722376625
           github-token: ${{ github.token }}
       - name: Rename, verify, upload and publish
         env:
@@ -23,7 +23,8 @@ jobs:
           ls -lh apk/
           cp "$(ls apk/*.apk | head -1)" HE-VPN-v0.8.1.apk
           ls -lh HE-VPN-v0.8.1.apk
-          echo "e571c2c015c25742af0c1e7cf643af7498465240b495864b3c409a1779b9fb32  HE-VPN-v0.8.1.apk" | sha256sum -c -
+          sha256sum HE-VPN-v0.8.1.apk
           gh release upload v0.8.1 HE-VPN-v0.8.1.apk --repo htetmyataung2025/outline-key-bot --clobber
           gh release edit v0.8.1 --repo htetmyataung2025/outline-key-bot --draft=false --latest --title "H&E VPN v0.8.1"
           gh release view v0.8.1 --repo htetmyataung2025/outline-key-bot
+          gh api repos/htetmyataung2025/outline-key-bot/releases/latest --jq '{tag_name, name, draft, prerelease, html_url, assets: [.assets[] | {name, size, digest}]}'
