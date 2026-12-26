@@ -1,6 +1,7 @@
 """Slips storage and payment verification queue service."""
 
 import hashlib
+import logging
 import json
 import os
 import time
@@ -15,6 +16,8 @@ from bot_app.services.billing import update_user_balance
 from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
     redis_delete_if_value, redis_get, redis_set, redis_set_nx)
 from bot_app.storage.paths import AUDIT_LOGS_FILE, SLIPS_FILE
+
+logger = logging.getLogger(__name__)
 
 
 def load_all_slips() -> dict:
@@ -376,7 +379,8 @@ def _record_slip_locked(
         # Telegram notifications sent to admin chats for this slip
         # ([{"chat_id": ..., "message_id": ...}]) plus the original caption,
         # so a dashboard-side review can edit those messages too.
-        "admin_messages": admin_messages or [],
+        "admin_messages": _merge_admin_messages(
+            (existing or {}).get("admin_messages"), admin_messages),
         "admin_caption": admin_caption,
         "tx_duplicate": tx_duplicate_of is not None,
         "image_hash": (image_hash or "").strip(),
@@ -524,34 +528,83 @@ def record_audit_log(admin_id: str | int, action: str, target_type: str, target_
         pass
 
 
-def _sync_admin_messages(slip: dict, badge: str):
-    """Append a verdict badge to the admin Telegram notifications and drop
-    the Approve button, so a dashboard-side review is reflected in Telegram.
+def _merge_admin_messages(old, new):
+    merged, seen = [], set()
+    for entry in list(old or []) + list(new or []):
+        if not isinstance(entry, dict):
+            continue
+        key = (str(entry.get("chat_id")), str(entry.get("message_id")))
+        if key in seen or entry.get("message_id") is None:
+            continue
+        seen.add(key); merged.append(entry)
+    return merged
 
-    Best-effort: messages may have been deleted or the bot removed from the
-    chat, and slips recorded before this feature carry no message ids.
-    """
-    caption = slip.get("admin_caption") or ""
-    for entry in slip.get("admin_messages") or []:
+
+def _edit_admin_message(entry, caption, badge, slip_id="", reply_markup=None):
+    """Edit one admin alert; log failures and always try removing buttons."""
+    text = f"{caption}\n\n{badge}" if caption and badge else (caption or badge)
+    chat_id, message_id = entry.get("chat_id"), entry.get("message_id")
+    try:
+        bot.edit_message_caption(chat_id=chat_id, message_id=message_id,
+            caption=text, parse_mode="HTML", reply_markup=reply_markup)
+        return True
+    except Exception as exc:
+        logger.warning("slip admin caption edit failed slip=%s chat=%s message=%s error=%r",
+                       slip_id, chat_id, message_id, exc)
+    try:
+        bot.edit_message_text(chat_id=chat_id, message_id=message_id,
+            text=text, parse_mode="HTML", reply_markup=reply_markup)
+        return True
+    except Exception as exc:
+        logger.warning("slip admin text edit failed slip=%s chat=%s message=%s error=%r",
+                       slip_id, chat_id, message_id, exc)
+    if reply_markup is None:
         try:
-            bot.edit_message_caption(
-                chat_id=entry["chat_id"],
-                message_id=entry["message_id"],
-                caption=f"{caption}\n\n{badge}" if caption else badge,
-                parse_mode="HTML",
-                reply_markup=None,
-            )
-        except Exception:
-            try:
-                bot.edit_message_text(
-                    chat_id=entry["chat_id"],
-                    message_id=entry["message_id"],
-                    text=f"{caption}\n\n{badge}" if caption else badge,
-                    parse_mode="HTML",
-                    reply_markup=None,
-                )
-            except Exception:
-                pass
+            bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id,
+                                          reply_markup=None)
+            return True
+        except Exception as exc:
+            logger.warning("slip admin markup removal failed slip=%s chat=%s message=%s error=%r",
+                           slip_id, chat_id, message_id, exc)
+    return False
+
+
+def retire_admin_alerts(admin_messages, caption, badge, slip_id=""):
+    """Neutralise just-sent alerts that record_slip did not attach to a slip
+    (duplicate race / already-decided), so no stale Approve button remains."""
+    for entry in admin_messages or []:
+        _edit_admin_message(entry, entry.get("caption") or caption, badge,
+                            slip_id=slip_id, reply_markup=None)
+
+
+def rewrite_admin_alerts(admin_messages, caption, reply_markup, slip_id=""):
+    for entry in admin_messages or []:
+        _edit_admin_message(entry, caption, "", slip_id=slip_id,
+                            reply_markup=reply_markup)
+
+
+def update_slip_admin_alert(slip_id, admin_messages, admin_caption):
+    """Persist corrected alert ids/caption after a slip-id collision rename."""
+    with _slips_blob_lock():
+        slips = load_all_slips(); slip = slips.get(str(slip_id))
+        if not slip:
+            logger.warning("slip admin alert update missing slip=%s", slip_id)
+            return False
+        slip["admin_messages"] = _merge_admin_messages(
+            slip.get("admin_messages"), admin_messages)
+        slip["admin_caption"] = admin_caption
+        return save_all_slips(slips)
+
+
+def _sync_admin_messages(slip: dict, badge: str):
+    """Append verdict badge and drop buttons on every stored admin alert."""
+    caption = slip.get("admin_caption") or ""
+    messages = slip.get("admin_messages") or []
+    if not messages:
+        logger.warning("slip admin sync has no stored messages slip=%s", slip.get("id"))
+    for entry in messages:
+        _edit_admin_message(entry, entry.get("caption") or caption, badge,
+                            slip_id=slip.get("id", ""), reply_markup=None)
 
 
 def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", reason: str = "") -> dict:

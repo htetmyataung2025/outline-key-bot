@@ -75,7 +75,8 @@ from bot_app.services.profiles import load_all_profiles
 from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_from_bytes, resolve_slip_amount
 from bot_app.services.slips import (
     DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
-    slip_image_hash,
+    retire_admin_alerts, rewrite_admin_alerts, slip_image_hash,
+    update_slip_admin_alert,
 )
 from bot_app.timeutil import myanmar_now
 
@@ -1311,7 +1312,30 @@ def upload_topup_slip():
         image_hash=image_hash,
     )
 
+    if slip_record.get("slip_id_changed"):
+        corrected_id = str(slip_record.get("id"))
+        corrected_caption = admin_alert_text.replace(
+            slip_id, corrected_id)
+        corrected_markup = InlineKeyboardMarkup()
+        corrected_markup.add(InlineKeyboardButton(
+            f"✅ Approve (+{amount:,} MMK)",
+            callback_data=f"approve_topup_{uid}_{amount}_{corrected_id}"))
+        corrected_markup.add(InlineKeyboardButton(
+            "❌ Reject", callback_data=f"reject_topup_{corrected_id}"))
+        rewrite_admin_alerts(admin_messages, corrected_caption,
+                             corrected_markup, slip_id=corrected_id)
+        update_slip_admin_alert(corrected_id, admin_messages, corrected_caption)
+        admin_alert_text = corrected_caption
+        slip_id = corrected_id
+    if slip_record.get("duplicate_of_existing"):
+        retire_admin_alerts(admin_messages, admin_alert_text,
+            "⚠️ <b>ALREADY PROCESSED — ဤ Alert ကို မသုံးပါနှင့်။</b>", slip_id=slip_id)
+        return jsonify({"success": False, "error": "duplicate_of_existing",
+            "message": DUPLICATE_PENDING_MESSAGE, "slip_id": slip_record.get("id"),
+            "status": slip_record.get("status"), "amount": slip_record.get("amount")}), 400
     if slip_record.get("duplicate_pending"):
+        retire_admin_alerts(admin_messages, admin_alert_text,
+            "⚠️ <b>DUPLICATE — မူရင်း Slip ကို စစ်ဆေးနေပါသည်။ ဤ Alert ကို မသုံးပါနှင့်။</b>", slip_id=slip_id)
         # Bot Update #33 race backstop: another intake recorded the
         # same customer's slip between the guard check and this record.
         return jsonify({

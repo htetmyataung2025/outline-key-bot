@@ -13,7 +13,8 @@ from bot_app.services.orders import save_user_id
 from bot_app.services.profiles import touch_user
 from bot_app.services.slips import (
     find_pending_duplicate, get_slip_by_id, load_all_slips, record_slip, review_slip,
-    slip_image_hash,
+    retire_admin_alerts, rewrite_admin_alerts, slip_image_hash,
+    update_slip_admin_alert,
 )
 from bot_app.services.states import (
     get_broadcast_state, get_slip_gate_state,
@@ -332,7 +333,24 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         unverified_photo=unverified,
         image_hash=image_hash,
     )
+    if recorded.get("slip_id_changed"):
+        corrected_id = str(recorded.get("id"))
+        corrected_caption = admin_alert_text.replace(
+            topup_id, corrected_id)
+        corrected_markup = InlineKeyboardMarkup()
+        corrected_markup.add(InlineKeyboardButton(
+            f"✅ Approve (+{topup_amt:,} MMK)",
+            callback_data=f"approve_topup_{chat_id}_{topup_amt}_{corrected_id}"))
+        corrected_markup.add(InlineKeyboardButton(
+            "❌ Reject", callback_data=f"reject_topup_{corrected_id}"))
+        rewrite_admin_alerts(admin_messages, corrected_caption,
+                             corrected_markup, slip_id=corrected_id)
+        update_slip_admin_alert(corrected_id, admin_messages, corrected_caption)
+        admin_alert_text = corrected_caption
+        topup_id = corrected_id
     if recorded.get("duplicate_pending"):
+        retire_admin_alerts(admin_messages, admin_alert_text,
+            "⚠️ <b>DUPLICATE — မူရင်း Slip ကို စစ်ဆေးနေပါသည်။ ဤ Alert ကို မသုံးပါနှင့်။</b>", slip_id=topup_id)
         # Bot Update #33 race backstop: another intake recorded the
         # same customer's slip between the guard check and this record.
         dup_msg = _duplicate_pending_reply(recorded)
@@ -342,6 +360,8 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
             bot.send_message(chat_id, dup_msg, parse_mode="HTML")
         return
     if recorded.get("duplicate_of_existing"):
+        retire_admin_alerts(admin_messages, admin_alert_text,
+            "⚠️ <b>ALREADY PROCESSED — ဤ Alert ကို မသုံးပါနှင့်။</b>", slip_id=topup_id)
         # Audit C2 backstop (a race with another intake between the
         # unique-id check and this record): the slip was already
         # processed — do NOT create a new pending slip for it.
