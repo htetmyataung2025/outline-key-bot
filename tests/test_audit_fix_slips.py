@@ -109,8 +109,8 @@ def test_c2_telegram_intake_uniquifies_taken_tx_id(mock_bot, isolated_state, mon
 
     # Buyer B re-uses the same slip photo (same tx last-6).
     monkeypatch.setattr(
-        topup, "extract_slip_facts",
-        lambda file_path=None: ("#777001", "777001", "777001234567", 2000, True),
+        topup, "extract_slip_facts_full",
+        lambda file_path=None: {"topup_id": '#777001', "tx_ref": '777001', "tx_ref_full": '777001234567', "ocr_amount": 2000, "probable": True, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""},
     )
     set_topup_state(CUSTOMER_ID, 2000)
     topup.handle_photo_messages(_photo_message())
@@ -255,8 +255,8 @@ def test_m1_telegram_intake_flags_implausible_amount(mock_bot, isolated_state, m
 
     # Selected 1,000 Ks; OCR "reads" 50,000 Ks (a balance line).
     monkeypatch.setattr(
-        topup, "extract_slip_facts",
-        lambda file_path=None: ("#445566", "445566", "445566123456", 50000, True),
+        topup, "extract_slip_facts_full",
+        lambda file_path=None: {"topup_id": '#445566', "tx_ref": '445566', "tx_ref_full": '445566123456', "ocr_amount": 50000, "probable": True, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""},
     )
     set_topup_state(CUSTOMER_ID, 1000)
     topup.handle_photo_messages(_photo_message())

@@ -283,6 +283,9 @@ def _record_slip_locked(
     unverified_photo: bool = False,
     extracted_tx_ref: str = "",
     image_hash: str = "",
+    ocr_receiver_ok: bool = False,
+    ocr_datetime: str | None = None,
+    ocr_brand: str = "",
 ) -> dict:
     slips = load_all_slips()
     # No ID supplied: mint TP-<tx last 7> (random TP- fallback).
@@ -370,6 +373,11 @@ def _record_slip_locked(
         # gate ("this IS a real slip") — OCR could not verify the photo,
         # so a human must check it before approving.
         "unverified_photo": bool(unverified_photo),
+        # Hybrid fast-path facts (2026-12-28): receiver/date/brand as
+        # read by OCR at intake. Defaults fail closed for old records.
+        "ocr_receiver_ok": bool(ocr_receiver_ok),
+        "ocr_datetime": ocr_datetime or None,
+        "ocr_brand": str(ocr_brand or "").upper(),
         "method": str(method or "KBZ").upper(),
         "status": "PENDING",  # PENDING, APPROVED, REJECTED
         "reviewed_by": None,
@@ -482,6 +490,9 @@ def pending_slips_for_agent() -> list:
             "ocr_amount": s.get("ocr_amount"),
             "selected_amount": s.get("selected_amount"),
             "unverified_photo": bool(s.get("unverified_photo")),
+            "ocr_receiver_ok": bool(s.get("ocr_receiver_ok")),
+            "ocr_datetime": s.get("ocr_datetime"),
+            "ocr_brand": s.get("ocr_brand") or "",
             "tx_duplicate": bool(_tx_duplicate_key(s)) and tx_counts.get(_tx_duplicate_key(s), 0) > 1,
             # Same photo bytes on another slip — agent must not
             # auto-approve (duplicate check fails), owner decides.
@@ -871,3 +882,86 @@ def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Adm
         return {"success": True, "action": "REJECTED", "slip": slip}
 
     return {"success": False, "error": f"Invalid action: {action}", "code": 400}
+
+
+# ---------------------------------------------------------------------------
+# Hybrid slip fast-path (2026-12-28, owner approved "လုပ်"): when OCR
+# clearly passes EVERY check, the backend approves instantly through the
+# existing review_slip() path instead of waiting minutes for the AI
+# worker. Any doubt -> slip stays PENDING for AI/owner. Never rejects.
+# Owner-present rule preserved: no fast-path while the owner is present
+# (he reviews himself); intake calls it immediately when he is absent,
+# and the agent pending list re-checks slips older than the 30 s grace
+# as a backstop.
+# ---------------------------------------------------------------------------
+
+_METHOD_BRANDS = {
+    "KBZ": "KBZ", "KBZ PAY": "KBZ", "KBZPAY": "KBZ", "KPAY": "KBZ",
+    "WAVE": "WAVE", "WAVE PAY": "WAVE", "WAVEPAY": "WAVE",
+    "AYA": "AYA", "AYA PAY": "AYA", "AYAPAY": "AYA",
+    "CB": "CB", "CB PAY": "CB", "CBPAY": "CB",
+    "UAB": "UAB", "UAB PAY": "UAB", "UABPAY": "UAB",
+}
+
+
+def fast_path_eligible(slip: dict, *, now=None) -> bool:
+    """True ONLY when every OCR/record check clearly passes."""
+    if not slip or str(slip.get("status", "")).upper() != "PENDING":
+        return False
+    if slip.get("unverified_photo"):
+        return False
+    amount = slip.get("amount")
+    ocr_amount = slip.get("ocr_amount")
+    if not amount or ocr_amount is None or int(ocr_amount) != int(amount):
+        return False
+    # Customer-selected amount must agree too when recorded: OCR amount
+    # auto-correction alone is not an all-match.
+    selected = slip.get("selected_amount")
+    if selected is not None and int(selected) != int(amount):
+        return False
+    if not (slip.get("extracted_tx_id") or "").strip():
+        return False
+    if slip.get("tx_duplicate") or slip.get("image_duplicate"):
+        return False
+    if not slip.get("ocr_receiver_ok"):
+        return False
+    brand = str(slip.get("ocr_brand") or "").upper()
+    method_brand = _METHOD_BRANDS.get(str(slip.get("method") or "").upper().strip())
+    if not brand or not method_brand or brand != method_brand:
+        return False
+    # Slip date/time: within 24 h before submission, not future >1 h.
+    ocr_dt_raw = slip.get("ocr_datetime")
+    created_raw = slip.get("created_at")
+    if not ocr_dt_raw or not created_raw:
+        return False
+    try:
+        ocr_dt = datetime.strptime(str(ocr_dt_raw), "%Y-%m-%d %H:%M:%S")
+        created = datetime.strptime(str(created_raw), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return False
+    if ocr_dt > created + timedelta(hours=1):
+        return False
+    if ocr_dt < created - timedelta(hours=24):
+        return False
+    return True
+
+
+def try_fast_path_approve(slip_id: str) -> dict | None:
+    """Approve via review_slip() when eligible and owner absent.
+
+    Returns the review result on approval attempt, None when the slip
+    simply stays PENDING for AI/owner. Never rejects."""
+    try:
+        from bot_app.services.support_chat import owner_present
+        if owner_present():
+            return None
+    except Exception:
+        return None  # fail closed: presence unknown -> AI/owner path
+    slip = get_slip_by_id(slip_id)
+    if not fast_path_eligible(slip or {}):
+        return None
+    result = review_slip(slip_id, "APPROVE", reviewed_by="H&E Agent",
+                         reason="Hybrid OCR fast-path: all checks passed")
+    logger.info("slip fast-path slip=%s success=%s", slip_id,
+                bool(result and result.get("success")))
+    return result

@@ -245,7 +245,7 @@ def test_photo_handler_records_admin_message_ids(mock_bot, isolated_state, monke
     from bot_app.handlers import topup
     from bot_app.services.states import set_topup_state
 
-    monkeypatch.setattr(topup, "extract_slip_facts", lambda path: ("#777001", "TX777", "TX777", None, True))
+    monkeypatch.setattr(topup, "extract_slip_facts_full", lambda path: {"topup_id": '#777001', "tx_ref": 'TX777', "tx_ref_full": 'TX777', "ocr_amount": None, "probable": True, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     set_topup_state(CUSTOMER_ID, 2000)
 
     message = SimpleNamespace(

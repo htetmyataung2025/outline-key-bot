@@ -1075,7 +1075,7 @@ from bot_app.services.points import (
     refund_starter,
     try_claim,
 )
-from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_from_bytes, resolve_slip_amount
+from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_full_from_bytes, resolve_slip_amount
 from bot_app.services.slips import (
     DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
     retire_admin_alerts, rewrite_admin_alerts, slip_image_hash,
@@ -1265,8 +1265,11 @@ def _app_topup_impl():
     tx_ref_full = ""
     ocr_amount = None
     probable = True
+    _facts = {}
     if file_bytes:
-        tx_ref, tx_ref_full, ocr_amount, probable = extract_slip_facts_from_bytes(file_bytes)
+        _facts = extract_slip_facts_full_from_bytes(file_bytes)
+        tx_ref, tx_ref_full = _facts["tx_ref"], _facts["tx_ref_full"]
+        ocr_amount, probable = _facts["ocr_amount"], _facts["probable"]
     # Bot Update #21: a photo with NO sign of a payment slip is bounced
     # before it reaches the review queue, unless the caller explicitly
     # vouches for it (force_slip) — then it is recorded flagged.
@@ -1365,6 +1368,9 @@ def _app_topup_impl():
         selected_amount=selected_amount,
         unverified_photo=unverified,
         image_hash=image_hash,
+        ocr_receiver_ok=bool(_facts.get("ocr_receiver_ok")),
+        ocr_datetime=_facts.get("ocr_datetime"),
+        ocr_brand=_facts.get("ocr_brand") or "",
     )
     if recorded.get("slip_id_changed"):
         corrected_id = str(recorded.get("id"))
@@ -1400,10 +1406,13 @@ def _app_topup_impl():
             "status": "PENDING",
             "amount": recorded.get("amount"),
         }), 400
+    from bot_app.services.slips import try_fast_path_approve
+    _fast = try_fast_path_approve(slip_id)
+    _fast_ok = bool(_fast and _fast.get("success"))
     result = {
         "success": True,
         "slip_id": slip_id,
-        "status": "PENDING",
+        "status": "APPROVED" if _fast_ok else "PENDING",
         "amount": amount,
         "method": method,
         "ocr_amount": ocr_amount,
@@ -2576,9 +2585,31 @@ def app_agent_slips_pending():
     if idx is not None and not idx["slips"] and not _agent_full_queue_due():
         return jsonify({"owner_present": owner_present(), "slips": [],
                         "source": "index"})
+    slips = pending_slips_for_agent()
+    # Hybrid fast-path backstop: an eligible slip that reached the agent
+    # queue (owner was present at intake, now absent) is approved by the
+    # backend instantly instead of waiting for the AI worker.
+    if slips and not owner_present():
+        from datetime import datetime as _dt
+        from bot_app.services.slips import try_fast_path_approve
+        from bot_app.timeutil import myanmar_now as _now
+        remaining = []
+        for _s in slips:
+            _approved = False
+            try:
+                _age = (_now() - _dt.strptime(str(_s.get("created_at")),
+                                              "%Y-%m-%d %H:%M:%S")).total_seconds()
+            except Exception:
+                _age = 0
+            if _age >= 30:
+                _res = try_fast_path_approve(str(_s.get("id")))
+                _approved = bool(_res and _res.get("success"))
+            if not _approved:
+                remaining.append(_s)
+        slips = remaining
     return jsonify({
         "owner_present": owner_present(),
-        "slips": pending_slips_for_agent(),
+        "slips": slips,
         "source": "full",
     })
 

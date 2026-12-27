@@ -173,7 +173,7 @@ def test_text_broadcast_audits_admin(mock_bot, isolated_state, monkeypatch):
 def test_admin_notification_keyboard_has_reject_button(mock_bot, isolated_state, monkeypatch):
     from bot_app.handlers import topup
 
-    monkeypatch.setattr(topup, "extract_slip_facts", lambda file_path=None: ("#KKBTEST", "123456", "123456789012", None, True))
+    monkeypatch.setattr(topup, "extract_slip_facts_full", lambda file_path=None: {"topup_id": '#KKBTEST', "tx_ref": '123456', "tx_ref_full": '123456789012', "ocr_amount": None, "probable": True, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     photo_message = SimpleNamespace(
         content_type="photo",
         chat=SimpleNamespace(id=CUSTOMER_ID),

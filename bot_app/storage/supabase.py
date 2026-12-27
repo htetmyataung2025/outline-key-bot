@@ -26,9 +26,8 @@ def is_supabase_configured() -> bool:
 
 def _headers() -> dict:
     _, key = get_supabase_config()
-    return {
+    headers = {
         "apikey": key,
-        "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
         # return=minimal: never echo written rows back. The default
         # representation response re-downloaded every written value
@@ -36,6 +35,12 @@ def _headers() -> dict:
         # the Supabase egress quota; no caller reads the echo.
         "Prefer": "return=minimal",
     }
+    # New-style sb_secret_/sb_publishable_ keys are NOT JWTs: PostgREST
+    # rejects them as a Bearer token. Send apikey only for sb_ keys
+    # (live-verified on Spaceship 2026-12-28); legacy JWT keys keep both.
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def supabase_get(table: str, params: dict | None = None, timeout: int = 5) -> list | None:

@@ -79,8 +79,8 @@ def test_bot_bounces_non_slip_photo(mock_bot, isolated_state, monkeypatch):
     from bot_app.handlers import topup
     from bot_app.services.states import get_slip_gate_state, set_topup_state
 
-    monkeypatch.setattr(topup, "extract_slip_facts",
-                        lambda file_path=None: ("#RAND42", "", "", None, False))
+    monkeypatch.setattr(topup, "extract_slip_facts_full",
+                        lambda file_path=None: {"topup_id": '#RAND42', "tx_ref": '', "tx_ref_full": '', "ocr_amount": None, "probable": False, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     set_topup_state(CUSTOMER_ID, 2000)
 
     topup.handle_photo_messages(_photo_message())
@@ -156,7 +156,7 @@ def _app_post(client, user_id, extra=None):
 
 
 def test_app_bounces_non_slip_photo(client, isolated_state, mock_bot, monkeypatch):
-    monkeypatch.setattr(ra, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
+    monkeypatch.setattr(ra, "extract_slip_facts_full_from_bytes", lambda b: {"tx_ref": "", "tx_ref_full": "", "ocr_amount": None, "probable": False, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     resp = _app_post(client, 555000778)
     assert resp.status_code == 400
     data = resp.get_json()
@@ -168,7 +168,7 @@ def test_app_bounces_non_slip_photo(client, isolated_state, mock_bot, monkeypatc
 
 
 def test_app_force_slip_records_unverified(client, isolated_state, mock_bot, monkeypatch):
-    monkeypatch.setattr(ra, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
+    monkeypatch.setattr(ra, "extract_slip_facts_full_from_bytes", lambda b: {"tx_ref": "", "tx_ref_full": "", "ocr_amount": None, "probable": False, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     resp = _app_post(client, 555000779, {"force_slip": True})
     assert resp.status_code == 200
     data = resp.get_json()
@@ -195,7 +195,7 @@ def _mini_post(client, make_telegram_init_data, user_id, extra_form=None):
 
 
 def test_miniapp_bounces_non_slip_photo(client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data):
-    monkeypatch.setattr(ru, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
+    monkeypatch.setattr(ru, "extract_slip_facts_full_from_bytes", lambda b: {"tx_ref": "", "tx_ref_full": "", "ocr_amount": None, "probable": False, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     resp = _mini_post(client, make_telegram_init_data, 555000780)
     assert resp.status_code == 400
     data = resp.get_json()
@@ -205,7 +205,7 @@ def test_miniapp_bounces_non_slip_photo(client, isolated_state, mock_bot, monkey
 
 
 def test_miniapp_force_slip_records_unverified(client, isolated_state, mock_bot, monkeypatch, make_telegram_init_data):
-    monkeypatch.setattr(ru, "extract_slip_facts_from_bytes", lambda b: ("", "", None, False))
+    monkeypatch.setattr(ru, "extract_slip_facts_full_from_bytes", lambda b: {"tx_ref": "", "tx_ref_full": "", "ocr_amount": None, "probable": False, "ocr_receiver_ok": False, "ocr_datetime": None, "ocr_brand": ""})
     resp = _mini_post(client, make_telegram_init_data, 555000781, {"force_slip": "true"})
     assert resp.status_code == 200
     slip = next(iter(load_all_slips().values()))

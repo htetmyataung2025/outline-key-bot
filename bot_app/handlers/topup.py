@@ -8,7 +8,7 @@ from bot_app.handlers.common import send_force_join_message
 from bot_app.helpers.callback_guard import is_callback_processed
 from bot_app.helpers.payment_text import get_payment_instruction_text
 from bot_app.keyboards import get_topup_amounts_keyboard
-from bot_app.services.ocr import NOT_A_SLIP_NOTICE_BOT, extract_slip_facts, resolve_slip_amount
+from bot_app.services.ocr import NOT_A_SLIP_NOTICE_BOT, extract_slip_facts_full, resolve_slip_amount
 from bot_app.services.orders import save_user_id
 from bot_app.services.profiles import touch_user
 from bot_app.services.slips import (
@@ -175,7 +175,9 @@ def handle_photo_messages(message):
     set_custom_topup_state(chat_id, False)
 
     photo_file = bot.get_file(message.photo[-1].file_id)
-    topup_id, tx_ref, tx_ref_full, ocr_amount, probable = extract_slip_facts(photo_file.file_path)
+    _facts = extract_slip_facts_full(photo_file.file_path)
+    topup_id, tx_ref, tx_ref_full = _facts["topup_id"], _facts["tx_ref"], _facts["tx_ref_full"]
+    ocr_amount, probable = _facts["ocr_amount"], _facts["probable"]
     # Same-photo duplicate guard: hash the photo bytes so a re-sent
     # receipt is caught even when OCR read no transaction reference.
     # Best-effort — a failed download just leaves the hash empty and
@@ -212,7 +214,7 @@ def handle_photo_messages(message):
     _finalize_topup_slip(
         chat_id, user_name, username, selected_amt,
         topup_id, tx_ref, tx_ref_full, ocr_amount, message.photo[-1].file_id,
-        reply_message=message, image_hash=image_hash,
+        reply_message=message, image_hash=image_hash, fast_facts=_facts,
     )
 
 
@@ -239,7 +241,8 @@ def _duplicate_pending_reply(slip):
 
 def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
                          topup_id, tx_ref, tx_ref_full, ocr_amount, photo_file_id,
-                         unverified=False, reply_message=None, image_hash=""):
+                         unverified=False, reply_message=None, image_hash="",
+                         fast_facts=None):
     """Record a slip, alert the admins and confirm to the customer.
 
     Shared by the normal photo flow and the Bot Update #21 gate escape
@@ -332,6 +335,9 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         selected_amount=selected_amt,
         unverified_photo=unverified,
         image_hash=image_hash,
+        ocr_receiver_ok=bool((fast_facts or {}).get("ocr_receiver_ok")),
+        ocr_datetime=(fast_facts or {}).get("ocr_datetime"),
+        ocr_brand=(fast_facts or {}).get("ocr_brand") or "",
     )
     if recorded.get("slip_id_changed"):
         corrected_id = str(recorded.get("id"))
@@ -376,6 +382,12 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
             bot.send_message(chat_id, already_msg, parse_mode="HTML")
         return
 
+    # Hybrid fast-path: OCR all-match + owner absent -> instant approve
+    # (review_slip notifies the customer; admin alert gets APPROVED badge).
+    from bot_app.services.slips import try_fast_path_approve
+    _fast = try_fast_path_approve(topup_id)
+    if _fast and _fast.get("success"):
+        return
     correct_note = ""
     if amount_status == "ocr" and ocr_amount != selected_amt:
         correct_note = (

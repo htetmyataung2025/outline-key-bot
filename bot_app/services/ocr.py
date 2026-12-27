@@ -465,3 +465,142 @@ def extract_order_id_and_tx(file_path=None):
 
 def generate_order_id_from_slip(file_path=None):
     return extract_order_id_and_tx(file_path)[0]
+
+
+# ---------------------------------------------------------------------------
+# Hybrid fast-path facts (2026-12-28, owner approved): receiver, slip
+# date/time and wallet brand read from the same OCR text, so the backend
+# can instantly approve a slip ONLY when every OCR check clearly passes.
+# Anything unreadable returns None/False and the slip stays PENDING for
+# the AI worker / owner — fail closed, never reject.
+# ---------------------------------------------------------------------------
+
+_BRAND_PATTERNS = (
+    ("KBZ", ("kbz", "kpay")),
+    ("WAVE", ("wave",)),
+    ("AYA", ("aya",)),
+    ("CB", ("cbpay", "cb pay")),
+    ("UAB", ("uab",)),
+)
+
+
+def extract_receiver_match(ocr_text):
+    """True only when OCR clearly shows the shop receiver phone or name."""
+    if not ocr_text:
+        return False
+    cleaned = clean_ocr_text_thoroughly(ocr_text)
+    squashed = re.sub(r"\D", "", cleaned)
+    for ph in MY_PAYMENT_PHONES:
+        digits = re.sub(r"\D", "", str(ph))
+        if digits and digits in squashed:
+            return True
+    return "htet myat aung" in cleaned.lower()
+
+
+def extract_slip_brand(ocr_text):
+    """Wallet brand named on the slip ("KBZ"/"WAVE"/...), or ""."""
+    if not ocr_text:
+        return ""
+    lowered = ocr_text.lower()
+    for brand, markers in _BRAND_PATTERNS:
+        if any(m in lowered for m in markers):
+            return brand
+    return ""
+
+
+def extract_slip_datetime(ocr_text):
+    """Slip date+time as "YYYY-MM-DD HH:MM:SS", or None when unreadable.
+
+    Requires BOTH a date and a time on the receipt (fail closed: a
+    date-only read cannot prove the 24 h / not-future window)."""
+    if not ocr_text:
+        return None
+    from datetime import datetime
+
+    text = clean_ocr_text_thoroughly(ocr_text)
+    time_m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?", text)
+    if not time_m:
+        return None
+    hour, minute = int(time_m.group(1)), int(time_m.group(2))
+    second = int(time_m.group(3) or 0)
+    ampm = (time_m.group(4) or "").lower()
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+
+    date = None
+    m = re.search(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})", text)
+    if m:
+        day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if year < 100:
+            year += 2000
+        # ISO order YYYY/MM/DD when the first group is a year.
+        if day > 31 and month <= 12:
+            day, month, year = year, month, day
+        date = (year, month, day)
+    if date is None:
+        m = re.search(
+            r"(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{4})",
+            text, re.I)
+        if m:
+            months = {n: i + 1 for i, n in enumerate(
+                ("jan", "feb", "mar", "apr", "may", "jun",
+                 "jul", "aug", "sep", "oct", "nov", "dec"))}
+            date = (int(m.group(3)), months[m.group(2).lower()], int(m.group(1)))
+    if date is None:
+        m = re.search(
+            r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})",
+            text, re.I)
+        if m:
+            months = {n: i + 1 for i, n in enumerate(
+                ("jan", "feb", "mar", "apr", "may", "jun",
+                 "jul", "aug", "sep", "oct", "nov", "dec"))}
+            date = (int(m.group(3)), months[m.group(1).lower()], int(m.group(2)))
+    if date is None:
+        return None
+    try:
+        return datetime(date[0], date[1], date[2], hour, minute, second).strftime(
+            "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def slip_fast_facts(ocr_text):
+    """Receiver/date/brand facts for the hybrid fast-path decision."""
+    return {
+        "ocr_receiver_ok": extract_receiver_match(ocr_text),
+        "ocr_datetime": extract_slip_datetime(ocr_text),
+        "ocr_brand": extract_slip_brand(ocr_text),
+    }
+
+
+def extract_slip_facts_full(file_path=None):
+    """extract_slip_facts() + fast-path facts, one OCR pass."""
+    ocr_text = parse_slip_ocr(file_path) if file_path else ""
+    tx_ref = extract_transaction_ref(ocr_text) or ""
+    facts = slip_fast_facts(ocr_text)
+    facts.update({
+        "topup_id": generate_slip_id(tx_ref),
+        "tx_ref": tx_ref[-6:] if tx_ref else "",
+        "tx_ref_full": tx_ref,
+        "ocr_amount": extract_slip_amount(ocr_text),
+        "probable": slip_photo_is_probable(ocr_text),
+    })
+    return facts
+
+
+def extract_slip_facts_full_from_bytes(img_bytes):
+    """Bytes variant of extract_slip_facts_full (App / Mini App)."""
+    ocr_text = parse_slip_ocr_bytes(img_bytes) if img_bytes else ""
+    tx_ref = extract_transaction_ref(ocr_text) or ""
+    facts = slip_fast_facts(ocr_text)
+    facts.update({
+        "tx_ref": tx_ref[-6:] if tx_ref else "",
+        "tx_ref_full": tx_ref,
+        "ocr_amount": extract_slip_amount(ocr_text) if ocr_text else None,
+        "probable": slip_photo_is_probable(ocr_text) if ocr_text else False,
+    })
+    return facts

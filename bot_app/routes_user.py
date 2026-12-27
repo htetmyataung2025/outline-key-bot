@@ -72,7 +72,7 @@ from bot_app.utils import bytes_to_gb, clean_ss_url
 from bot_app.services.leaderboard import build_leaderboard
 from bot_app.services.points import load_all_points
 from bot_app.services.profiles import load_all_profiles
-from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_from_bytes, resolve_slip_amount
+from bot_app.services.ocr import NOT_A_SLIP_MESSAGE, extract_slip_facts_full_from_bytes, resolve_slip_amount
 from bot_app.services.slips import (
     DUPLICATE_PENDING_MESSAGE, find_pending_duplicate, load_all_slips, record_slip,
     retire_admin_alerts, rewrite_admin_alerts, slip_image_hash,
@@ -1189,8 +1189,11 @@ def upload_topup_slip():
     tx_ref_full = ""
     ocr_amount = None
     probable = True
+    _facts = {}
     if file_bytes:
-        tx_ref, tx_ref_full, ocr_amount, probable = extract_slip_facts_from_bytes(file_bytes)
+        _facts = extract_slip_facts_full_from_bytes(file_bytes)
+        tx_ref, tx_ref_full = _facts["tx_ref"], _facts["tx_ref_full"]
+        ocr_amount, probable = _facts["ocr_amount"], _facts["probable"]
     # Bot Update #21: bounce a photo with NO sign of a payment slip before
     # it reaches the review queue, unless the caller vouches for it
     # (force_slip) — then it is recorded flagged as unverified.
@@ -1310,6 +1313,9 @@ def upload_topup_slip():
         selected_amount=selected_amount,
         unverified_photo=unverified,
         image_hash=image_hash,
+        ocr_receiver_ok=bool(_facts.get("ocr_receiver_ok")),
+        ocr_datetime=_facts.get("ocr_datetime"),
+        ocr_brand=_facts.get("ocr_brand") or "",
     )
 
     if slip_record.get("slip_id_changed"):
@@ -1347,6 +1353,12 @@ def upload_topup_slip():
             "amount": slip_record.get("amount"),
         }), 400
 
+    from bot_app.services.slips import try_fast_path_approve
+    _fast = try_fast_path_approve(slip_id)
+    if _fast and _fast.get("success"):
+        return jsonify({"success": True, "slip_id": slip_id, "status": "APPROVED",
+                        "amount": amount, "method": method,
+                        "message": "ငွေဖြည့်သွင်းမှု အောင်မြင်ပါပြီ 🎉"})
     # Notify customer in Telegram chat so they have a receipt ID record even after closing Mini App
     correct_note = ""
     if amount_status == "ocr" and ocr_amount != selected_amount:
