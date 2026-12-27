@@ -298,6 +298,22 @@ _live_keys_cache = {}  # {server_id(str): {"ts": monotonic, "data": [accessKey, 
 _live_keys_cache_lock = threading.Lock()
 
 
+def invalidate_live_keys_cache(server_num=None):
+    """Drop cached live-key lists after a key create/renew/delete.
+
+    Without this, a just-bought key is absent from the cached list for
+    up to LIVE_KEYS_CACHE_TTL and the App purchases gone-filter drops
+    its record as "deleted on server" — the key never seeds My Keys
+    (owner test buy 2026-12-28). Cross-worker staleness is covered by
+    the recent-purchase guard in routes_app.app_purchases.
+    """
+    with _live_keys_cache_lock:
+        if server_num is None:
+            _live_keys_cache.clear()
+        else:
+            _live_keys_cache.pop(str(server_num), None)
+
+
 def fetch_access_keys_detailed(api_url, timeout=4):
     """Fetch one server's live ``accessKeys`` list with an error report.
 
@@ -1007,6 +1023,7 @@ def renew_specific_key(server_num, key_id, plan_bytes, months_count=1, custom_da
             raw_access_url = target_key.get("accessUrl", "")
             final_key = f"{raw_access_url}#{updated_name}"
             save_persistent_key(server_num, key_id, updated_name, final_key, new_fup_limit, order_id)
+            invalidate_live_keys_cache(server_num)
             return final_key, updated_name, new_expire_date
     except Exception as e:
         print("Specific Key Renewal Error:", e)
@@ -1208,6 +1225,7 @@ def create_outline_key(server_num, user_name, plan_info=None, custom_gb=None, ta
             final_key = f"{raw_access_url}#{key_name}"
 
             save_persistent_key(server_num, key_id, key_name, final_key, limit_bytes, order_id, target_chat_id)
+            invalidate_live_keys_cache(server_num)
             return final_key, key_name, expire_date
     except Exception as e:
         print("Key Generation Error:", e)

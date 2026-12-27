@@ -936,6 +936,24 @@ def _live_purchase_key_fields(records, chat_id, registry=None):
     return out
 
 
+def _purchase_is_recent(record, minutes=10):
+    """True when bought within ``minutes`` (Myanmar time).
+
+    A just-bought key may be missing from another gunicorn worker's
+    60 s live-keys cache, so the gone-filter must never drop a recent
+    purchase as "deleted on server" (owner test buy 2026-12-28: key
+    bought OK, My Keys never seeded). Unparseable timestamps are not
+    recent — the existing fail-open rules cover them.
+    """
+    try:
+        bought = datetime.strptime(
+            str(record.get("timestamp") or ""), "%d/%m/%Y (%I:%M %p)")
+    except (ValueError, TypeError):
+        return False
+    age_s = (myanmar_now().replace(tzinfo=None) - bought).total_seconds()
+    return -300 <= age_s <= minutes * 60
+
+
 @app_bp.route("/purchases", methods=["GET"])
 def app_purchases():
     """Linked account's purchase history (newest first).
@@ -982,6 +1000,8 @@ def app_purchases():
             _gone = set()
             for _k, _i in _latest.items():
                 _r = records[_i]
+                if _purchase_is_recent(_r):
+                    continue  # just bought: cache may not know it yet
                 _sid = str(_r.get("server") or "").strip()
                 if _sid not in _live_pw:
                     continue
