@@ -16,7 +16,7 @@ import { themeOverrides } from '@/theme'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import SideNav from '@/components/layout/SideNav.vue'
 import { heLogo } from '@/logo'
-import { adminLogin, fetchSlips, fetchOverview, fetchDataVersion, openVersionStream } from '@/api'
+import { adminLogin, fetchPendingCount, fetchDataVersion, openVersionStream } from '@/api'
 import { initialSyncPromise, resetInitialSync } from '@/composables/initialSync'
 
 const pendingSlipsCount = ref(0)
@@ -92,18 +92,11 @@ function clearCredentials() {
 async function refreshPendingCount() {
   if (!isAuthenticated.value) return
   try {
-    const slips = await fetchSlips('PENDING')
-    pendingSlipsCount.value = slips.length
-    try {
-      const ov = await fetchOverview()
-      const ins = ov?.insights || {}
-      if (typeof ins.expiring_today_count === 'number') expiringTodayCount.value = ins.expiring_today_count
-      else if (Array.isArray(ins.expiring_7d)) {
-        const t = new Date(); const pad = (n: number) => String(n).padStart(2, '0')
-        const todayKeys = [`${pad(t.getDate())}.${pad(t.getMonth() + 1)}.${t.getFullYear()}`, `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`]
-        expiringTodayCount.value = ins.expiring_7d.filter((e: any) => todayKeys.includes(String(e.expire_date || '').slice(0, 10))).length
-      }
-    } catch { /* badge only */ }
+    // Light badge endpoint only — never the slips list / full overview
+    // (Supabase egress while the Control Center stays open).
+    const counts = await fetchPendingCount()
+    if (typeof counts?.pending_slips === 'number') pendingSlipsCount.value = counts.pending_slips
+    if (typeof counts?.expiring_today_count === 'number') expiringTodayCount.value = counts.expiring_today_count
   } catch (e: any) {
     const status = e?.response?.status
     if (status !== 401 && status !== 403) return
@@ -218,10 +211,36 @@ const VERSION_POLL_INTERVAL_MS = Number(import.meta.env.VITE_VERSION_POLL_INTERV
 let fallbackTimer: ReturnType<typeof setInterval> | null = null
 let closeStream: (() => void) | null = null
 
+// Coalesce live-refresh storms: data-version bumps can arrive in bursts
+// (slip + notification + wallet writes for one event), and each refresh
+// re-downloads the current view. At most one external-change refresh per
+// 45 s; bursts collapse into one trailing refresh. Manual refresh and
+// tab-return catch-up stay immediate. The overview payload is only
+// re-fetched when Overview/Insights is the active view (its loadData);
+// other views never trigger an overview reload for the header badges.
+const EXTERNAL_REFRESH_MIN_MS = 45000
+let lastExternalRefreshAt = 0
+let externalRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
 async function applyExternalChange(version: number) {
   knownVersion.value = version
   // Don't fetch for a hidden tab; the visibility handler catches up.
   if (document.hidden) return
+  const wait = lastExternalRefreshAt + EXTERNAL_REFRESH_MIN_MS - Date.now()
+  if (wait > 0) {
+    if (!externalRefreshTimer) {
+      externalRefreshTimer = setTimeout(() => {
+        externalRefreshTimer = null
+        if (!document.hidden && isAuthenticated.value) {
+          lastExternalRefreshAt = Date.now()
+          refreshPendingCount()
+          currentViewRef.value?.loadData?.({ silent: true })
+        }
+      }, wait)
+    }
+    return
+  }
+  lastExternalRefreshAt = Date.now()
   await Promise.all([
     refreshPendingCount(),
     currentViewRef.value?.loadData?.({ silent: true }),
@@ -319,6 +338,7 @@ function onVisibilityChange() {
 }
 
 onUnmounted(() => {
+  if (externalRefreshTimer) clearTimeout(externalRefreshTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   stopFallbackPoll()
   closeStream?.()

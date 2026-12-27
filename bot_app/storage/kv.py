@@ -75,12 +75,13 @@ _SB_DISABLED_UNTIL = 0.0
 # re-read these constantly and each whole-blob download counts against
 # the Supabase egress quota, so they cache for 60 s in-process. Money
 # blobs (wallets/credits/points/slips/redeem codes) deliberately stay
-# at the 20 s default (as does the key registry, whose sync writer
-# runs on admin read paths), and writers of the blobs below clear the
-# cache before loading to mutate, so the longer cache only ever delays a
-# *display* by up to a minute across instances — it can never feed a
-# stale copy into a whole-blob overwrite. A write through this process
-# still invalidates/refreshes the entry immediately (redis_set).
+# at the 20 s default. Writers of the blobs below clear the cache
+# before loading to mutate (the registry sync writer re-loads fresh
+# before any actual write — see registry.sync_keys_to_persistent_
+# registry), so the longer cache only ever delays a *display* by up
+# to a minute across instances — it can never feed a stale copy into
+# a whole-blob overwrite. A write through this process still
+# invalidates/refreshes the entry immediately (redis_set).
 _CACHE_TTL_BY_KEY = {
     "sales_history": 60.0,
     "user_purchases_data": 60.0,
@@ -88,7 +89,53 @@ _CACHE_TTL_BY_KEY = {
     "user_profiles": 60.0,
     "all_users": 60.0,
     "app_versions": 60.0,
+    "persistent_keys_registry": 60.0,
 }
+
+# Keys that never bump the dashboard data-version: the version counter
+# itself (recursion), high-frequency user tracking / telemetry, and
+# transient dialog states. A bump costs two extra Supabase requests
+# (read + write of admin_data_version — log ingestion) and makes every
+# open Control Center re-fetch, so per-customer/per-message keys are
+# excluded by prefix too. The dashboard-visible signals still bump:
+# admin_slips_data (slip queue/badge), support_index (support
+# waiting), wallets/points/registry/sales/settings (money + keys).
+_NO_BUMP_KEYS = {
+    "admin_data_version",
+    "user_profiles",
+    "all_users",
+    "admin_search_state",
+    "user_redeem_state",
+    "user_replacement_state",
+    "admin_broadcast_state",
+    "admin_manual_dispatch_state",
+    "user_topup_state",
+    "user_custom_topup",
+    "admin_deduct_state",
+    "admin_reject_state",
+    "user_renew_choice",
+    "app_versions",
+    "agent_pending_index",
+    "support_presence",
+    "support_fwd_map",
+    "points_reminder_last_scan",
+}
+_NO_BUMP_PREFIXES = (
+    "app_notifs:",
+    "support_thread:",
+    "support_typing:",
+    "app_buy:",
+    "app_topup:",
+    "app_redeem:",
+    "miniapp_buy:",
+    "app_link:",
+    "app_link_pending:",
+)
+
+
+def _should_bump_data_version(key) -> bool:
+    key = str(key)
+    return key not in _NO_BUMP_KEYS and not key.startswith(_NO_BUMP_PREFIXES)
 
 # Per-field slice cache for redis_get_field: (key, field) -> (value, expiry).
 # Invalidated whenever the parent key is written/deleted/cleared here.
@@ -405,22 +452,7 @@ def redis_set(key, value):
     # lives in the local file copy. Keys below never bump: the version
     # counter itself (recursion), high-frequency user tracking, and
     # transient dialog states. Copied verbatim from the Redis client.
-    _NO_BUMP_KEYS = {
-        "admin_data_version",
-        "user_profiles",
-        "all_users",
-        "admin_search_state",
-        "user_redeem_state",
-        "user_replacement_state",
-        "admin_broadcast_state",
-        "admin_manual_dispatch_state",
-        "user_topup_state",
-        "user_custom_topup",
-        "admin_deduct_state",
-        "admin_reject_state",
-        "user_renew_choice",
-    }
-    if key not in _NO_BUMP_KEYS:
+    if _should_bump_data_version(key):
         try:
             from bot_app.storage.versioning import bump_data_version
 

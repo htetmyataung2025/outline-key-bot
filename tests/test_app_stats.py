@@ -16,6 +16,7 @@ NOW = 1_700_000_000
 @pytest.fixture()
 def store(monkeypatch):
     data = {}
+    app_stats._seen_cache.clear()
     monkeypatch.setattr(app_stats, "redis_get",
                         lambda key, fresh=False: data.get(key))
     monkeypatch.setattr(

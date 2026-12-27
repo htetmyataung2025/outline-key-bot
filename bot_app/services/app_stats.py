@@ -19,6 +19,14 @@ from bot_app.storage.kv import redis_get, redis_get_field, redis_set
 _KEY = "app_versions"
 _WRITE_THROTTLE_S = 3600
 _DAY_S = 24 * 3600
+# In-process check throttle: record_seen runs on EVERY authenticated
+# app request (notifications polling included) and each check is a
+# Supabase slice read (log ingestion). On a warm instance the same
+# (user, version) is re-checked at most once per 10 minutes; a
+# version change is a different key and records immediately. The
+# stored 1/user/hour write throttle is unchanged.
+_CHECK_THROTTLE_S = 600
+_seen_cache: dict = {}
 
 
 def _load(fresh=False) -> dict:
@@ -33,6 +41,13 @@ def record_seen(chat_id, version, now=None) -> None:
         return
     now = int(now if now is not None else time.time())
     key = str(chat_id)
+    cache_key = (key, version)
+    last_check = _seen_cache.get(cache_key)
+    if last_check is not None and now - last_check < _CHECK_THROTTLE_S:
+        return
+    if len(_seen_cache) > 5000:
+        _seen_cache.clear()
+    _seen_cache[cache_key] = now
     # Called on every authenticated app request: check this user's
     # entry as a slice instead of downloading every user's version
     # record. Only an actual write loads the whole blob (fresh, so

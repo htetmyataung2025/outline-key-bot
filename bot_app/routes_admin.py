@@ -162,6 +162,44 @@ def sse_events():
     return resp
 
 
+@admin_bp.route("/pending-count", methods=["GET"])
+def get_pending_count():
+    """Lightweight header badges: pending slips + expiring-today keys.
+
+    The dashboard used to fetch the full pending-slips list AND the
+    whole overview (5 blobs + server probes) on every data-version
+    change just to paint two badges — a major Supabase egress driver
+    while the Control Center stayed open. Pending slips come from
+    the agent pending index (maintained at the slip-save choke
+    point; falls back to the slips list before the index exists),
+    expiring-today from the registry alone (60 s display cache).
+    """
+    from bot_app.services.agent_pending import read_index
+
+    idx = read_index()
+    if idx is not None:
+        pending_slips = len(idx["slips"])
+    else:
+        pending_slips = len(get_slips_list(status="PENDING") or [])
+    today = myanmar_now().date()
+    expiring_today = 0
+    for entry in (load_persistent_keys() or {}).values():
+        if not isinstance(entry, dict) or is_phantom_registry_entry(entry):
+            continue
+        raw = str(entry.get("expire_date") or "")
+        exp = None
+        for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                exp = datetime.strptime(raw[:10], fmt).date()
+                break
+            except Exception:
+                exp = None
+        if exp == today:
+            expiring_today += 1
+    return jsonify({"pending_slips": pending_slips,
+                    "expiring_today_count": expiring_today}), 200
+
+
 @admin_bp.route("/version", methods=["GET"])
 def get_version():
     """Cheap fallback for environments where SSE cannot stream (Vercel).

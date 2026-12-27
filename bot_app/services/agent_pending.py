@@ -16,10 +16,12 @@ through — ``slips.save_all_slips`` (authoritative pending set) and
 detector reads only this tiny record via
 ``GET /api/app/agent/pending`` and wakes the agent only when
 something is actually waiting. The woken agent still reads the
-full queues before acting, and the 3-minute backup cron reads the
-full queues too, so a stale index (e.g. a lost read-modify-write
-race between two simultaneous support messages) can delay a wake
-by at most one backup cycle — it can never approve/reply twice
+full queues before acting, and the 5-minute backup cron checks this
+index first, loading a full queue only when items wait plus one
+hourly integrity read (``_agent_full_queue_due``), so a stale index
+(e.g. a lost read-modify-write race between two simultaneous
+support messages) can delay a wake by at most an hour — it can
+never approve/reply twice
 or skip the owner-present guard, which live in the full-queue
 paths unchanged.
 

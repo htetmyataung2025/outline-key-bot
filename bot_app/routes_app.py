@@ -73,10 +73,19 @@ _memory_rl_lock = threading.Lock()
 _memory_rl: dict = {}
 
 
-def _rate_limited(bucket: str, limit: int) -> bool:
-    """True when the caller exceeded ``limit`` requests in the window."""
+def _rate_limited(bucket: str, limit: int, memory_only: bool = False) -> bool:
+    """True when the caller exceeded ``limit`` requests in the window.
+
+    ``memory_only`` is for the public CDN-cached catalogue endpoints
+    (plans/payment-accounts/content/update): the function only runs
+    on a CDN miss, the payload is public shop info, and a per-instance
+    counter still caps origin abuse — while skipping one Supabase RPC
+    (egress + log ingestion) per call. Auth/buy/topup/support and
+    every other endpoint keep the shared KV counter.
+    """
     key = f"app_api_rl:{bucket}"
-    count = redis_increment_with_expiry(key, _RATE_WINDOW_S)
+    count = None if memory_only else redis_increment_with_expiry(
+        key, _RATE_WINDOW_S)
     if count is None:
         now = time.time()
         with _memory_rl_lock:
@@ -283,7 +292,7 @@ def list_plans():
     No auth: plan names/prices are public shop information (the same data
     the customer Mini App bootstrap already serves).
     """
-    if _rate_limited(_client_bucket("plans"), PLANS_RATE_LIMIT):
+    if _rate_limited(_client_bucket("plans"), PLANS_RATE_LIMIT, memory_only=True):
         return _rate_limit_response()
 
     plans = []
@@ -338,7 +347,7 @@ def list_payment_accounts():
     default, so changing the number in Control Center reaches installed
     apps without an app update. Always returns the 5 known providers.
     """
-    if _rate_limited(_client_bucket("payment-accounts"), PLANS_RATE_LIMIT):
+    if _rate_limited(_client_bucket("payment-accounts"), PLANS_RATE_LIMIT, memory_only=True):
         return _rate_limit_response()
     from bot_app.services.settings import get_system_settings
     resp = jsonify({"accounts": payment_accounts(),
@@ -358,7 +367,7 @@ def app_content():
     without waiting for a blocked purchase. Plain text only — there
     are deliberately no promo/price/link/image fields.
     """
-    if _rate_limited(_client_bucket("content"), PLANS_RATE_LIMIT):
+    if _rate_limited(_client_bucket("content"), PLANS_RATE_LIMIT, memory_only=True):
         return _rate_limit_response()
     from bot_app.services.app_content import normalize_app_content
     from bot_app.services.settings import get_system_settings
@@ -487,7 +496,7 @@ def app_update():
     No auth (public release info). The app calls this instead of GitHub
     directly — see the note above. CDN-cached like /plans.
     """
-    if _rate_limited(_client_bucket("update"), PLANS_RATE_LIMIT):
+    if _rate_limited(_client_bucket("update"), PLANS_RATE_LIMIT, memory_only=True):
         return _rate_limit_response()
     payload = _fetch_latest_release()
     if not payload:
@@ -2358,12 +2367,38 @@ def _agent_authorized() -> bool:
     return hmac.compare_digest(given, secret)
 
 
+def _agent_full_queue_due() -> bool:
+    """True when a backup queue read must bypass the pending index.
+
+    The 5-minute backup cron used to download the whole slips blob
+    (579 KB measured 2026-12-27) plus every support thread on every
+    run, even when nothing waited — the single largest Supabase
+    egress driver. It now checks the lightweight agent_pending_index
+    first and only loads a full queue when the index says items wait.
+    Integrity fallback so a stale index can never hide an item
+    forever: ``?full=1`` forces the full read, and one 5-minute slot
+    per hour (deterministic, no stored state) always reads full —
+    worst case a stale-index item surfaces within the hour, and the
+    index is maintained at both queue choke points so staleness is
+    only a lost read-modify-write race.
+    """
+    if request.args.get("full") in ("1", "true", "yes"):
+        return True
+    return (int(time.time()) // 300) % 12 == 0
+
+
 @app_bp.route("/support/agent/pending", methods=["GET"])
 def app_support_agent_pending():
     if not _agent_authorized():
         return jsonify({"error": "unauthorized"}), 401
+    from bot_app.services.agent_pending import read_index
     from bot_app.services.support_chat import owner_present, pending_threads
-    return jsonify({"owner_present": owner_present(), "threads": pending_threads()})
+    idx = read_index()
+    if idx is not None and not idx["support"] and not _agent_full_queue_due():
+        return jsonify({"owner_present": owner_present(), "threads": [],
+                        "source": "index"})
+    return jsonify({"owner_present": owner_present(),
+                    "threads": pending_threads(), "source": "full"})
 
 
 @app_bp.route("/support/agent/reply", methods=["POST"])
@@ -2469,9 +2504,11 @@ def app_agent_pending_combined():
 
     One tiny index read (slip ids + support chat ids waiting)
     instead of loading both full queues every poll. The woken
-    agent and the backup cron still read the full queues before
-    acting, so this only decides whether to wake — never what
-    to approve or reply. First call after deploy rebuilds the
+    agent still reads the full queues before acting, so this only
+    decides whether to wake — never what to approve or reply. The
+    backup cron reads the same index first and loads a full queue
+    only when items wait (plus an hourly integrity read). First
+    call after deploy rebuilds the
     index from the full queues once.
     """
     if not _agent_authorized():
@@ -2512,11 +2549,17 @@ def app_agent_pending_combined():
 def app_agent_slips_pending():
     if not _agent_authorized():
         return jsonify({"error": "unauthorized"}), 401
+    from bot_app.services.agent_pending import read_index
     from bot_app.services.slips import pending_slips_for_agent
     from bot_app.services.support_chat import owner_present
+    idx = read_index()
+    if idx is not None and not idx["slips"] and not _agent_full_queue_due():
+        return jsonify({"owner_present": owner_present(), "slips": [],
+                        "source": "index"})
     return jsonify({
         "owner_present": owner_present(),
         "slips": pending_slips_for_agent(),
+        "source": "full",
     })
 
 

@@ -521,6 +521,12 @@ def record_audit_log(admin_id: str | int, action: str, target_type: str, target_
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
         }
         logs.append(log_entry)
+        # Cap the blob at the newest 500 entries: it had grown to
+        # 1.19 MB (measured 2026-12-27) and every admin action /
+        # customer-detail view re-downloads it whole (Supabase
+        # egress). Older entries drop off; the display only ever
+        # shows recent audit history per customer.
+        logs = logs[-500:]
         redis_set("admin_audit_logs", logs)
         with open(AUDIT_LOGS_FILE, "w") as f:
             json.dump(logs, f, indent=2)

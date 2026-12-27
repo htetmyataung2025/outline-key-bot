@@ -24,7 +24,18 @@ from bot_app.services.points import (
     load_all_points,
     save_all_points,
 )
+from bot_app.storage.kv import redis_get, redis_set
 from bot_app.timeutil import myanmar_now
+
+# Scan throttle: the external pinger hits /reminder-check every
+# ~15 minutes and each scan downloads the whole points_data blob
+# (67 KB measured 2026-12-27 → ~6 MB/day egress). The claim cooldown
+# is 6 hours, so scanning hourly still nudges within ~1 hour of
+# readiness. A tiny KV marker (not in-process — serverless instances
+# rotate) records the last scan; when KV is unconfigured (dev/tests)
+# the marker read misses and the scan always runs.
+_SCAN_MARKER_KEY = "points_reminder_last_scan"
+_SCAN_MIN_INTERVAL_S = 55 * 60
 
 # Cap sends per run so one invocation stays well under the 60s function wall
 # and Telegram's ~30 msg/s ceiling; any remainder is picked up next pass.
@@ -73,6 +84,16 @@ def run_cooldown_reminders(now: datetime | None = None) -> dict:
         return {"reminded": 0, "scanned": 0, "disabled": True}
 
     now = now or myanmar_now()
+    try:
+        last_scan = redis_get(_SCAN_MARKER_KEY)
+        if isinstance(last_scan, (int, float)) and not isinstance(
+                last_scan, bool):
+            if now.timestamp() - float(last_scan) < _SCAN_MIN_INTERVAL_S:
+                return {"reminded": 0, "scanned": 0, "disabled": False,
+                        "throttled": True}
+        redis_set(_SCAN_MARKER_KEY, int(now.timestamp()))
+    except Exception:
+        pass
     data = load_all_points()
     reminded_uids = []
 

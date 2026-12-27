@@ -76,6 +76,10 @@ export const fetchOverview = (force = false) =>
     .get('/overview', { params: force ? { refresh: 1 } : {}, timeout: 20000 })
     .then((r) => r.data)
 export const fetchSlips = (status = 'PENDING') => api.get(`/slips?status=${status}`).then((r) => r.data)
+// Header badges only (pending slips + expiring today) — light endpoint so
+// live-refresh never downloads the slips list / full overview for a count.
+export const fetchPendingCount = () =>
+  api.get('/pending-count', { timeout: 8000 }).then((r) => r.data)
 // Slip ids contain "#" (e.g. #AU27OA) — an unencoded "#" is treated as a URL
 // fragment by the browser and truncates the path, so ids must be escaped.
 export const reviewSlip = (slipId: string, action: 'APPROVE' | 'REJECT', reason = '') =>

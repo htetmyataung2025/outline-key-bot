@@ -226,58 +226,69 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
     if keys_data is None:
         return
     with _registry_lock():
-        # Cached load on purpose: this runs per-server on admin read
-        # paths, and the registry stays at the 20 s default TTL.
-        # Fresh-loading the whole registry for every server would
-        # cost more egress than the display cache saves.
-        registry = load_persistent_keys()
         key_orders_map = load_key_orders()
-        changed = False
 
-        live_uids = set()
-        for k in keys_data:
-            k_id = str(k.get("id"))
-            uid = f"{server_num}_{k_id}"
-            live_uids.add(uid)
-            k_name = k.get("name", "")
-            raw_url = k.get("accessUrl", "")
-            full_url = f"{raw_url}#{k_name}" if k_name else raw_url
-            l_bytes = k.get("dataLimit", {}).get("bytes")
-            ord_id = key_orders_map.get(k_name.strip().lower(), "N/A")
+        def _apply(registry):
+            """Merge the live list into ``registry`` in place; True if changed."""
+            changed = False
 
-            # Owner chat id: the 8-12 digit pattern only (audit M13) — the
-            # first parenthesised number may be a key counter, not the owner.
-            cid = extract_chat_id_from_key_name(k_name) or ""
+            live_uids = set()
+            for k in keys_data:
+                k_id = str(k.get("id"))
+                uid = f"{server_num}_{k_id}"
+                live_uids.add(uid)
+                k_name = k.get("name", "")
+                raw_url = k.get("accessUrl", "")
+                full_url = f"{raw_url}#{k_name}" if k_name else raw_url
+                l_bytes = k.get("dataLimit", {}).get("bytes")
+                ord_id = key_orders_map.get(k_name.strip().lower(), "N/A")
 
-            exp_date = _extract_trailing_expiry(k_name) or "မသိရှိပါ"
+                # Owner chat id: the 8-12 digit pattern only (audit M13) — the
+                # first parenthesised number may be a key counter, not the owner.
+                cid = extract_chat_id_from_key_name(k_name) or ""
 
-            existing = registry.get(uid) or {}
-            entry = {
-                "server": str(server_num),
-                "key_id": k_id,
-                "name": k_name,
-                "access_url": full_url,
-                "limit_bytes": l_bytes,
-                "expire_date": exp_date,
-                # A stale key_orders cache must not erase a known
-                # order id, nor a name without (chat_id) a known owner.
-                "order_id": ord_id if ord_id != "N/A"
-                            else existing.get("order_id", "N/A"),
-                "chat_id": cid or existing.get("chat_id", "")
-            }
-            if registry.get(uid) != entry:
-                registry[uid] = entry
-                changed = True
+                exp_date = _extract_trailing_expiry(k_name) or "မသိရှိပါ"
 
-        for uid in list(registry.keys()):
-            entry = registry[uid]
-            if (str(entry.get("server")) == str(server_num)
-                    and uid not in live_uids
-                    and not is_phantom_registry_entry(entry)):
-                del registry[uid]
-                changed = True
+                existing = registry.get(uid) or {}
+                entry = {
+                    "server": str(server_num),
+                    "key_id": k_id,
+                    "name": k_name,
+                    "access_url": full_url,
+                    "limit_bytes": l_bytes,
+                    "expire_date": exp_date,
+                    # A stale key_orders cache must not erase a known
+                    # order id, nor a name without (chat_id) a known owner.
+                    "order_id": ord_id if ord_id != "N/A"
+                                else existing.get("order_id", "N/A"),
+                    "chat_id": cid or existing.get("chat_id", "")
+                }
+                if registry.get(uid) != entry:
+                    registry[uid] = entry
+                    changed = True
 
-        if changed:
+            for uid in list(registry.keys()):
+                entry = registry[uid]
+                if (str(entry.get("server")) == str(server_num)
+                        and uid not in live_uids
+                        and not is_phantom_registry_entry(entry)):
+                    del registry[uid]
+                    changed = True
+
+            return changed
+
+        # Cached load first (60 s display cache): this runs per-server
+        # on admin read paths and a no-change sync must cost no egress.
+        # But a cached copy must never be written back whole — another
+        # instance may have added/edited rows inside the TTL window.
+        # So when the cached merge shows a change, re-load FRESH and
+        # re-apply onto the current blob before writing.
+        registry = load_persistent_keys()
+        if not _apply(registry):
+            return
+        clear_kv_cache("persistent_keys_registry")  # writer load
+        registry = load_persistent_keys()
+        if _apply(registry):
             redis_set("persistent_keys_registry", registry)
             try:
                 with open(PERSISTENT_KEYS_FILE, 'w') as f:

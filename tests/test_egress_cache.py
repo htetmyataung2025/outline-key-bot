@@ -313,6 +313,7 @@ def test_get_points_uses_slice(monkeypatch):
 def test_record_seen_slice_throttle_and_fresh_write(monkeypatch):
     from bot_app.services import app_stats
 
+    app_stats._seen_cache.clear()
     monkeypatch.setattr(app_stats, "redis_get_field",
                         lambda k, f: (True, {"v": "0.8.0", "ts": 1000}))
     monkeypatch.setattr(app_stats, "_load",
