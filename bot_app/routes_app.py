@@ -77,11 +77,17 @@ def _rate_limited(bucket: str, limit: int, memory_only: bool = False) -> bool:
     """True when the caller exceeded ``limit`` requests in the window.
 
     ``memory_only`` is for the public CDN-cached catalogue endpoints
-    (plans/payment-accounts/content/update): the function only runs
-    on a CDN miss, the payload is public shop info, and a per-instance
-    counter still caps origin abuse — while skipping one Supabase RPC
-    (egress + log ingestion) per call. Auth/buy/topup/support and
-    every other endpoint keep the shared KV counter.
+    (plans/payment-accounts/content/update) and the authenticated
+    read-only poll endpoints (account/purchases/topups/notifications/
+    support-messages/auto-renew list): skipping one Supabase RPC per
+    poll saves egress, log ingestion and ~1-2 ms Active CPU of
+    requests-library work per call (2026-12-27 CPU audit; the app
+    polls these thousands of times a day). The per-instance counter
+    still caps abuse from one IP at ``limit`` x warm instances, and
+    these endpoints move no money and reveal only the caller's own
+    data. Credential-probing (key-detail), auth, buy/topup/points/
+    replace, support send and every other write keep the shared KV
+    counter.
     """
     key = f"app_api_rl:{bucket}"
     count = None if memory_only else redis_increment_with_expiry(
@@ -89,6 +95,13 @@ def _rate_limited(bucket: str, limit: int, memory_only: bool = False) -> bool:
     if count is None:
         now = time.time()
         with _memory_rl_lock:
+            # Bound the table: buckets are per-IP hashes, so without
+            # pruning a long-lived instance accumulates one entry per
+            # caller IP forever.
+            if len(_memory_rl) > 4096:
+                for stale in [k for k, (_, exp) in _memory_rl.items()
+                              if now >= exp]:
+                    del _memory_rl[stale]
             hits, expires_at = _memory_rl.get(key, (0, 0.0))
             if now >= expires_at:
                 hits, expires_at = 0, now + _RATE_WINDOW_S
@@ -771,7 +784,7 @@ def auth_revoke():
 @app_bp.route("/account", methods=["GET"])
 def app_account():
     """Linked account summary: wallet balances + loyalty points."""
-    if _rate_limited(_client_bucket("account"), 60):
+    if _rate_limited(_client_bucket("account"), 60, memory_only=True):
         return _rate_limit_response()
     chat_id = _bearer_chat_id()
     if not chat_id:
@@ -848,7 +861,7 @@ def _select_purchase_records(records, recent=50, cap=200):
     ordered = [chosen[i] for i in sorted(chosen, reverse=True)]
     return ordered[:cap]
 
-def _live_purchase_key_fields(records, chat_id):
+def _live_purchase_key_fields(records, chat_id, registry=None):
     """Live ``(key_id, limit_bytes)`` for the newest record of each key.
 
     A renewed key's purchase records each carry only that purchase's
@@ -860,6 +873,9 @@ def _live_purchase_key_fields(records, chat_id):
     seed the correct total immediately. Older records of the same key
     get ``(None, None)`` — the live total does not describe them.
     Registry failure must never break History: return {} on error.
+    Result is keyed by ``id(record)`` so filtering records afterwards
+    (gone-key removal) does not invalidate it or force a recompute.
+    ``registry`` reuses the caller's already-loaded snapshot.
     """
     try:
         from bot_app.utils import clean_ss_url
@@ -873,7 +889,8 @@ def _live_purchase_key_fields(records, chat_id):
     if not latest:
         return {}
     try:
-        entries = list(load_persistent_keys().values())
+        entries = list((registry if registry is not None
+                        else load_persistent_keys()).values())
     except Exception:
         return None
     by_password = {}
@@ -915,7 +932,7 @@ def _live_purchase_key_fields(records, chat_id):
             limit = None
         if limit is not None and limit <= 0:
             limit = None  # 0 / negative = unlimited in the Outline model
-        out[i] = (key_id, limit)
+        out[id(r)] = (key_id, limit)
     return out
 
 
@@ -927,17 +944,20 @@ def app_purchases():
     is the account owner, and the app's History screen lets them copy the
     key or re-add it to My Keys (e.g. after reinstalling the app).
     """
-    if _rate_limited(_client_bucket("purchases"), 60):
+    if _rate_limited(_client_bucket("purchases"), 60, memory_only=True):
         return _rate_limit_response()
     chat_id = _bearer_chat_id()
     if not chat_id:
         return jsonify({"error": "unauthorized"}), 401
-    records = get_user_combined_purchase_records(chat_id)
+    _registry_snapshot = {}
+    records = get_user_combined_purchase_records(
+        chat_id, _registry_out=_registry_snapshot)
     # Bot Update #53 (owner 2026-12-21): keys deleted from the server
     # (expiry more than a day past) disappear from App History too —
     # filter before selection so gone records never fill the window.
     records = [r for r in records if not purchase_record_is_gone(r)]
-    live_fields = _live_purchase_key_fields(records, chat_id)
+    live_fields = _live_purchase_key_fields(
+        records, chat_id, registry=_registry_snapshot.get("registry"))
     # Owner 2026-12-22: keys deleted manually on the server (expiry
     # still future) must vanish from History. Check live server keys;
     # fail open when a server cannot be probed.
@@ -971,15 +991,15 @@ def app_purchases():
             if _gone:
                 records = [r for r in records
                            if _clean(r.get("vpn_key") or "") not in _gone]
-                live_fields = _live_purchase_key_fields(records, chat_id) or {}
+                # live_fields is id(record)-keyed: still valid after
+                # filtering, no second registry scan needed.
     except Exception:
         pass
     if live_fields is None:
         live_fields = {}
-    index_of = {id(r): i for i, r in enumerate(records)}
     out = []
     for r in _select_purchase_records(records):
-        key_id, limit_bytes = live_fields.get(index_of.get(id(r)), (None, None))
+        key_id, limit_bytes = live_fields.get(id(r), (None, None))
         out.append({
             "timestamp": r.get("timestamp"),
             "order_id": r.get("order_id"),
@@ -1399,7 +1419,7 @@ def _app_topup_impl():
 @app_bp.route("/topups", methods=["GET"])
 def app_topups():
     """The linked user's own top-up slips with review status."""
-    if _rate_limited(_client_bucket("topups"), 60):
+    if _rate_limited(_client_bucket("topups"), 60, memory_only=True):
         return _rate_limit_response()
     chat_id = _bearer_chat_id()
     if not chat_id:
@@ -2139,7 +2159,7 @@ def _auto_renew_eligible_keys(chat_id):
 
 @app_bp.route("/auto-renew", methods=["GET"])
 def app_auto_renew_list():
-    if _rate_limited(_client_bucket("auto_renew_list"), 60):
+    if _rate_limited(_client_bucket("auto_renew_list"), 60, memory_only=True):
         return _rate_limit_response()
     chat_id = _bearer_chat_id()
     if not chat_id:
@@ -2213,7 +2233,7 @@ def app_auto_renew_toggle():
 
 @app_bp.route("/notifications", methods=["GET"])
 def app_notifications():
-    if _rate_limited(_client_bucket("notifications"), 60):
+    if _rate_limited(_client_bucket("notifications"), 60, memory_only=True):
         return _rate_limit_response()
     chat_id = _bearer_chat_id()
     if not chat_id:
@@ -2249,7 +2269,7 @@ def _support_display_name(chat_id) -> str:
 
 @app_bp.route("/support/messages", methods=["GET"])
 def app_support_messages():
-    if _rate_limited(_client_bucket("support_messages"), 60):
+    if _rate_limited(_client_bucket("support_messages"), 60, memory_only=True):
         return _rate_limit_response()
     chat_id = _bearer_chat_id()
     if not chat_id:

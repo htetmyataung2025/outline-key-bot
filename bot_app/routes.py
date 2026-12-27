@@ -24,10 +24,6 @@ import platform
 import telebot
 from flask import Response, jsonify, redirect, render_template_string, request, send_from_directory
 
-from bot_app.icon_assets import (
-    APPLE_TOUCH_ICON_PNG, FAVICON_PNG, ICON_192_PNG, ICON_512_PNG,
-)
-
 from bot_app.config import (
     MY_PAYMENT_PHONES, OCR_API_KEY, REQUIRED_CHANNEL, TELEGRAM_TOKEN,
     admin_chat_ids, admin_env_sources, admin_ids_masked, cron_secret,
@@ -353,13 +349,18 @@ app.wsgi_app = VercelPathFixMiddleware(app.wsgi_app)
 MINI_APP_DIST = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "mini_app", "dist"))
 
 
+# Icon name per route; the base64 payloads live in bot_app.icon_assets
+# (107 KB of string literals). Importing that module at app startup made
+# every cold start parse it (~30 ms Active CPU, 2026-12-27 audit) for
+# routes hit a handful of times a day, so it is imported lazily inside
+# serve_icon() and cached by the interpreter after first use.
 _ICON_ROUTES = {
-    "/apple-touch-icon.png": APPLE_TOUCH_ICON_PNG,
-    "/apple-touch-icon-precomposed.png": APPLE_TOUCH_ICON_PNG,
-    "/icon-192.png": ICON_192_PNG,
-    "/icon-512.png": ICON_512_PNG,
-    "/favicon.ico": FAVICON_PNG,
-    "/favicon.png": FAVICON_PNG,
+    "/apple-touch-icon.png": "APPLE_TOUCH_ICON_PNG",
+    "/apple-touch-icon-precomposed.png": "APPLE_TOUCH_ICON_PNG",
+    "/icon-192.png": "ICON_192_PNG",
+    "/icon-512.png": "ICON_512_PNG",
+    "/favicon.ico": "FAVICON_PNG",
+    "/favicon.png": "FAVICON_PNG",
 }
 
 
@@ -375,7 +376,9 @@ def serve_icon():
     Served from embedded base64 (GitHub push is UTF-8 only, so no binary
     PNG can live in the repo). Vercel rewrites these paths to the API.
     """
-    data = base64.b64decode(_ICON_ROUTES[request.path])
+    from bot_app import icon_assets
+
+    data = base64.b64decode(getattr(icon_assets, _ICON_ROUTES[request.path]))
     resp = Response(data, mimetype="image/png")
     resp.headers["Cache-Control"] = "public, max-age=86400"
     return resp

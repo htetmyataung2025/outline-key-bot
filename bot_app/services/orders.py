@@ -354,7 +354,12 @@ def cleanup_expired_purchase_records(today=None):
     return report["purchases_deleted"]
 
 
-def get_user_combined_purchase_records(chat_id):
+def get_user_combined_purchase_records(chat_id, _registry_out=None):
+    # _registry_out (optional dict): receives the registry snapshot
+    # this call already loaded under "registry", so the App purchases
+    # handler can compute live key fields from the SAME snapshot
+    # instead of loading/deep-copying the whole registry a second
+    # (and sometimes third) time per poll (2026-12-27 CPU audit).
     from bot_app.services.registry import is_phantom_registry_entry, load_persistent_keys
     from bot_app.utils import clean_ss_url, bytes_to_gb
     # Sync speed (owner 2026-12-21): the KV loads below are
@@ -382,6 +387,8 @@ def get_user_combined_purchase_records(chat_id):
         records = f_records.result()
         sales = f_sales.result()
         persistent_registry = f_registry.result()
+    if _registry_out is not None:
+        _registry_out["registry"] = persistent_registry
     known_orders = set(r.get("order_id") for r in records if r.get("order_id") and r.get("order_id") != "N/A")
     known_keys = set(clean_ss_url(r.get("vpn_key", "")) for r in records if r.get("vpn_key") and r.get("vpn_key") != "N/A")
 

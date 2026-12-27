@@ -91,7 +91,7 @@ def test_app_purchases_excludes_gone_records(client, monkeypatch):
         _rec((today + timedelta(days=30)).strftime(fmt), order_id="active"),
     ]
     monkeypatch.setattr(ra, "get_user_combined_purchase_records",
-                        lambda cid: records)
+                        lambda cid, **kw: records)
     with ra._memory_rl_lock:
         ra._memory_rl.clear()
     resp = client.get(

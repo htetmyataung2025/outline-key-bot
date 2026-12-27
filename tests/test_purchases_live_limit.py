@@ -29,7 +29,7 @@ def _entry(**kw):
 def _get(client, monkeypatch, records, registry):
     import bot_app.routes_app as ra
     monkeypatch.setattr(ra, "get_user_combined_purchase_records",
-                        lambda cid: records)
+                        lambda cid, **kw: records)
     monkeypatch.setattr(ra, "load_persistent_keys", lambda: registry)
     with ra._memory_rl_lock:
         ra._memory_rl.clear()
@@ -79,7 +79,7 @@ def test_registry_failure_never_breaks_history(client, monkeypatch):
     import bot_app.routes_app as ra
     _, d60 = _dates()
     monkeypatch.setattr(ra, "get_user_combined_purchase_records",
-                        lambda cid: [_rec("renew", d60)])
+                        lambda cid, **kw: [_rec("renew", d60)])
     monkeypatch.setattr(
         ra, "load_persistent_keys",
         lambda: (_ for _ in ()).throw(RuntimeError("kv down")))

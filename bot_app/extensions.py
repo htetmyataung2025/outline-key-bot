@@ -7,6 +7,10 @@ from flask import Flask
 from bot_app.config import TELEGRAM_TOKEN
 
 flask_app = Flask(__name__)
+# Flask's JSON provider sorts keys by default; every jsonify() on the
+# hot poll paths paid that sort for zero benefit (clients parse JSON,
+# key order is not part of any contract). 2026-12-27 CPU audit.
+flask_app.json.sort_keys = False
 
 # Security headers on every Flask response (API/webhook/icons). Static
 # dashboard/mini-app files get the same set from vercel.json "headers".

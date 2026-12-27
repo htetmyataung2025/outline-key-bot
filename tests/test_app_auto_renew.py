@@ -25,7 +25,7 @@ def _item(server="1", key_id="793", plan_code="starter", enabled=True,
 def _setup(monkeypatch, isolated_state, items):
     monkeypatch.setattr(lifecycle, "scan_customer_keys",
                         lambda chat_id=None, **kw: list(items))
-    monkeypatch.setattr(ra, "_rate_limited", lambda bucket, limit: False)
+    monkeypatch.setattr(ra, "_rate_limited", lambda bucket, limit, **kw: False)
     from bot_app import flask_app
     return flask_app.test_client()
 

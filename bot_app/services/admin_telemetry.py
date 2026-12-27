@@ -165,6 +165,19 @@ def get_servers_telemetry(configured_servers: list, force_refresh: bool = False)
     return cached
 
 
+# Whole-overview memo (2026-12-27 CPU audit): building the overview
+# deep-copies/parses 5 whole blobs (slips 579 KB alone) and re-runs
+# every aggregation loop, yet the dashboard may ask again seconds
+# later (tab return, coalesced refresh, second device). Serve the
+# built payload for 30 s in-process; force_refresh (owner Refresh /
+# ?refresh=1) always rebuilds, and reset_telemetry_cache (settings
+# save) clears it. Display-only staleness, same class as the 45 s
+# dashboard coalesce and 60 s blob display caches.
+OVERVIEW_MEMO_TTL = 30.0
+_overview_memo = {"data": None, "ts": 0.0}
+_overview_memo_lock = threading.Lock()
+
+
 def reset_telemetry_cache() -> None:
     """Clear the cached server telemetry (used by tests / after settings changes)."""
     with _server_cache_lock:
@@ -173,6 +186,9 @@ def reset_telemetry_cache() -> None:
         _server_cache["ts"] = 0.0
     with _refresh_lock:
         _refreshing["active"] = False
+    with _overview_memo_lock:
+        _overview_memo["data"] = None
+        _overview_memo["ts"] = 0.0
 
 
 def _reward_velocity() -> tuple[int, int]:
@@ -202,7 +218,25 @@ def _reward_velocity() -> tuple[int, int]:
 
 
 def get_admin_overview_telemetry(force_refresh: bool = False) -> dict:
-    """Aggregate live telemetry, KPIs, and revenue metrics."""
+    """Aggregate live telemetry, KPIs, and revenue metrics.
+
+    Memoised for OVERVIEW_MEMO_TTL seconds per process unless
+    ``force_refresh`` — see the memo note above. Callers only
+    serialise the result, so the shared dict is handed out as-is.
+    """
+    if not force_refresh:
+        with _overview_memo_lock:
+            if (_overview_memo["data"] is not None
+                    and time.time() - _overview_memo["ts"] < OVERVIEW_MEMO_TTL):
+                return _overview_memo["data"]
+    result = _build_admin_overview_telemetry(force_refresh=force_refresh)
+    with _overview_memo_lock:
+        _overview_memo["data"] = result
+        _overview_memo["ts"] = time.time()
+    return result
+
+
+def _build_admin_overview_telemetry(force_refresh: bool = False) -> dict:
     now = myanmar_now()
     today_str = now.strftime("%Y-%m-%d")
     current_year = now.year

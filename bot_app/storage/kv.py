@@ -154,9 +154,21 @@ def _copy(value):
     back; handing out the cached object itself would let an unsaved
     (or failed-save) mutation poison every later read in this
     process. Scalars pass through untouched.
+
+    CPU (2026-12-27 Vercel audit): every cache hit deep-copied the
+    whole blob, and copy.deepcopy is the slowest way to do it —
+    measured ~1.3 ms for a 65 KB blob, ~15 ms for the 579 KB slips
+    blob, ~27 ms for the 1.19 MB audit blob, on paths polled
+    thousands of times a day. Values here originate as JSONB, so a
+    JSON round-trip is an exact copy for them and roughly 2-3x
+    faster. Anything not JSON-serialisable (local dev/file values)
+    falls back to deepcopy, preserving the old semantics.
     """
     if isinstance(value, (dict, list)):
-        return copy.deepcopy(value)
+        try:
+            return json.loads(json.dumps(value))
+        except (TypeError, ValueError):
+            return copy.deepcopy(value)
     return value
 
 
