@@ -32,9 +32,9 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.extensions import bot
-from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
-                                redis_get, redis_get_strict, redis_set,
-                                redis_set_nx)
+from bot_app.storage.kv import (KvUnavailableError, clear_kv_cache,
+                                kv_configured, redis_delete, redis_get,
+                                redis_get_strict, redis_set, redis_set_nx)
 
 _MAX_MSGS = 100
 _MAX_FWD = 300
@@ -54,8 +54,16 @@ def _thread_key(chat_id) -> str:
 
 # --- thread storage ---------------------------------------------------------
 
-def load_thread(chat_id) -> list:
-    items = redis_get(_thread_key(chat_id))
+def load_thread(chat_id, strict=False) -> list:
+    """Thread messages. ``strict=True`` (writers) raises
+    KvUnavailableError on a KV outage in production instead of
+    reading [] and overwriting the whole thread with one message
+    (audit 2026-12-28)."""
+    if strict and kv_configured():
+        clear_kv_cache(_thread_key(chat_id))
+        items = redis_get_strict(_thread_key(chat_id))
+    else:
+        items = redis_get(_thread_key(chat_id))
     return items if isinstance(items, list) else []
 
 
@@ -63,14 +71,18 @@ def _save_thread(chat_id, msgs) -> None:
     redis_set(_thread_key(chat_id), msgs[-_MAX_MSGS:])
 
 
-def _load_index() -> dict:
-    idx = redis_get(_INDEX_KEY)
+def _load_index(strict=False) -> dict:
+    if strict and kv_configured():
+        clear_kv_cache(_INDEX_KEY)
+        idx = redis_get_strict(_INDEX_KEY)
+    else:
+        idx = redis_get(_INDEX_KEY)
     return idx if isinstance(idx, dict) else {}
 
 
 def _acquire_lock(key):
     lock = None
-    for _ in range(20):
+    for _ in range(60):  # ~3 s wait, was ~1 s
         lock = redis_set_nx(key, 15)
         if lock is not False:
             break
@@ -80,6 +92,11 @@ def _acquire_lock(key):
 
 def _touch_index(chat_id, name=None, escalated=None) -> None:
     lock = _acquire_lock("support_index_lock")
+    if lock is False or (lock is None and kv_configured()):
+        # Fail closed: an unlocked index read-modify-write can wipe
+        # other customers' index entries (audit 2026-12-28). The
+        # index is a display/pending aid; the thread itself is safe.
+        return
     try:
         _touch_index_locked(chat_id, name, escalated)
     finally:
@@ -88,8 +105,10 @@ def _touch_index(chat_id, name=None, escalated=None) -> None:
 
 
 def _touch_index_locked(chat_id, name=None, escalated=None) -> None:
-    clear_kv_cache(_INDEX_KEY)
-    idx = _load_index()
+    try:
+        idx = _load_index(strict=True)
+    except KvUnavailableError:
+        return
     entry = idx.get(str(chat_id)) or {}
     if name:
         entry["name"] = name
@@ -119,8 +138,7 @@ def _append_message_locked(chat_id, sender: str, text: str,
         msg["file_id"] = file_id
     if extra:
         msg.update(extra)
-    clear_kv_cache(_thread_key(chat_id))
-    msgs = load_thread(chat_id)
+    msgs = load_thread(chat_id, strict=True)
     msgs.append(msg)
     _save_thread(chat_id, msgs)
     return msg, msgs
@@ -129,6 +147,8 @@ def _append_message_locked(chat_id, sender: str, text: str,
 def append_message(chat_id, sender: str, text: str, mtype: str = None,
                    file_id: str = None, extra: dict = None) -> dict:
     lock = _acquire_lock(f"support_lock:{chat_id}")
+    if lock is False or (lock is None and kv_configured()):
+        raise RuntimeError("support_lock_unavailable")
     try:
         msg, msgs = _append_message_locked(chat_id, sender, text,
                                            mtype, file_id, extra)
@@ -413,11 +433,27 @@ def agent_reply(chat_id, text: str, reply_to_ts=None,
     except (TypeError, ValueError):
         reply_to_ts = None
     lock = _acquire_lock(f"support_lock:{chat_id}")
+    if lock is False or (lock is None and kv_configured()):
+        # Fail closed (audit 2026-12-28): proceeding unlocked under
+        # contention is exactly how hook+backup double-replied.
+        # Caller gets 503 and retries; the customer msg stays pending.
+        return "lock_unavailable", None
     try:
-        clear_kv_cache(_thread_key(chat_id))
-        msgs = load_thread(chat_id)
+        try:
+            msgs = load_thread(chat_id, strict=True)
+        except KvUnavailableError:
+            return "lock_unavailable", None
         if not msgs or msgs[-1].get("from") != "user":
             return "already_answered", (msgs[-1] if msgs else None)
+        # Stale target: the customer sent ANOTHER message after the
+        # one this reply answers. Appending now would bury that
+        # newer message (thread would look answered). Refuse so the
+        # agent re-reads and answers the latest, covering both.
+        if reply_to_id and msgs[-1].get("mid") != reply_to_id:
+            return "already_answered", msgs[-1]
+        if reply_to_ts and not reply_to_id \
+                and msgs[-1].get("ts") != reply_to_ts:
+            return "already_answered", msgs[-1]
         if reply_to_id and any(
                 m.get("from") == "Muse"
                 and m.get("reply_to_id") == reply_to_id for m in msgs):
@@ -456,17 +492,37 @@ def agent_reply(chat_id, text: str, reply_to_ts=None,
     return "ok", msg
 
 
-def escalate(chat_id, summary: str) -> None:
-    """Hand a thread to the owner unanswered (money/complaint cases)."""
+def escalate(chat_id, summary: str) -> bool:
+    """Hand a thread to the owner unanswered (money/complaint cases).
+
+    Returns True when this call alerted (or the thread was already
+    escalated), False when the dedupe lock/store was unavailable —
+    the caller must retry rather than assume the owner was told.
+    Dedupe check+set is atomic under the index lock (audit
+    2026-12-28: it used to run outside the lock, so hook+backup
+    both passed the check and both alerted). A new customer message
+    resets the flag, so a genuinely new escalation still goes through.
+    """
     chat_id = str(chat_id)
     set_agent_typing(chat_id, False)
-    # Dedupe: hook + backup escalating the same thread must not
-    # alert the owner twice. A new customer message resets the
-    # flag (append_message), so a genuinely new escalation after
-    # that still goes through.
-    if (_load_index().get(chat_id) or {}).get("escalated"):
-        return
-    _touch_index(chat_id, escalated=True)
+    lock = _acquire_lock("support_index_lock")
+    if lock is False or (lock is None and kv_configured()):
+        return False
+    try:
+        try:
+            idx = _load_index(strict=True)
+        except KvUnavailableError:
+            return False
+        if (idx.get(chat_id) or {}).get("escalated"):
+            return True
+        entry = idx.get(chat_id) or {}
+        entry["updated"] = _now()
+        entry["escalated"] = True
+        idx[chat_id] = entry
+        redis_set(_INDEX_KEY, idx)
+    finally:
+        if lock is True:
+            redis_delete("support_index_lock")
     note = (
         "🚨 <b>Support Escalation</b>\n"
         f"👤 Customer: <code>{chat_id}</code>\n\n"
@@ -477,6 +533,7 @@ def escalate(chat_id, summary: str) -> None:
             bot.send_message(aid, note, parse_mode="HTML")
         except Exception:
             pass
+    return True
 
 
 def pending_threads() -> list:

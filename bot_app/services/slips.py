@@ -13,14 +13,25 @@ from bot_app.timeutil import myanmar_now
 
 from bot_app.extensions import bot
 from bot_app.services.billing import update_user_balance
-from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
-    redis_delete_if_value, redis_get, redis_set, redis_set_nx)
+from bot_app.storage.kv import (KvUnavailableError, blob_lock,
+    clear_kv_cache, kv_configured, redis_delete, redis_delete_if_value,
+    redis_get, redis_get_strict, redis_set, redis_set_nx)
 from bot_app.storage.paths import AUDIT_LOGS_FILE, SLIPS_FILE
 
 logger = logging.getLogger(__name__)
 
 
-def load_all_slips() -> dict:
+def load_all_slips(strict=False) -> dict:
+    """All slips. ``strict=True`` (writers) raises RuntimeError on a
+    KV outage in production instead of reading {}/stale file data
+    and writing it back over the real blob (audit 2026-12-28)."""
+    if strict and kv_configured():
+        clear_kv_cache("admin_slips_data")
+        try:
+            data = redis_get_strict("admin_slips_data")
+        except KvUnavailableError as exc:
+            raise RuntimeError("slips_unavailable") from exc
+        return data if isinstance(data, dict) else {}
     data = redis_get("admin_slips_data")
     if data is not None and isinstance(data, dict):
         return data
@@ -92,8 +103,7 @@ def _persist_slip(slip: dict) -> bool:
     lock, so a review can never wipe a slip recorded while it ran."""
     try:
         with _slips_blob_lock():
-            clear_kv_cache("admin_slips_data")
-            slips = load_all_slips()
+            slips = load_all_slips(strict=True)
             slips[str(slip.get("id"))] = slip
             return save_all_slips(slips)
     except RuntimeError:
@@ -287,7 +297,7 @@ def _record_slip_locked(
     ocr_datetime: str | None = None,
     ocr_brand: str = "",
 ) -> dict:
-    slips = load_all_slips()
+    slips = load_all_slips(strict=True)
     # No ID supplied: mint TP-<tx last 7> (random TP- fallback).
     if not str(slip_id or "").strip():
         slip_id = generate_unique_slip_id(
@@ -518,7 +528,21 @@ def load_audit_logs() -> list:
 
 def record_audit_log(admin_id: str | int, action: str, target_type: str, target_id: str, details: dict | None = None):
     try:
-        logs = redis_get("admin_audit_logs") or []
+        with blob_lock("admin_audit_logs"):
+            _record_audit_log_locked(admin_id, action, target_type,
+                                     target_id, details)
+    except Exception:
+        pass
+
+
+def _record_audit_log_locked(admin_id, action, target_type, target_id,
+                             details=None):
+    try:
+        if kv_configured():
+            clear_kv_cache("admin_audit_logs")
+            logs = redis_get_strict("admin_audit_logs") or []
+        else:
+            logs = redis_get("admin_audit_logs") or []
         if not logs and os.path.exists(AUDIT_LOGS_FILE):
             with open(AUDIT_LOGS_FILE, "r") as f:
                 logs = json.load(f)
@@ -603,7 +627,7 @@ def rewrite_admin_alerts(admin_messages, caption, reply_markup, slip_id=""):
 def update_slip_admin_alert(slip_id, admin_messages, admin_caption):
     """Persist corrected alert ids/caption after a slip-id collision rename."""
     with _slips_blob_lock():
-        slips = load_all_slips(); slip = slips.get(str(slip_id))
+        slips = load_all_slips(strict=True); slip = slips.get(str(slip_id))
         if not slip:
             logger.warning("slip admin alert update missing slip=%s", slip_id)
             return False
@@ -622,6 +646,42 @@ def _sync_admin_messages(slip: dict, badge: str):
     for entry in messages:
         _edit_admin_message(entry, entry.get("caption") or caption, badge,
                             slip_id=slip.get("id", ""), reply_markup=None)
+
+
+def _alert_uncredited_slip(slip: dict) -> None:
+    from bot_app.config import ADMIN_CHAT_IDS
+    text = (
+        "🚨 <b>Slip APPROVED ဖြစ်ပြီး ငွေ မဝင်သေးပါ</b>\n\n"
+        f"🧾 Top-Up ID: <code>{slip.get('id')}</code>\n"
+        f"👤 Customer ID: <code>{slip.get('chat_id')}</code>\n"
+        f"💵 ပမာဏ: <b>{int(slip.get('amount') or 0):,} MMK</b>\n\n"
+        "Wallet credit မအောင်မြင်ဘဲ Slip က APPROVED အဖြစ် ကျန်နေပါသည် — "
+        "Customer wallet ကို စစ်ပြီး ကိုယ်တိုင် ထည့်ပေးပါ / ပြင်ပေးပါခင်ဗျာ။"
+    )
+    for aid in ADMIN_CHAT_IDS:
+        try:
+            bot.send_message(aid, text, parse_mode="HTML")
+        except Exception:
+            pass
+
+
+def scan_uncredited_approved_slips() -> dict:
+    """Daily recovery scan: APPROVED slips with credited=False.
+
+    These are claim-first approvals whose wallet credit failed and
+    whose rollback also failed (or the process died mid-credit).
+    They never auto re-credit (double-money risk if the credit
+    actually landed); admins are alerted each daily run until the
+    slip is fixed by hand. Legacy slips without the field are
+    assumed credited.
+    """
+    stuck = [slip for slip in load_all_slips().values()
+             if str(slip.get("status", "")).upper() == "APPROVED"
+             and slip.get("credited") is False]
+    for slip in stuck:
+        _alert_uncredited_slip(slip)
+    return {"uncredited": len(stuck),
+            "slip_ids": [str(slip.get("id")) for slip in stuck]}
 
 
 def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", reason: str = "") -> dict:
@@ -674,7 +734,11 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
                     return {"success": False, "error": "service_unavailable",
                             "code": 503}
                 tx_acquired = tx_lock is True
-        return _review_slip_locked(slip_id, action, reviewed_by, reason)
+        try:
+            return _review_slip_locked(slip_id, action, reviewed_by, reason)
+        except RuntimeError:
+            return {"success": False, "error": "service_unavailable",
+                    "code": 503}
     finally:
         if tx_acquired and tx_lock_key:
             redis_delete(tx_lock_key)
@@ -683,7 +747,7 @@ def review_slip(slip_id: str, action: str, reviewed_by: str | int = "Admin", rea
 
 
 def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Admin", reason: str = "") -> dict:
-    slips = load_all_slips()
+    slips = load_all_slips(strict=True)
     slip = slips.get(str(slip_id))
     if not slip:
         return {"success": False, "error": "Slip not found", "code": 404}
@@ -767,10 +831,17 @@ def _review_slip_locked(slip_id: str, action: str, reviewed_by: str | int = "Adm
         # PENDING so it can be reviewed again once the wallet is back.
         try:
             new_balance, _ = update_user_balance(chat_id, amount)
-        except RuntimeError:
+        except Exception:
             slip["status"] = "PENDING"
             slip["credited"] = False
-            _persist_slip(slip)
+            if not _persist_slip(slip):
+                # Claim rollback failed: slip stays APPROVED +
+                # credited=False in the store. Alert admins NOW and
+                # let the daily scan keep surfacing it — previously
+                # this was silent and the customer never got money
+                # (audit 2026-12-28).
+                slip["status"] = "APPROVED"
+                _alert_uncredited_slip(slip)
             return {"success": False, "error": "wallet_unavailable", "code": 503}
         slip["credited"] = True
         _persist_slip(slip)  # best-effort; APPROVED already blocks re-credit

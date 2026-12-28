@@ -24,7 +24,8 @@ from bot_app.services.points import (
     load_all_points,
     save_all_points,
 )
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import (kv_configured, redis_delete, redis_get,
+                                redis_set, redis_set_nx)
 from bot_app.timeutil import myanmar_now
 
 # Scan throttle: the external pinger hits /reminder-check every
@@ -84,6 +85,23 @@ def run_cooldown_reminders(now: datetime | None = None) -> dict:
         return {"reminded": 0, "scanned": 0, "disabled": True}
 
     now = now or myanmar_now()
+    # Run claim (audit 2026-12-28): the scan marker is read-then-
+    # write, so two concurrent pingers both scanned and double-sent.
+    _claim = redis_set_nx("points_reminder_run_lock", 300)
+    if _claim is False:
+        return {"reminded": 0, "scanned": 0, "disabled": False,
+                "throttled": True}
+    if _claim is None and kv_configured():
+        return {"reminded": 0, "scanned": 0, "disabled": False,
+                "throttled": True}
+    try:
+        return _run_cooldown_reminders_locked(now)
+    finally:
+        if _claim is True:
+            redis_delete("points_reminder_run_lock")
+
+
+def _run_cooldown_reminders_locked(now) -> dict:
     try:
         last_scan = redis_get(_SCAN_MARKER_KEY)
         if isinstance(last_scan, (int, float)) and not isinstance(
@@ -115,14 +133,28 @@ def run_cooldown_reminders(now: datetime | None = None) -> dict:
     # landed mid-sweep (which reset the flag and re-opened the cooldown) is not
     # clobbered and not wrongly marked as reminded.
     if reminded_uids:
-        fresh = load_all_points()
-        changed = False
-        for uid in reminded_uids:
-            r = fresh.get(uid)
-            if _is_ready(r, now):
-                r["reminder_sent"] = True
-                changed = True
-        if changed:
-            save_all_points(fresh)
+        # Persist under the points blob lock with a strict load so a
+        # claim landing mid-sweep is never clobbered (2026-12-28).
+        try:
+            from bot_app.services.points import (
+                _acquire_blob_lock, _load_points_strict,
+                _release_blob_lock)
+            _lock = _acquire_blob_lock()
+            if _lock is False or (_lock is None and kv_configured()):
+                raise RuntimeError("points_unavailable")
+            try:
+                fresh = _load_points_strict()
+                changed = False
+                for uid in reminded_uids:
+                    r = fresh.get(uid)
+                    if _is_ready(r, now):
+                        r["reminder_sent"] = True
+                        changed = True
+                if changed:
+                    save_all_points(fresh)
+            finally:
+                _release_blob_lock(_lock)
+        except Exception:
+            pass  # flags retry next scan; sends already deduped by claim
 
     return {"reminded": len(reminded_uids), "scanned": len(data), "disabled": False}

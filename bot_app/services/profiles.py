@@ -9,7 +9,9 @@ import json
 import os
 import time
 
-from bot_app.storage.kv import clear_kv_cache, redis_get, redis_get_field, redis_set
+from bot_app.storage.kv import (blob_lock, clear_kv_cache, kv_configured,
+                                redis_get, redis_get_field,
+                                redis_get_strict, redis_set)
 from bot_app.storage.paths import USER_PROFILES_FILE
 from bot_app.timeutil import myanmar_now
 
@@ -96,16 +98,30 @@ def save_user_profile(chat_id, username="", first_name="", last_name="", full_na
                     return {**existing, "chat_id": uid}
             except Exception:
                 pass
-    clear_kv_cache("user_profiles")  # writer load
-    profiles = load_all_profiles()
-    # Re-merge against the fresh copy: another instance may have
-    # filled a field since the slice read.
-    fresh_existing = profiles.get(uid, {})
-    for k in ("username", "first_name", "last_name", "full_name", "first_seen"):
-        if not profile[k]:
-            profile[k] = fresh_existing.get(k, "")
-    profiles[uid] = profile
-    save_all_profiles(profiles)
+    # Whole-blob write under the blob lock + strict load (audit
+    # 2026-12-28): concurrent profile saves wiped each other, and a
+    # KV outage read {} and wrote it back over every profile.
+    try:
+        with blob_lock("user_profiles"):
+            if kv_configured():
+                clear_kv_cache("user_profiles")
+                data = redis_get_strict("user_profiles")
+                profiles = data if isinstance(data, dict) else {}
+            else:
+                clear_kv_cache("user_profiles")  # writer load
+                profiles = load_all_profiles()
+            # Re-merge against the fresh copy: another instance may
+            # have filled a field since the slice read.
+            fresh_existing = profiles.get(uid, {})
+            for k in ("username", "first_name", "last_name",
+                      "full_name", "first_seen"):
+                if not profile[k]:
+                    profile[k] = fresh_existing.get(k, "")
+            profiles[uid] = profile
+            save_all_profiles(profiles)
+    except Exception:
+        # Profile capture is best-effort; never break the interaction.
+        pass
     return profile
 
 

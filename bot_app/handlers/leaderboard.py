@@ -6,6 +6,7 @@ are resolved from the profile store — zero ``bot.get_chat`` calls per render.
 ``/lb_reset`` (admin-only, no menu UI) re-anchors the weekly period to today.
 """
 
+import html
 from telebot.apihelper import ApiTelegramException
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -38,7 +39,8 @@ def build_leaderboard_view(chat_id, mode: str = "7d"):
         lines.append(empty)
     else:
         for row in board["rows"]:
-            name = f"<b>{row['name']}</b>" if row["is_me"] else row["name"]
+            _safe = html.escape(str(row["name"]))
+            name = f"<b>{_safe}</b>" if row["is_me"] else _safe
             prefix = "▶ " if row["is_me"] else ""
             lines.append(f"{prefix}{_rank_label(row['rank'])} {name} — <b>{row['score']:,}</b>")
 
@@ -46,9 +48,9 @@ def build_leaderboard_view(chat_id, mode: str = "7d"):
     if me:
         lines.append("─────────────")
         if me["rank"]:
-            lines.append(f"▶ <b>{me['rank']}. {me['name']} (သင်) — {me['score']:,}</b>")
+            lines.append(f"▶ <b>{me['rank']}. {html.escape(str(me['name']))} (သင်) — {me['score']:,}</b>")
         else:
-            lines.append(f"▶ <b>{me['name']} (သင်)</b> — Points မရသေးပါ")
+            lines.append(f"▶ <b>{html.escape(str(me['name']))} (သင်)</b> — Points မရသေးပါ")
 
     return "\n".join(lines), _markup(mode)
 

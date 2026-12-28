@@ -16,7 +16,6 @@ So this module is intentionally **path-agnostic**:
 """
 
 import base64
-import hashlib
 import hmac
 import os
 import platform
@@ -25,7 +24,7 @@ import telebot
 from flask import Response, jsonify, redirect, render_template_string, request, send_from_directory
 
 from bot_app.config import (
-    MY_PAYMENT_PHONES, OCR_API_KEY, REQUIRED_CHANNEL, TELEGRAM_TOKEN,
+    MY_PAYMENT_PHONES, OCR_API_KEY, REQUIRED_CHANNEL,
     admin_chat_ids, admin_env_sources, admin_ids_masked, cron_secret,
     is_telegram_configured, outline_api_urls, reminder_cron_secret,
     telegram_webhook_secret, telegram_webhook_secret_enforced,
@@ -40,8 +39,17 @@ CRON_USER_AGENT = "vercel-cron"
 
 
 def diag_key():
-    """Access key for /diag: sha256(TELEGRAM_TOKEN)[:16] — token = the secret."""
-    return hashlib.sha256((TELEGRAM_TOKEN or "").encode()).hexdigest()[:16]
+    """Access key for /diag: the DIAG_SECRET env var, or "" (disabled).
+
+    Audit 2026-12-28 (High): the old key was sha256(TELEGRAM_TOKEN)[:16]
+    — a 64-bit hash of a secret that also signs other things — and the
+    payload returned full Outline API URLs (the server credentials)
+    while minting+deleting a test key on every call. /diag is now off
+    unless the owner sets DIAG_SECRET to a long random value (>= 32
+    chars), and the payload never contains URLs or creates keys.
+    """
+    secret = (os.environ.get("DIAG_SECRET") or "").strip()
+    return secret if len(secret) >= 32 else ""
 
 
 def _secret_matches(provided, secret):
@@ -92,9 +100,29 @@ def _webhook_secret_ok():
 
 
 def _process_update():
-    """Parse and dispatch one Telegram update (always ACK 200)."""
+    """Parse and dispatch one Telegram update (always ACK 200).
+
+    update_id dedupe (audit 2026-12-28): Telegram redelivers an update
+    when the webhook response is lost/slow; without a claim the same
+    message/callback ran twice (double buy prompts, double replies).
+    The claim is best-effort — if the KV store is unreachable we still
+    process (handler-level idempotency locks remain), because a deaf
+    bot is worse than a rare duplicate.
+    """
     try:
         json_string = request.get_data().decode("utf-8")
+        try:
+            import json as _json
+            _update_id = _json.loads(json_string).get("update_id")
+        except Exception:
+            _update_id = None
+        if isinstance(_update_id, int):
+            try:
+                from bot_app.storage.kv import redis_set_nx as _nx
+                if _nx(f"tg_update:{_update_id}", 2 * 86400) is False:
+                    return jsonify({"status": "ok", "duplicate": True}), 200
+            except Exception:
+                pass
         update = telebot.types.Update.de_json(json_string)
         if update:
             bot.process_new_updates([update])
@@ -159,8 +187,14 @@ def _notify_webhook_restore(guard):
 
 
 def _is_diag_request():
+    # Only the exact /diag path (when visible) + a configured long
+    # secret; a bare ?key= on any other GET must not trigger it.
+    if request.path not in ("/diag", "/api/index.py", "/index.py"):
+        return False
+    secret = diag_key()
     key = request.args.get("key", "")
-    return bool(key) and hmac.compare_digest(key, diag_key())
+    return bool(secret) and bool(key) and hmac.compare_digest(
+        key.encode("utf-8"), secret.encode("utf-8"))
 
 
 def _diag_payload():
@@ -171,30 +205,15 @@ def _diag_payload():
 
     for i, url in enumerate(urls, 1):
         label = f"s{i}"
-        get_ok = post_ok = False
+        get_ok = False
         try:
             gr = _requests.get(f"{url}/access-keys", verify=False, timeout=6)
             get_ok = 200 <= gr.status_code < 400
         except Exception:
             get_ok = False
-        try:
-            pr = _requests.post(f"{url}/access-keys", verify=False, timeout=8)
-            post_ok = 200 <= pr.status_code < 400
-            # remove the test key so the diag doesn't leave stray keys on the server
-            if post_ok:
-                try:
-                    kid = pr.json().get("id")
-                    if kid:
-                        _requests.delete(f"{url}/access-keys/{kid}", verify=False, timeout=8)
-                except Exception:
-                    pass
-        except Exception:
-            post_ok = False
-        connectivity[label] = {
-            "url": url if url else None,
-            "get": get_ok,
-            "post": post_ok,
-        }
+        # Never the URL itself: an Outline API URL embeds the server
+        # secret. GET-only probe — no test key is created/deleted.
+        connectivity[label] = {"get": get_ok}
 
     try:
         live_webhook = (getattr(bot.get_webhook_info(), "url", "") or "").strip()
@@ -384,6 +403,38 @@ def serve_icon():
     return resp
 
 
+@app.route("/manifest.webmanifest")
+def serve_manifest():
+    """Control Center PWA manifest with the correct content type.
+
+    Mirrors dashboard/public/manifest.webmanifest; without this route
+    the request fell through to the health text (text/html), so the
+    home-screen install lost its name/icons (audit 2026-12-28, Low).
+    """
+    import json as _json
+    manifest = {
+        "background_color": "#ffffff",
+        "display": "standalone",
+        "icons": [
+            {"purpose": "any maskable", "sizes": "192x192",
+             "src": "/icon-192.png?v=2", "type": "image/png"},
+            {"purpose": "any maskable", "sizes": "512x512",
+             "src": "/icon-512.png?v=2", "type": "image/png"},
+            {"sizes": "180x180", "src": "/apple-touch-icon.png?v=2",
+             "type": "image/png"},
+        ],
+        "name": "Control Center",
+        "scope": "/",
+        "short_name": "Control Center",
+        "start_url": "/",
+        "theme_color": "#070814",
+    }
+    resp = Response(_json.dumps(manifest),
+                    mimetype="application/manifest+json")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
 @app.route("/app")
 def mini_app_redirect():
     return redirect("/app/", code=302)
@@ -413,7 +464,7 @@ def entry(path=""):
             return jsonify({"error": "forbidden"}), 403
         return _process_update()
 
-    # Protected self-check: GET /diag?key=<sha256(TELEGRAM_TOKEN)[:16]>
+    # Protected self-check: GET /diag?key=<DIAG_SECRET> (disabled unless set)
     if _is_diag_request():
         return jsonify(_diag_payload()), 200
 
@@ -442,6 +493,16 @@ def entry(path=""):
                 lifecycle = run_lifecycle_checks(force=True)
             except Exception:
                 lifecycle = {"error": "lifecycle_failed"}
+            # APPROVED-but-uncredited slips (credit failed after the
+            # claim) must surface to admins daily until fixed — they
+            # were previously invisible (audit 2026-12-28).
+            slip_alert = {}
+            try:
+                from bot_app.services.slips import (
+                    scan_uncredited_approved_slips)
+                slip_alert = scan_uncredited_approved_slips()
+            except Exception:
+                slip_alert = {"error": "slip_scan_failed"}
             result = run_expiry_cron()
             # Daily Google Sheets backup of all bot records (no-op until the
             # owner configures the env vars; throttled to once per ~day).
@@ -453,6 +514,7 @@ def entry(path=""):
                 backup_result = {"ok": False, "reason": "error"}
             return jsonify({"status": "cron completed", "webhook_guard": guard,
                             "sheets_backup": backup_result,
+                            "uncredited_slips": slip_alert,
                             "lifecycle": lifecycle, **result}), 200
 
         except Exception:

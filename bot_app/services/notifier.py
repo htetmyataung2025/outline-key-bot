@@ -1,5 +1,6 @@
 """Nightly expiry cron: notify expiring/GB-full keys, delete overdue ones."""
 
+import html
 import re
 from datetime import datetime
 
@@ -87,7 +88,7 @@ def run_expiry_cron():
                                 try:
                                     bot.send_message(
                                         aid, 
-                                        f"🗑️ <b>Customer Key Expired:</b>\n\nKey: <code>{full_name}</code> သည် သက်တမ်းကုန်ဆုံးပြီး ကျော်လွန်သွားပါသဖြင့် Server ပေါ်မှ အလိုအလျောက် ဖျက်ဆီးလိုက်ပါပြီခင်ဗျာ။", 
+                                        f"🗑️ <b>Customer Key Expired:</b>\n\nKey: <code>{html.escape(str(full_name))}</code> သည် သက်တမ်းကုန်ဆုံးပြီး ကျော်လွန်သွားပါသဖြင့် Server ပေါ်မှ အလိုအလျောက် ဖျက်ဆီးလိုက်ပါပြီခင်ဗျာ။", 
                                         parse_mode="HTML"
                                     )
                                 except:
@@ -129,7 +130,7 @@ def run_expiry_cron():
                         try:
                             user_noti = (
                                 f"⚠️ <b>သတိပေးချက်:</b>\n\n"
-                                f"လူကြီးမင်း အသုံးပြုနေသော VPN Key ({full_name}) သည် <b>{user_warning}</b>\n\n"
+                                f"လူကြီးမင်း အသုံးပြုနေသော VPN Key ({html.escape(str(full_name))}) သည် <b>{user_warning}</b>\n\n"
                                 f"ဆက်လက် အသုံးပြုလိုပါက Bot ၏ '🛍️ Plan များဝယ်ရန်' မှတစ်ဆင့် ပြန်လည် ဝယ်ယူနိုင်ပါတယ်ဗျာ။ 🙏"
                             )
                             bot.send_message(target_chat_id, user_noti, parse_mode="HTML")
@@ -148,7 +149,7 @@ def run_expiry_cron():
                                 "expiry_warning",
                                 "⚠️ သတိပေးချက်",
                                 (
-                                    f"လူကြီးမင်း အသုံးပြုနေသော VPN Key ({full_name}) သည် {user_warning}\n\n"
+                                    f"လူကြီးမင်း အသုံးပြုနေသော VPN Key ({html.escape(str(full_name))}) သည် {user_warning}\n\n"
                                     f"ဆက်လက် အသုံးပြုလိုပါက H&E VPN App ၏ Plans မှဖြစ်စေ၊ Bot မှဖြစ်စေ ပြန်လည် ဝယ်ယူနိုင်ပါတယ်ဗျာ။ 🙏"
                                 ),
                             )
@@ -157,7 +158,7 @@ def run_expiry_cron():
 
                     admin_noti = (
                         f"📢 <b>Customer သတိပေးချက်</b>\n"
-                        f"👤 အသုံးပြုသူ: {full_name}\n"
+                        f"👤 အသုံးပြုသူ: {html.escape(str(full_name))}\n"
                         f"⚠️ အခြေအနေ: {reason_text}\n"
                         f"🆔 User ID: {target_chat_id if target_chat_id else 'မသိရှိပါ'}"
                     )

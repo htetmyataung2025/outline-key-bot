@@ -7,8 +7,9 @@ import time
 from contextlib import contextmanager
 
 from bot_app.services.orders import load_key_orders
-from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
-                                redis_get, redis_set, redis_set_nx)
+from bot_app.storage.kv import (KvUnavailableError, clear_kv_cache,
+                                kv_configured, redis_delete, redis_get,
+                                redis_get_strict, redis_set, redis_set_nx)
 from bot_app.storage.paths import PERSISTENT_KEYS_FILE
 from bot_app.utils import extract_chat_id_from_key_name
 
@@ -21,8 +22,8 @@ from bot_app.utils import extract_chat_id_from_key_name
 # None + not kv_configured() = dev/tests, proceed unlocked.
 _REGISTRY_LOCK_KEY = "registry_lock"
 _REGISTRY_LOCK_TTL_S = 30
-_REGISTRY_LOCK_RETRIES = 5
-_REGISTRY_LOCK_RETRY_DELAY_S = 0.1
+_REGISTRY_LOCK_RETRIES = 50
+_REGISTRY_LOCK_RETRY_DELAY_S = 0.15
 
 
 @contextmanager
@@ -110,9 +111,18 @@ def clean_key_label(name: str) -> str:
     return label.strip() or name.strip()
 
 
-def load_persistent_keys(fresh=False):
+def load_persistent_keys(fresh=False, strict=False):
     # Read-modify-write callers clear_kv_cache() first (60 s display
-    # cache must never feed a whole-blob overwrite).
+    # cache must never feed a whole-blob overwrite). strict=True
+    # (writers) raises on a KV outage instead of reading {}/stale
+    # file data and writing it back over the registry (2026-12-28).
+    if strict and kv_configured():
+        clear_kv_cache("persistent_keys_registry")
+        try:
+            data = redis_get_strict("persistent_keys_registry")
+        except KvUnavailableError as exc:
+            raise RuntimeError("registry_unavailable") from exc
+        return data if isinstance(data, dict) else {}
     data = redis_get("persistent_keys_registry", fresh=fresh)
     if data is not None:
         return data
@@ -132,8 +142,7 @@ def save_persistent_key(server_num, key_id, name, access_url, limit_bytes=None, 
 
 
 def _save_persistent_key_locked(server_num, key_id, name, access_url, limit_bytes=None, order_id=None, chat_id=None):
-    clear_kv_cache("persistent_keys_registry")  # writer load
-    registry = load_persistent_keys()
+    registry = load_persistent_keys(strict=True)
     uid = f"{server_num}_{key_id}"
 
     # Trailing-date expiry only (audit M15); a name with no trailing date
@@ -175,8 +184,7 @@ def update_persistent_key_fields(server_num, key_id, *, name=None,
     closed instead of overwriting a concurrent writer's whole blob.
     """
     with _registry_lock():
-        clear_kv_cache("persistent_keys_registry")  # writer load
-        registry = load_persistent_keys()
+        registry = load_persistent_keys(strict=True)
         uid = f"{server_num}_{key_id}"
         entry = registry.get(uid)
         if entry is None:
@@ -286,8 +294,7 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
         registry = load_persistent_keys()
         if not _apply(registry):
             return
-        clear_kv_cache("persistent_keys_registry")  # writer load
-        registry = load_persistent_keys()
+        registry = load_persistent_keys(strict=True)
         if _apply(registry):
             redis_set("persistent_keys_registry", registry)
             try:
@@ -299,8 +306,7 @@ def sync_keys_to_persistent_registry(server_num, keys_data):
 def delete_persistent_key(server_num, key_id):
     """Remove a key from the persistent registry. Returns True if an entry was removed."""
     with _registry_lock():
-        clear_kv_cache("persistent_keys_registry")  # writer load
-        registry = load_persistent_keys()
+        registry = load_persistent_keys(strict=True)
         uid = f"{server_num}_{key_id}"
         removed = registry.pop(uid, None)
 

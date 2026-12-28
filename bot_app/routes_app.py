@@ -27,6 +27,7 @@ Rate limiting: fixed-window per client IP (Redis INCR when configured,
 in-memory fallback otherwise), following ``bot_app/helpers/rate_limit.py``.
 """
 
+import html
 import base64
 import binascii
 import hashlib
@@ -1372,7 +1373,7 @@ def _app_topup_impl():
     admin_alert_text = (
         f"📥 <b>H&E VPN App Top-Up Slip အသစ် ရောက်ရှိပါသည်!</b>\n\n"
         f"🧾 <b>Top-Up ID:</b> <code>{slip_id}</code>\n"
-        f"👤 <b>Customer:</b> @{username} (<code>{chat_id}</code>)\n"
+        f"👤 <b>Customer:</b> @{html.escape(str(username))} (<code>{chat_id}</code>)\n"
         f"💵 <b>ပမာဏ:</b> <code>{amount:,} Ks</code>{amount_note}\n\n"
         f"<i>စစ်ဆေးပြီးပါက အောက်ပါ Approve / Reject ခလုတ်များဖြင့် သတ်မှတ်ပေးပါခင်ဗျာ။</i>"
     )
@@ -1897,7 +1898,7 @@ def _app_buy_impl():
                     f"<b>{'♻️ H&E VPN App မှ Renew ဝယ်ယူမှု' if is_renewal else '🛍️ H&E VPN App မှ ကီးဝယ်ယူသွားပါပြီ'}</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
-                    f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
+                    f"👤 Customer: {html.escape(str(user_name))} (ID: <code>{chat_id}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
                     f"📡 Server: {get_server_label(server_num)}\n"
                     f"💵 ရရှိငွေ: {amount:,} MMK\n"
@@ -2171,10 +2172,10 @@ def app_key_replace():
             buyer = profile.get("full_name") or "Customer"
             alert_text = (
                 f"♻️ <b>KEY REPLACEMENT REQUEST</b> (H&E VPN App)\n\n"
-                f"👤 ဝယ်ယူသူ: {buyer}\n"
+                f"👤 ဝယ်ယူသူ: {html.escape(str(buyer))}\n"
                 f"🆔 Chat ID: <code>{chat_id}</code>\n"
                 f"📡 Server: Server {old_server_num}\n"
-                f"🔑 Key အဟောင်း: {entry.get('name') or ''}\n"
+                f"🔑 Key အဟောင်း: {html.escape(str(entry.get('name') or ''))}\n"
                 f"🧰 ကျန်ရှိ Data: <b>{'∞' if total_gb is None else rem_gb} GB</b> / {'∞' if total_gb is None else total_gb} GB\n"
                 f"⏰ သက်တမ်းကုန်ရက်: <b>{exp_str}</b>"
             )
@@ -2372,7 +2373,10 @@ def app_support_send():
         return jsonify({"error": "message_too_long"}), 400
     from bot_app.services.support_chat import customer_say
     name = _support_display_name(chat_id) or f"User {chat_id}"
-    msg = customer_say(chat_id, name, text)
+    try:
+        msg = customer_say(chat_id, name, text)
+    except RuntimeError:
+        return jsonify({"error": "service_unavailable"}), 503
     return jsonify({"success": True, "message": msg})
 
 
@@ -2407,7 +2411,10 @@ def app_support_send_photo():
         return jsonify({"error": "bad_image"}), 400
     from bot_app.services.support_chat import customer_say_photo
     name = _support_display_name(chat_id) or f"User {chat_id}"
-    msg = customer_say_photo(chat_id, name, image, caption)
+    try:
+        msg = customer_say_photo(chat_id, name, image, caption)
+    except RuntimeError:
+        return jsonify({"error": "service_unavailable"}), 503
     if msg is None:
         return jsonify({"error": "photo_delivery_failed"}), 502
     return jsonify({"success": True, "message": msg})
@@ -2514,6 +2521,10 @@ def app_support_agent_reply():
     status, msg = agent_reply(chat_id, text,
                               reply_to_ts=data.get("reply_to_ts"),
                               reply_to_id=data.get("reply_to_id"))
+    if status == "lock_unavailable":
+        # Fail-closed double-reply guard: retry shortly, do not
+        # compose a second reply.
+        return jsonify({"error": "lock_unavailable"}), 503
     if status == "owner_present":
         return jsonify({"error": "owner_present"}), 409
     if status == "already_answered":
@@ -2557,7 +2568,8 @@ def app_support_agent_escalate():
     if not chat_id or not summary:
         return jsonify({"error": "chat_id and summary are required"}), 400
     from bot_app.services.support_chat import escalate
-    escalate(chat_id, summary)
+    if not escalate(chat_id, summary):
+        return jsonify({"error": "lock_unavailable"}), 503
     return jsonify({"success": True})
 
 

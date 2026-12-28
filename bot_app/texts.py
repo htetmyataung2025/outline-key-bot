@@ -1,5 +1,6 @@
 """User-facing message builders (pure strings; sending lives in handlers)."""
 
+import html
 from bot_app.config import REQUIRED_CHANNEL
 
 
@@ -14,7 +15,7 @@ def force_join_text():
 
 def welcome_text(full_name):
     return (
-        f"👋 မင်္ဂလာပါ {full_name}!\n"
+        f"👋 မင်္ဂလာပါ {html.escape(str(full_name))}!\n"
         "H & E FEATURE PREMIUM VPN ဝန်ဆောင်မှု Bot မှ ကြိုဆိုပါတယ်။\n\n"
         "👇 အောက်ခြေက Menu Button တွေကို အသုံးပြုပြီး မိမိတို့ အလိုရှိရာကို ရွေးချယ်နိုင်ပါတယ်ခင်ဗျာ။"
     )

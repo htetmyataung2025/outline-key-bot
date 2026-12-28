@@ -1,5 +1,7 @@
-from datetime import timedelta
 """Main menu dispatcher: reply-keyboard text router + state dialogs."""
+
+import html
+from datetime import timedelta
 
 import random
 import re
@@ -201,7 +203,7 @@ def _claim_shared_redeem_code(chat_id, message, matched_code_key, is_admin, vali
 
     success_msg = (
         f"🎉 <b>ဂုဏ်ယူပါတယ်ခင်ဗျာ! Redeem Code အောင်မြင်စွာ အသုံးပြုပြီးပါပြီ။</b>\n\n"
-        f"👤 <b>အသုံးပြုသူ:</b> {user_name}{crown_icon}\n"
+        f"👤 <b>အသုံးပြုသူ:</b> {html.escape(str(user_name))}{crown_icon}\n"
         f"🎟️ <b>Code:</b> <code>{matched_code_key}</code>\n"
         f"💵 <b>ရရှိသော Wallet ငွေ:</b> <b>+{awarded_amt:,} MMK</b>\n"
         f"⏰ <b>ငွေသက်တမ်း:</b> <b>{validity_days} ရက် (ကုန်ဆုံးရက်: {exp_disp})</b>\n\n"
@@ -214,7 +216,7 @@ def _claim_shared_redeem_code(chat_id, message, matched_code_key, is_admin, vali
         try:
             bot.send_message(
                 aid,
-                f"🎟️ <b>Shared Redeem Code Claimed:</b>\n\nCustomer: {user_name}{crown_icon} (ID: <code>{chat_id}</code>) သည် Code <code>{matched_code_key}</code> မှ <b>{awarded_amt:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီ။\n(လက်ကျန် ပမာဏ: {remaining:,} MMK)",
+                f"🎟️ <b>Shared Redeem Code Claimed:</b>\n\nCustomer: {html.escape(str(user_name))}{crown_icon} (ID: <code>{chat_id}</code>) သည် Code <code>{matched_code_key}</code> မှ <b>{awarded_amt:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီ။\n(လက်ကျန် ပမာဏ: {remaining:,} MMK)",
                 parse_mode="HTML"
             )
         except Exception:
@@ -472,7 +474,7 @@ def handle_all_messages(message):
 
         wallet_text = (
             f"💳 <b>လူကြီးမင်း၏ Wallet အချက်အလက်</b>\n\n"
-            f"👤 <b>အသုံးပြုသူ:</b> {full_name}{crown}\n"
+            f"👤 <b>အသုံးပြုသူ:</b> {html.escape(str(full_name))}{crown}\n"
             f"🆔 <b>Chat ID:</b> <code>{chat_id}</code>\n\n"
             f"💵 <b>လက်ကျန်ငွေ ပမာဏ:</b> {main_bal_disp}\n"
             f"🎁 <b>Redeem လက်ကျန်ငွေ:</b> {bonus_bal:,} MMK\n"
@@ -689,7 +691,7 @@ def handle_all_messages(message):
 
                 success_msg = (
                     f"🎉 <b>ဂုဏ်ယူပါတယ်ခင်ဗျာ! Redeem Code အောင်မြင်စွာ အသုံးပြုပြီးပါပြီ။</b>\n\n"
-                    f"👤 <b>အသုံးပြုသူ:</b> {user_name}{crown_icon}\n"
+                    f"👤 <b>အသုံးပြုသူ:</b> {html.escape(str(user_name))}{crown_icon}\n"
                     f"🎟️ <b>Code:</b> <code>{matched_code_key}</code>\n"
                     f"💵 <b>ရရှိသော Wallet ငွေ:</b> <b>+{amt_to_add:,} MMK</b>\n"
                     f"⏰ <b>ငွေသက်တမ်း:</b> <b>{validity_days} ရက် (ကုန်ဆုံးရက်: {exp_disp})</b>\n\n"
@@ -702,7 +704,7 @@ def handle_all_messages(message):
                     try:
                         bot.send_message(
                             aid, 
-                            f"🎟️ <b>Single Redeem Code Claimed:</b>\n\nCustomer: {user_name}{crown_icon} (ID: <code>{chat_id}</code>) သည် Code <code>{matched_code_key}</code> ဖြင့် <b>{amt_to_add:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီခင်ဗျာ။",
+                            f"🎟️ <b>Single Redeem Code Claimed:</b>\n\nCustomer: {html.escape(str(user_name))}{crown_icon} (ID: <code>{chat_id}</code>) သည် Code <code>{matched_code_key}</code> ဖြင့် <b>{amt_to_add:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီခင်ဗျာ။",
                             parse_mode="HTML"
                         )
                     except:
@@ -838,10 +840,10 @@ def handle_all_messages(message):
 
             alert_text = (
                 f"♻️ <b>KEY REPLACEMENT REQUEST</b>\n\n"
-                f"👤 ဝယ်ယူသူ: {message.from_user.first_name}\n"
+                f"👤 ဝယ်ယူသူ: {html.escape(str(message.from_user.first_name or ''))}\n"
                 f"🆔 Chat ID: <code>{chat_id}</code>\n"
                 f"📡 Server: Server {server_num}\n"
-                f"🔑 Key အဟောင်း: {full_name}\n"
+                f"🔑 Key အဟောင်း: {html.escape(str(full_name))}\n"
                 f"🧰 ကျန်ရှိ Data: <b>{rem_gb} GB</b> / {total_gb} GB\n"
                 f"⏰ သက်တမ်းကုန်ရက်: <b>{exp_date}</b>"
             )

@@ -16,6 +16,7 @@ App support (researched 2026-10, see memory/2026-10-01_PROGRESS.md):
 import base64
 import hashlib
 import hmac
+import time
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -30,25 +31,49 @@ def _sig_secret() -> bytes:
     return hmac.new(_GO_SALT, TELEGRAM_TOKEN.encode(), hashlib.sha256).digest()
 
 
+_GO_TOKEN_TTL_S = 90 * 86400
+
+
 def make_go_token(server_num, key_id) -> str:
-    """Opaque, unguessable handle for (server, key) — no key data embedded."""
-    payload = f"{server_num}:{key_id}".encode()
-    sig = hmac.new(_sig_secret(), payload, hashlib.sha256).hexdigest()[:16]
+    """Opaque, unguessable handle for (server, key) — no key data embedded.
+
+    v2 tokens expire after 90 days and carry a 128-bit signature
+    (audit 2026-12-28, Low: v1 links never expired, so a forwarded
+    /go link worked forever). Buttons are regenerated on every
+    My Keys view, so expiry only kills stale forwarded links.
+    """
+    exp = int(time.time()) + _GO_TOKEN_TTL_S
+    payload = f"v2:{server_num}:{key_id}:{exp}".encode()
+    sig = hmac.new(_sig_secret(), payload, hashlib.sha256).hexdigest()[:32]
     return base64.urlsafe_b64encode(payload + b":" + sig.encode()).decode().rstrip("=")
 
 
 def verify_go_token(token) -> tuple | None:
-    """Return (server_num, key_id) for a valid token, else None."""
+    """Return (server_num, key_id) for a valid token, else None.
+
+    Legacy v1 tokens (no expiry, 64-bit sig) are still accepted so
+    buttons in old Telegram messages keep working; every newly
+    minted button is v2 and expires.
+    """
     try:
         raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
         body, _, sig = raw.rpartition(":")
-        if not body or len(sig) != 16:
+        if not body or len(sig) not in (16, 32):
             return None
+        expected = hmac.new(_sig_secret(), body.encode(),
+                            hashlib.sha256).hexdigest()[:len(sig)]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        parts = body.split(":")
+        if parts[0] == "v2":
+            if len(parts) != 4:
+                return None
+            _, server, key_id, exp = parts
+            if not server or not key_id or int(exp) < int(time.time()):
+                return None
+            return server, key_id
         server, _, key_id = body.partition(":")
         if not server or not key_id:
-            return None
-        expected = hmac.new(_sig_secret(), body.encode(), hashlib.sha256).hexdigest()[:16]
-        if not hmac.compare_digest(sig, expected):
             return None
         return server, key_id
     except Exception:

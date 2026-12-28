@@ -1,5 +1,6 @@
 """Payment instruction text (pure string builder)."""
 
+import html
 from bot_app.config import MY_PAYMENT_PHONES
 
 
@@ -39,7 +40,7 @@ def build_admin_topup_notice(amount, new_balance, reason=""):
         f"💳 လက်ရှိ Wallet လက်ကျန်ငွေ: <b>{new_balance:,} MMK</b>",
     ]
     if reason and str(reason).strip():
-        lines.append(f"\n📝 မှတ်ချက်: {str(reason).strip()}")
+        lines.append(f"\n📝 မှတ်ချက်: {html.escape(str(reason).strip())}")
     lines.append(
         "\n🛍️ '<b>Plan များဝယ်ရန်</b>' Menu မှတစ်ဆင့် VPN Key များကို "
         "အချိန်မရွေး စိတ်ကြိုက် ဝယ်ယူနိုင်ပါပြီခင်ဗျာ!"
@@ -55,7 +56,7 @@ def build_admin_deduct_notice(amount, new_balance, reason=""):
         f"💳 လက်ရှိ Wallet လက်ကျန်ငွေ: <b>{new_balance:,} MMK</b>",
     ]
     if reason and str(reason).strip():
-        lines.append(f"\n📝 မှတ်ချက်: {str(reason).strip()}")
+        lines.append(f"\n📝 မှတ်ချက်: {html.escape(str(reason).strip())}")
     lines.append("\nℹ️ မေးမြန်းစရာရှိပါက Admin ထံ တိုက်ရိုက် ဆက်သွယ်ပေးပါခင်ဗျာ။")
     return "\n".join(lines)
 

@@ -31,11 +31,13 @@ from bot_app.storage.paths import (ADMIN_MSG_MAP_FILE, KEY_ORDERS_FILE, MAPPING_
 def _blob_lock(key):
     lock_key = f"blob_lock:{key}"
     lock = None
-    for attempt in range(21):
+    # ~8 s wait (was ~2 s): a legitimate buy/renew queued behind a
+    # slow blob writer must not fail closed (audit 2026-12-28).
+    for attempt in range(54):
         lock = redis_set_nx(lock_key, 30)
         if lock is not False:
             break
-        time.sleep(0.1)
+        time.sleep(0.15)
     if lock is False or (lock is None and kv_configured()):
         raise RuntimeError("blob_unavailable")
     try:
@@ -235,7 +237,11 @@ def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_s
         records = history_data.get(str(chat_id), [])
         old_clean = clean_ss_url(old_vpn_key or "")
         matched = False
-        for r in records:
+        # Newest record wins (audit 2026-12-28): renewals append
+        # records carrying the SAME vpn_key, so first-match updated
+        # the oldest purchase and left the current record pointing
+        # at the dead key (My Keys / renew picker broke).
+        for r in reversed(records):
             if old_clean and clean_ss_url(r.get("vpn_key", "")) == old_clean:
                 r["vpn_key"] = new_vpn_key
                 r["server"] = str(new_server_num)

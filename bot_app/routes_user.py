@@ -1,3 +1,4 @@
+import html
 import base64
 import json
 import queue
@@ -985,7 +986,7 @@ def purchase_plan():
             admin_alert = (
                 f"⚡ <b>စိတ်ကြိုက်သုံး 5 Device Plan အော်ဒါအသစ် (Mini App - ငွေပေးချေပြီး)</b>\n\n"
                 f"🧾 Order ID: <code>{order_id}</code>\n"
-                f"👤 ဝယ်ယူသူ: {user_name}\n"
+                f"👤 ဝယ်ယူသူ: {html.escape(str(user_name))}\n"
                 f"🆔 Chat ID: <code>{uid}</code>\n"
                 f"🛍️ Plan: <b>{plan['name']}</b>\n"
                 f"💵 ဖြတ်တောက်ပြီးငွေ: <b>{amount:,} MMK</b>\n\n"
@@ -1145,7 +1146,7 @@ def purchase_plan():
                     f"<b>{'♻️ H&E VPN Mini App မှ Renew ဝယ်ယူမှု' if is_renewal else '🛍️ H&E VPN Mini App မှ ကီးဝယ်ယူသွားပါပြီ'}</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
-                    f"👤 Customer: {user_name} (ID: <code>{uid}</code>)\n"
+                    f"👤 Customer: {html.escape(str(user_name))} (ID: <code>{uid}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
                     f"📡 Server: {get_server_display_name(server_num)}\n"
                     f"💵 ရရှိငွေ: {amount:,} MMK\n"
@@ -1210,9 +1211,16 @@ def upload_topup_slip():
         filename = secure_filename(file.filename)
         image_url = f"upload_{filename}"
         try:
-            file_bytes = file.read()
+            # Size cap (audit 2026-12-28, Low): read at most 10 MB+1
+            # so an oversized upload cannot exhaust memory/OCR.
+            file_bytes = file.read(10 * 1024 * 1024 + 1)
         except Exception:
             file_bytes = None
+        if file_bytes and len(file_bytes) > 10 * 1024 * 1024:
+            return jsonify({
+                "success": False, "error": "slip_photo_too_large",
+                "message": "ပုံ အရွယ်အစား ကြီးလွန်းပါသည် (10 MB ထက် မကျော်ရ)။",
+            }), 413
 
     # A slip without a photo is unverifiable — refuse it outright
     # (parity with Bot/App intakes; 2026-12-24 audit).
@@ -1288,7 +1296,7 @@ def upload_topup_slip():
     admin_alert_text = (
         f"📥 <b>Mini App Top-Up Slip အသစ် ရောက်ရှိပါသည်!</b>\n\n"
         f"🧾 <b>Top-Up ID:</b> <code>{slip_id}</code>\n"
-        f"👤 <b>Customer:</b> @{username} (<code>{uid}</code>)\n"
+        f"👤 <b>Customer:</b> @{html.escape(str(username))} (<code>{uid}</code>)\n"
         f"💵 <b>ပမာဏ:</b> <code>{amount:,} Ks</code>{amount_note}\n\n"
         f"<i>စစ်ဆေးပြီးပါက အောက်ပါ Approve / Reject ခလုတ်များဖြင့် သတ်မှတ်ပေးပါခင်ဗျာ။</i>"
     )
@@ -1504,7 +1512,7 @@ def replace_key(key_id):
         f"👤 Customer: <code>{uid}</code>\n"
         f"🧾 Order ID: <code>{matched_rec.get('order_id')}</code>\n"
         f"📡 Server: Server {server_num}\n"
-        f"🔑 Key အဟောင်း: {full_name}\n"
+        f"🔑 Key အဟောင်း: {html.escape(str(full_name))}\n"
         f"🧰 ကျန်ရှိ Data: <b>{rem_gb} GB</b> / {total_gb} GB\n"
         f"⏰ သက်တမ်းကုန်ရက်: <b>{exp_date}</b>"
     )
@@ -1798,7 +1806,7 @@ def redeem_promo_code():
             bot.send_message(
                 aid,
                 f"🎟️ <b>Mini App Redeem Code Claimed:</b>\n\n"
-                f"Customer: {user_name} (ID: <code>{uid}</code>) သည် Code <code>{matched_code_key}</code> ဖြင့် "
+                f"Customer: {html.escape(str(user_name))} (ID: <code>{uid}</code>) သည် Code <code>{matched_code_key}</code> ဖြင့် "
                 f"<b>+{awarded_amt:,} MMK</b> ({validity_days} ရက် သက်တမ်း) ရယူသွားပါပြီခင်ဗျာ။",
                 parse_mode="HTML"
             )

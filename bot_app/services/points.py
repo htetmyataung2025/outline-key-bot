@@ -137,11 +137,11 @@ def _acquire_blob_lock():
     users/workers (per-user lock alone lets two users overwrite each
     other's changes). True held / False busy / None no-KV."""
     lock = None
-    for attempt in range(20):
+    for attempt in range(54):  # ~8 s, was ~2 s (legit claim failed)
         lock = redis_set_nx(_POINTS_BLOB_LOCK_KEY, 30)
         if lock is not False:
             break
-        time.sleep(0.1)
+        time.sleep(0.15)
     return lock
 
 def _release_blob_lock(lock):
@@ -429,7 +429,10 @@ def try_claim(chat_id, now: datetime | None = None,
         return {"ok": False, "error": "service_unavailable"}
     try:
         clear_kv_cache(_POINTS_KV_KEY)
-        data = _load_points_strict()
+        try:
+            data = _load_points_strict()
+        except RuntimeError:
+            return {"ok": False, "error": "service_unavailable"}
         rec = _default_record()
         if isinstance(data.get(uid), dict):
             rec.update(data[uid])
@@ -519,7 +522,11 @@ def redeem_starter(chat_id) -> dict:
                 "points": get_points(chat_id)["points"]}
     try:
         clear_kv_cache(_POINTS_KV_KEY)
-        data = _load_points_strict()
+        try:
+            data = _load_points_strict()
+        except RuntimeError:
+            return {"ok": False, "error": "service_unavailable",
+                    "points": get_points(chat_id)["points"]}
         rec = _default_record()
         if isinstance(data.get(uid), dict):
             rec.update(data[uid])

@@ -1,5 +1,6 @@
 """Key replacement approval (admin callback)."""
 
+import html
 import requests
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -322,14 +323,41 @@ def _handle_admin_replace_callback_inner(call):
         except Exception:
             pass
 
+        # Registry + Auto Renew follow the new key (audit 2026-12-28):
+        # the old registry row lingered (stale My Keys / /go target)
+        # and the opt-in keyed by the old server:key_id silently
+        # stopped applying. Registry row is removed only when the
+        # old key really was deleted; a failed delete keeps it so
+        # the admin can still see/remove the live old key.
+        try:
+            from bot_app.services.lifecycle import carry_auto_renew
+            from bot_app.services.registry import delete_persistent_key
+            from bot_app.utils import clean_ss_url
+            _new_clean = clean_ss_url(new_key)
+            _new_key_id = None
+            for _entry in load_persistent_keys().values():
+                if (str(_entry.get("server")) == str(new_server_num)
+                        and clean_ss_url(_entry.get("access_url", ""))
+                        == _new_clean):
+                    _new_key_id = _entry.get("key_id")
+                    break
+            if _new_key_id:
+                carry_auto_renew(target_chat_id, old_server_num,
+                                 old_key_id, new_server_num, _new_key_id,
+                                 expire_date=expire_date)
+            if not delete_failed:
+                delete_persistent_key(old_server_num, old_key_id)
+        except Exception:
+            pass
+
         success_msg = (
             f"🎉 <b>လူကြီးမင်း၏ VPN Key ကို အဆင်ပြေစွာ အသစ် လဲလှယ်ပေးလိုက်ပါပြီခင်ဗျာ!</b>\n\n"
-            f"👤 <b>အသုံးပြုသူ:</b> {user_name}\n\n"
+            f"👤 <b>အသုံးပြုသူ:</b> {html.escape(user_name)}\n\n"
             f"📡 <b>Server အသစ်:</b> {get_server_label(new_server_num)}\n\n"
             f"🧰 <b>ကျန်ရှိသော Data:</b> {'∞' if unlimited_data else rem_gb} GB\n\n"
             f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}\n\n"
             f"🔑 <b>VPN Key အသစ်:</b>\n\n"
-            f"<code>{new_key}</code>\n\n"
+            f"<code>{html.escape(new_key)}</code>\n\n"
             f"☝️ Key ကို တစ်ချက်နှိပ်ရုံဖြင့် Auto Copy ကူးနိုင်သလို၊ အောက်က Button များကို နှိပ်ပြီးလည်း တိုက်ရိုက်ထည့်သွင်း အသုံးပြုနိုင်ပါပြီခင်ဗျာ။"
         )
         bot.send_message(target_chat_id, success_msg, parse_mode="HTML", reply_markup=get_key_delivery_markup(new_key))

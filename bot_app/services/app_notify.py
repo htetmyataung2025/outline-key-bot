@@ -13,7 +13,8 @@ the money flow that produced the event.
 import time
 import uuid
 
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import (blob_lock, clear_kv_cache, kv_configured,
+                                redis_get, redis_get_strict, redis_set)
 
 _MAX_ITEMS = 30
 # Inbox entries older than 3 days are dropped automatically (the user
@@ -40,22 +41,32 @@ def _key(chat_id) -> str:
     return f"app_notifs:{chat_id}"
 
 
+def _load_items_strict(key):
+    if kv_configured():
+        clear_kv_cache(key)
+        items = redis_get_strict(key)
+    else:
+        items = redis_get(key)
+    return items if isinstance(items, list) else []
+
+
 def push_app_notification(chat_id, ntype: str, title: str, body: str) -> None:
     try:
         key = _key(chat_id)
-        items = redis_get(key)
-        if not isinstance(items, list):
-            items = []
-        items = _fresh(items)
-        items.insert(0, {
-            "id": uuid.uuid4().hex[:12],
-            "ts": int(time.time()),
-            "type": ntype,
-            "title": title,
-            "body": body,
-            "read": False,
-        })
-        redis_set(key, items[:_MAX_ITEMS])
+        # Per-user lock + strict load (audit 2026-12-28): two pushes
+        # racing lost one notification; a KV outage read [] and
+        # overwrote the inbox with a single item.
+        with blob_lock(key, wait_s=3.0):
+            items = _fresh(_load_items_strict(key))
+            items.insert(0, {
+                "id": uuid.uuid4().hex[:12],
+                "ts": int(time.time()),
+                "type": ntype,
+                "title": title,
+                "body": body,
+                "read": False,
+            })
+            redis_set(key, items[:_MAX_ITEMS])
     except Exception:
         pass
 
@@ -82,17 +93,16 @@ def list_app_notifications(chat_id):
 def mark_app_notifications_read(chat_id) -> None:
     try:
         key = _key(chat_id)
-        items = redis_get(key)
-        if not isinstance(items, list):
-            return
-        raw_count = len(items)
-        items = _fresh(items)
-        changed = len(items) != raw_count
-        for item in items:
-            if isinstance(item, dict) and not item.get("read"):
-                item["read"] = True
-                changed = True
-        if changed:
-            redis_set(key, items)
+        with blob_lock(key, wait_s=3.0):
+            items = _load_items_strict(key)
+            raw_count = len(items)
+            items = _fresh(items)
+            changed = len(items) != raw_count
+            for item in items:
+                if isinstance(item, dict) and not item.get("read"):
+                    item["read"] = True
+                    changed = True
+            if changed:
+                redis_set(key, items)
     except Exception:
         pass

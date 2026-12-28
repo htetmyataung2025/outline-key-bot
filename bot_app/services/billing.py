@@ -62,16 +62,16 @@ from bot_app.storage.paths import EXPIRING_CREDITS_FILE, USED_REDEEMERS_FILE, WA
 
 # Per-user wallet lock (audit C4): TTL 30 s, 5 retries at 100 ms, then fail.
 _WALLET_LOCK_TTL_S = 30
-_WALLET_LOCK_RETRIES = 5
-_WALLET_LOCK_RETRY_DELAY_S = 0.1
+_WALLET_LOCK_RETRIES = 33
+_WALLET_LOCK_RETRY_DELAY_S = 0.15
 # Global blob lock: every wallet/credits mutation rewrites a
 # whole-customer-base blob, so mutations for DIFFERENT users must also
 # serialise. More retries than the per-user lock — under contention the
 # holder is a fast read-modify-write, and failing a purchase closed is
 # worse than waiting ~2 s for it.
 _WALLET_BLOB_LOCK_KEY = "wallet_blob_lock"
-_WALLET_BLOB_LOCK_RETRIES = 20
-_WALLET_BLOB_LOCK_RETRY_DELAY_S = 0.1
+_WALLET_BLOB_LOCK_RETRIES = 53
+_WALLET_BLOB_LOCK_RETRY_DELAY_S = 0.15
 
 _ADMIN_BALANCE = 999999999
 

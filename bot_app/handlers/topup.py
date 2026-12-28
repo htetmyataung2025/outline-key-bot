@@ -1,5 +1,6 @@
 """Topup amount selection, slip upload, admin approval."""
 
+import html
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
@@ -320,7 +321,7 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
     admin_alert_text = (
         f"💰 <b>ငွေဖြည့်ပြေစာအသစ် (Top-Up Request)</b>\n\n"
         f"🧾 Top-Up ID: <code>{topup_id}</code>\n\n"
-        f"👤 အသုံးပြုသူ: {user_name} ({username})\n\n"
+        f"👤 အသုံးပြုသူ: {html.escape(str(user_name))} ({html.escape(str(username))})\n\n"
         f"💵 ဖြည့်သွင်းငွေပမာဏ: <b>{topup_amt:,} MMK</b>\n\n"
         f"🆔 User Chat ID: <code>{chat_id}</code>"
         f"{amount_note}\n\n"

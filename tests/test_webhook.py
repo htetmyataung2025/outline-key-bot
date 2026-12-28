@@ -172,6 +172,9 @@ def test_diag_reports_config_status_for_the_owner(client, mock_bot, monkeypatch)
     from bot_app.config import admin_chat_ids
     from bot_app.routes import diag_key
 
+    # /diag is disabled unless DIAG_SECRET (>=32 chars) is configured
+    # (audit 2026-12-28); the old sha256(token) key no longer works.
+    monkeypatch.setenv("DIAG_SECRET", "d" * 40)
     monkeypatch.setattr("bot_app.routes.outline_api_urls", lambda: [])
     resp = client.get(f"/diag?key={diag_key()}")
     assert resp.status_code == 200

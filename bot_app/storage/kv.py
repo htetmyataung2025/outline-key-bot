@@ -61,6 +61,8 @@ import copy
 import json
 import re
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from bot_app.helpers.http_session import get_session
@@ -68,6 +70,12 @@ from bot_app.storage.supabase import get_supabase_config, is_supabase_configured
 
 _KV_TABLE = "kv_store"
 _SB_CACHE = {}
+# Ownership tokens for locks THIS process acquired via redis_set_nx.
+# redis_delete(key) on such a key releases only if the stored value
+# still matches our token, so a holder whose TTL expired mid-work can
+# never delete a later acquirer's lock (audit 2026-12-28: token-less
+# release at ~40 call sites). Explicit-value claims keep their value.
+_LOCK_TOKENS = {}
 _SB_CACHE_TTL = 20.0
 _SB_DISABLED_UNTIL = 0.0
 
@@ -569,7 +577,15 @@ def redis_incrby_with_expiry(key, amount, ttl_seconds):
 
 
 def redis_delete(key):
-    """DEL ``key``. True on success, False when unconfigured/unreachable."""
+    """DEL ``key``. True on success, False when unconfigured/unreachable.
+
+    If this process acquired ``key`` as a lock (redis_set_nx), the
+    delete is value-conditional on our ownership token — an expired
+    holder must not delete the next holder's lock.
+    """
+    token = _LOCK_TOKENS.pop(key, None)
+    if token is not None:
+        return redis_delete_if_value(key, token)
     _SB_CACHE.pop(key, None)
     _invalidate_field_cache(key)
     if not _is_sb_available():
@@ -602,6 +618,8 @@ def redis_delete_if_value(key, value):
     single atomic statement. Returns True only when a row was actually
     deleted; False on mismatch, unconfigured or unreachable backend.
     """
+    if _LOCK_TOKENS.get(key) == value:
+        _LOCK_TOKENS.pop(key, None)
     if not _is_sb_available():
         return False
     url, token = _sb_config()
@@ -660,7 +678,7 @@ def _set_nx_insert(key, ttl_seconds, value):
         return None
 
 
-def redis_set_nx(key, ttl_seconds, value="1"):
+def _redis_set_nx_raw(key, ttl_seconds, value="1"):
     """Acquire a short-lived lock: atomic insert-if-absent with a TTL.
 
     Used to guard non-idempotent flows (e.g. the points claim, wallet
@@ -715,3 +733,52 @@ def redis_set_nx(key, ttl_seconds, value="1"):
         return False
     except Exception:
         return None
+
+
+def redis_set_nx(key, ttl_seconds, value="1"):
+    """Acquire a lock/claim; see _redis_set_nx_raw for the contract.
+
+    The default value "1" is replaced with a unique ownership token
+    remembered in-process, making the matching redis_delete(key)
+    release token-safe at every existing call site. Callers passing
+    an explicit value (idempotency markers) keep it verbatim.
+    """
+    token = f"lock:{uuid.uuid4().hex}" if value == "1" else value
+    acquired = _redis_set_nx_raw(key, ttl_seconds, token)
+    if acquired is True and ttl_seconds <= 3600:
+        # Only short-lived locks are remembered: long claims
+        # (webhook dedupe, idempotency) are never released by key,
+        # and remembering every one would leak memory in the
+        # long-lived Spaceship process.
+        if len(_LOCK_TOKENS) > 5000:
+            for _old in list(_LOCK_TOKENS)[:1000]:
+                _LOCK_TOKENS.pop(_old, None)
+        _LOCK_TOKENS[key] = token
+    return acquired
+
+
+@contextmanager
+def blob_lock(key, ttl_seconds=30, wait_s=8.0):
+    """Serialise a whole-blob read-modify-write (shared helper).
+
+    Waits up to ``wait_s`` for a busy lock instead of failing a
+    legitimate writer after ~2 s (audit 2026-12-28); raises
+    RuntimeError("blob_unavailable") when still busy, or when the
+    lock service is down in a KV-configured environment (fail
+    closed). Dev/tests without KV proceed unlocked.
+    """
+    lock_key = f"blob_lock:{key}"
+    deadline = time.time() + wait_s
+    lock = None
+    while True:
+        lock = redis_set_nx(lock_key, ttl_seconds)
+        if lock is not False or time.time() >= deadline:
+            break
+        time.sleep(0.15)
+    if lock is False or (lock is None and kv_configured()):
+        raise RuntimeError("blob_unavailable")
+    try:
+        yield
+    finally:
+        if lock is True:
+            redis_delete(lock_key)

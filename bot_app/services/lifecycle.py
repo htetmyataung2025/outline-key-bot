@@ -37,8 +37,8 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot_app.config import ADMIN_CHAT_IDS, PLANS
 from bot_app.extensions import bot
 from bot_app.storage.kv import (
-    clear_kv_cache, kv_configured, redis_delete, redis_get, redis_set,
-    redis_set_nx,
+    blob_lock, clear_kv_cache, kv_configured, redis_delete, redis_get,
+    redis_set, redis_set_nx,
 )
 from bot_app.storage.paths import AUTO_RENEW_FILE, LIFECYCLE_STATE_FILE
 from bot_app.timeutil import myanmar_now, myanmar_today
@@ -113,7 +113,19 @@ def is_auto_renew_enabled(chat_id, server, key_id):
 
 def set_auto_renew(chat_id, server, key_id, plan_code, enabled,
                    expire_date=None):
-    """Persist one key's toggle; returns the stored entry."""
+    """Persist one key's toggle; returns the stored entry.
+
+    Whole-blob read-modify-write under the blob lock (audit
+    2026-12-28): concurrent toggles / the cron fail-marker update
+    used to last-writer-win each other's entries away.
+    """
+    with blob_lock(_AUTO_RENEW_KV):
+        return _set_auto_renew_locked(chat_id, server, key_id, plan_code,
+                                      enabled, expire_date)
+
+
+def _set_auto_renew_locked(chat_id, server, key_id, plan_code, enabled,
+                           expire_date=None):
     clear_kv_cache(_AUTO_RENEW_KV)
     data = load_auto_renew()
     user = data.setdefault(str(chat_id), {})
@@ -133,6 +145,48 @@ def set_auto_renew(chat_id, server, key_id, plan_code, enabled,
     user[ref] = entry
     save_auto_renew(data)
     return entry
+
+
+def carry_auto_renew(chat_id, old_server, old_key_id, new_server,
+                     new_key_id, expire_date=None):
+    """Move an Auto Renew opt-in to a replacement/moved key.
+
+    Replacement mints a NEW key id, so the toggle keyed by the old
+    server:key_id silently stopped applying (audit 2026-12-28).
+    Returns True when an enabled opt-in was carried over. The old
+    entry is disabled so it can never fire against a dead key.
+    """
+    if not chat_id or not new_key_id:
+        return False
+    if (str(old_server), str(old_key_id)) == (str(new_server),
+                                               str(new_key_id)):
+        return False
+    entry = auto_renew_entry(chat_id, old_server, old_key_id)
+    if not entry.get("enabled"):
+        return False
+    set_auto_renew(chat_id, new_server, new_key_id,
+                   entry.get("plan_code"), True,
+                   expire_date=expire_date or entry.get("expire_date"))
+    set_auto_renew(chat_id, old_server, old_key_id,
+                   entry.get("plan_code"), False,
+                   expire_date=entry.get("expire_date"))
+    return True
+
+
+def _mark_fail_notified(chat_id, server, key_id, expire_date):
+    """Record the failure notice under the blob lock; True if this
+    caller is the first to notify for this expiry."""
+    with blob_lock(_AUTO_RENEW_KV):
+        clear_kv_cache(_AUTO_RENEW_KV)
+        data = load_auto_renew()
+        stored = (data.get(str(chat_id)) or {}).get(
+            _key_ref(server, key_id)) or {}
+        if stored.get("fail_notified_expiry") == expire_date:
+            return False
+        stored["fail_notified_expiry"] = expire_date
+        data.setdefault(str(chat_id), {})[_key_ref(server, key_id)] = stored
+        save_auto_renew(data)
+        return True
 
 
 # ── key scanning / plan identification ───────────────────────────────
@@ -548,21 +602,50 @@ def _auto_renew_one(item, entry):
                 return "failed", "refund_failed"
             return "failed", "renew_failed_refunded"
 
-        save_sale_transaction(server, chat_id, plan_code, plan["name"],
-                              1, amount, order_id=order_id,
-                              is_renewal=True, purchase_type="auto_renew")
-        if not is_admin:
-            record_stock_sale(server, plan)
-        save_user_purchase_record(
-            chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
-            disp_gb=plan["data"], months_count=1,
-            price_str=f"{amount:,} Ks", server_num=server,
-            expire_date=expire_date, vpn_key=vpn_key, plan_code=plan_code,
-            is_renewal=True, purchase_type="auto_renew")
-
-        # Keep the toggle ON for the next cycle; record new expiry.
-        set_auto_renew(chat_id, server, key_id, plan_code, True,
-                       expire_date=expire_date)
+        # Money taken + key renewed: record writes are best-effort
+        # individually (audit 2026-12-28 High). The strict-blob
+        # regression made save_* raise on a KV blip, aborting the
+        # WHOLE auto-renew run after this debit — remaining customers
+        # never processed, this customer never notified. A failed
+        # record now alerts admins (order id + customer) instead.
+        _record_errors = []
+        for _label, _write in (
+            ("sale", lambda: save_sale_transaction(
+                server, chat_id, plan_code, plan["name"], 1, amount,
+                order_id=order_id, is_renewal=True,
+                purchase_type="auto_renew")),
+            ("stock", lambda: None if is_admin
+                else record_stock_sale(server, plan)),
+            ("purchase", lambda: save_user_purchase_record(
+                chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
+                disp_gb=plan["data"], months_count=1,
+                price_str=f"{amount:,} Ks", server_num=server,
+                expire_date=expire_date, vpn_key=vpn_key,
+                plan_code=plan_code, is_renewal=True,
+                purchase_type="auto_renew")),
+            # Keep the toggle ON for the next cycle; record new expiry.
+            ("toggle", lambda: set_auto_renew(
+                chat_id, server, key_id, plan_code, True,
+                expire_date=expire_date)),
+        ):
+            try:
+                _write()
+            except Exception:
+                _record_errors.append(_label)
+        if _record_errors:
+            for aid in ADMIN_CHAT_IDS:
+                try:
+                    bot.send_message(
+                        aid,
+                        "⚠️ <b>Auto Renew record save မအောင်မြင်ပါ</b>\n\n"
+                        f"🧾 Order ID: <code>{order_id}</code>\n"
+                        f"👤 Customer ID: <code>{chat_id}</code>\n"
+                        f"💵 ဖြတ်ငွေ: {amount:,} Ks (Key renew ပြီးပါပြီ)\n"
+                        f"❌ မသိမ်းနိုင်သော record: {', '.join(_record_errors)}\n"
+                        "ကိုယ်တိုင် စစ်ပေးပါခင်ဗျာ။",
+                        parse_mode="HTML")
+                except Exception:
+                    pass
         return "renewed", {
             "order_id": order_id, "expire_date": expire_date,
             "amount": amount, "vpn_key": vpn_key,
@@ -593,7 +676,13 @@ def run_auto_renewals(keys=None):
             _key_ref(item["server"], item["key_id"])) or {}
         if not entry.get("enabled"):
             continue
-        status, detail = _auto_renew_one(item, entry)
+        try:
+            status, detail = _auto_renew_one(item, entry)
+        except Exception:
+            # One customer's failure must never abort the run for
+            # everyone else (audit 2026-12-28).
+            failed += 1
+            continue
         label = html.escape(key_label(item))
         if status == "renewed":
             renewed += 1
@@ -627,16 +716,13 @@ def run_auto_renewals(keys=None):
         elif status in ("insufficient", "blocked", "failed"):
             failed += 1
             # One failure notice per key+expiry, however often we retry.
-            clear_kv_cache(_AUTO_RENEW_KV)
-            data = load_auto_renew()
-            stored = (data.get(item["chat_id"]) or {}).get(
-                _key_ref(item["server"], item["key_id"])) or {}
-            if stored.get("fail_notified_expiry") == item["expire_date"]:
-                continue
-            stored["fail_notified_expiry"] = item["expire_date"]
-            data.setdefault(item["chat_id"], {})[
-                _key_ref(item["server"], item["key_id"])] = stored
-            save_auto_renew(data)
+            try:
+                if not _mark_fail_notified(item["chat_id"], item["server"],
+                                           item["key_id"],
+                                           item["expire_date"]):
+                    continue
+            except Exception:
+                pass  # marker save failed: still notify once this run
 
             plan = PLANS.get(entry.get("plan_code") or item.get("plan_code") or "") or {}
             amount = int(plan.get("price") or 0)
@@ -685,6 +771,25 @@ def run_lifecycle_checks(force=False):
     if not force and now - last_scan < _PERIODIC_THROTTLE_S:
         result["key_scan"] = "throttled"
         return result
+    # Run claim (audit 2026-12-28): the throttle marker is
+    # read-then-write, so two concurrent pingers (or cron + pinger)
+    # both scanned — duplicate reminder DMs. One holder scans; the
+    # loser skips (the holder covers everyone). TTL bounds a crash.
+    _claim = redis_set_nx("lifecycle_key_scan_lock", 900)
+    if _claim is False:
+        result["key_scan"] = "in_progress"
+        return result
+    if _claim is None and kv_configured():
+        result["key_scan"] = "lock_unavailable"
+        return result
+    try:
+        return _run_key_scan(result, state, now)
+    finally:
+        if _claim is True:
+            redis_delete("lifecycle_key_scan_lock")
+
+
+def _run_key_scan(result, state, now):
     state["last_key_scan_ts"] = now
     _save_state(state)
 

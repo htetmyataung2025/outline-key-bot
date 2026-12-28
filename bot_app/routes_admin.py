@@ -1165,15 +1165,65 @@ def get_customer_detail(chat_id):
     }), 200
 
 
+def _parse_adjust_amount(value):
+    """Strict positive-int amount or None (audit 2026-12-28: int()
+    on garbage raised 500, float truncated, bool counted as 1)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        amount = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        amount = int(value.strip())
+    else:
+        return None
+    return amount if 0 < amount <= 100_000_000 else None
+
+
+def _adjust_claim(kind, chat_id, adj_type, amount, reason):
+    """Double-click / retry guard for CC money adjustments.
+
+    An explicit Idempotency-Key header (or body idempotency_key)
+    claims for 24 h; without one, an identical adjustment by the
+    same admin within 10 s is treated as a double-click (409).
+    Returns an error response tuple, or None to proceed. KV down in
+    production fails closed — the wallet write would fail anyway.
+    """
+    import hashlib
+    from bot_app.storage.kv import kv_configured, redis_set_nx
+    explicit = (request.headers.get("Idempotency-Key")
+                or (request.get_json(silent=True) or {}).get(
+                    "idempotency_key") or "")
+    explicit = str(explicit).strip()[:128]
+    if explicit:
+        key, ttl = f"cc_adj_idem:{kind}:{explicit}", 86400
+    else:
+        digest = hashlib.sha256(
+            f"{current_admin_id()}:{chat_id}:{adj_type}:{amount}:{reason}"
+            .encode()).hexdigest()[:24]
+        key, ttl = f"cc_adj_dup:{kind}:{digest}", 10
+    claim = redis_set_nx(key, ttl)
+    if claim is False:
+        return jsonify({"error": "duplicate_adjustment",
+                        "message": "ဒီ Adjustment ကို လုပ်ပြီးသားပါ — "
+                                   "နှစ်ခါ မလုပ်ပါ။"}), 409
+    if claim is None and kv_configured():
+        return jsonify({"error": "service_unavailable"}), 503
+    return None
+
+
 @admin_bp.route("/customers/<chat_id>/balance", methods=["POST"])
 def adjust_customer_balance(chat_id):
     data = request.get_json(silent=True) or {}
-    adj_type = data.get("adjustment_type", "TOPUP").upper()
-    amount = int(data.get("amount_ks", 0))
-    reason = data.get("reason", "Admin manual balance adjustment")
+    if not str(chat_id).lstrip("-").isdigit():
+        return jsonify({"error": "Invalid chat_id"}), 400
+    adj_type = str(data.get("adjustment_type", "TOPUP")).upper()
+    amount = _parse_adjust_amount(data.get("amount_ks", 0))
+    reason = str(data.get("reason", "Admin manual balance adjustment"))[:500]
 
-    if amount <= 0:
-        return jsonify({"error": "Amount must be greater than 0"}), 400
+    if amount is None:
+        return jsonify({"error": "Amount must be a positive integer"}), 400
+    if adj_type not in ("TOPUP", "DEDUCT"):
+        return jsonify({"error": "Invalid adjustment_type. Must be 'TOPUP' or 'DEDUCT'"}), 400
 
     from bot_app.helpers.payment_text import (
         build_admin_deduct_notice,
@@ -1181,7 +1231,13 @@ def adjust_customer_balance(chat_id):
     )
 
     if adj_type == "TOPUP":
-        new_balance, _ = update_user_balance(chat_id, amount)
+        _dup = _adjust_claim("balance", chat_id, adj_type, amount, reason)
+        if _dup is not None:
+            return _dup
+        try:
+            new_balance, _ = update_user_balance(chat_id, amount)
+        except RuntimeError:
+            return jsonify({"error": "wallet_unavailable"}), 503
         notice = build_admin_topup_notice(amount, new_balance, reason)
         # Manual admin credits grant points only when the owner explicitly
         # enables it in Settings (default OFF — comps are not customer
@@ -1207,11 +1263,15 @@ def adjust_customer_balance(chat_id):
                 "error": f"လက်ကျန်ငွေ ({current_total:,} Ks) ထက် ပို၍ နှုတ်ယူ၍ မရပါ။"
             }), 400
 
-        deducted, m_bal, b_bal, total_bal = admin_deduct_specific_funds(chat_id, amount, "all")
+        _dup = _adjust_claim("balance", chat_id, adj_type, amount, reason)
+        if _dup is not None:
+            return _dup
+        try:
+            deducted, m_bal, b_bal, total_bal = admin_deduct_specific_funds(chat_id, amount, "all")
+        except RuntimeError:
+            return jsonify({"error": "wallet_unavailable"}), 503
         new_balance = total_bal
         notice = build_admin_deduct_notice(amount, new_balance, reason)
-    else:
-        return jsonify({"error": "Invalid adjustment_type. Must be 'TOPUP' or 'DEDUCT'"}), 400
 
     # Notify the customer on Telegram. Skipped for admin targets (their balance
     # is a hardcoded sentinel, not a real wallet). Best-effort: a delivery
@@ -1253,12 +1313,14 @@ def adjust_customer_points(chat_id):
     from bot_app.services.points import admin_adjust_points, get_points
 
     data = request.get_json(silent=True) or {}
-    adj_type = data.get("adjustment_type", "GRANT").upper()
-    amount = int(data.get("amount", 0) or 0)
-    reason = data.get("reason", "Admin manual points adjustment")
+    if not str(chat_id).lstrip("-").isdigit():
+        return jsonify({"error": "Invalid chat_id"}), 400
+    adj_type = str(data.get("adjustment_type", "GRANT")).upper()
+    amount = _parse_adjust_amount(data.get("amount", 0))
+    reason = str(data.get("reason", "Admin manual points adjustment"))[:500]
 
-    if amount <= 0:
-        return jsonify({"error": "Amount must be greater than 0"}), 400
+    if amount is None:
+        return jsonify({"error": "Amount must be a positive integer"}), 400
     if adj_type not in ("GRANT", "DEDUCT"):
         return jsonify({"error": "Invalid adjustment_type. Must be 'GRANT' or 'DEDUCT'"}), 400
 
@@ -1269,15 +1331,21 @@ def adjust_customer_points(chat_id):
                 "error": f"Points လက်ကျန် ({current:,}) ထက် ပို၍ နှုတ်ယူ၍ မရပါ။"
             }), 400
 
+    _dup = _adjust_claim("points", chat_id, adj_type, amount, reason)
+    if _dup is not None:
+        return _dup
     delta = amount if adj_type == "GRANT" else -amount
     result = admin_adjust_points(chat_id, delta, admin_id=current_admin_id(), reason=reason)
+    if not result.get("ok", True):
+        return jsonify({"error": "points_unavailable"}), 503
     applied = int(result["applied"])
 
     # Notify the customer on Telegram, just like a wallet top-up/deduct. Skipped
     # for admin targets and no-op adjustments. Best-effort: a delivery failure
     # must not fail the adjustment the admin already committed.
     notified = False
-    reason_line = f"\n📝 အကြောင်းအရာ: {reason}" if reason and reason != "Admin manual points adjustment" else ""
+    import html as _html
+    reason_line = f"\n📝 အကြောင်းအရာ: {_html.escape(reason)}" if reason and reason != "Admin manual points adjustment" else ""
     if applied > 0:
         notice = (
             f"🎁 <b>Points ရရှိပါပြီ!</b>\n\n"

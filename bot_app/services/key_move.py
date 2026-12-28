@@ -176,6 +176,23 @@ def move_one_key(src, kid, dst, admin_id, metrics_cache=None):
         if old_deleted:
             delete_persistent_key(src, kid)
 
+        # Auto Renew opt-in follows the moved key (audit 2026-12-28).
+        if entry.get("chat_id"):
+            try:
+                from bot_app.services.lifecycle import carry_auto_renew
+                from bot_app.utils import clean_ss_url
+                _new_clean = clean_ss_url(new_key)
+                for _e in load_persistent_keys().values():
+                    if (str(_e.get("server")) == dst
+                            and clean_ss_url(_e.get("access_url", ""))
+                            == _new_clean):
+                        carry_auto_renew(entry.get("chat_id"), src, kid,
+                                         dst, _e.get("key_id"),
+                                         expire_date=entry.get("expire_date"))
+                        break
+            except Exception:
+                pass
+
         # Swap the purchase record to the new key/server in place so
         # App History / My Keys follow the move (best-effort).
         purchase_updated = False

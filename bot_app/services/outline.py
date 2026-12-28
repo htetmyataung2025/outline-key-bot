@@ -1421,7 +1421,7 @@ def fetch_key_from_server(api_url, input_value):
             if target_key:
                 return target_key, bytes_transferred, server_num
     except Exception as e:
-        print(f"Fetch Key Error on {api_url}:", e)
+        print("Fetch Key Error:", type(e).__name__)  # never log api_url (server secret)
         
     # Registry fallback (live /access-keys fetch failed): audit H5 — it must
     # use the SAME matching rules as the live branch above, or the #30
