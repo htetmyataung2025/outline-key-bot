@@ -143,6 +143,25 @@ def handle_photo_messages(message):
     save_user_id(chat_id)
     touch_user(message.from_user)
 
+    # 💬 Support Chat admin photo-reply FIRST. This handler registers
+    # before menu.handle_admin_support_photo (handlers/__init__ order:
+    # topup -> ... -> menu) and TeleBot runs the first matching photo
+    # handler, so without this check an admin answering a forwarded
+    # support message with a photo fell into the slip flow below and
+    # the customer never received it. Only a reply that actually maps
+    # to a support thread is consumed; anything else falls through to
+    # broadcast/slip handling exactly as before.
+    if (str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+            and getattr(message, "reply_to_message", None)
+            and message.photo):
+        from bot_app.services.support_chat import admin_reply_photo
+        if admin_reply_photo(
+                chat_id, message.reply_to_message.message_id,
+                message.photo[-1].file_id,
+                (message.caption or "").strip()):
+            bot.reply_to(message, "✅ App Support Chat ထဲ ပို့ပြီးပါပြီ။")
+            return
+
     if not is_user_subscribed(chat_id):
         send_force_join_message(chat_id)
         return

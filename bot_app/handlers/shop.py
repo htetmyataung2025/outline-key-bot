@@ -1,5 +1,6 @@
 """Plan browsing, wallet purchase, renew flow."""
 
+import html
 import random
 import string
 from datetime import timedelta
@@ -28,6 +29,79 @@ from bot_app.services.profiles import touch_user
 from bot_app.services.stock import record_stock_sale, stock_available, stock_out_message
 from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
 from bot_app.utils import is_user_subscribed
+
+# Confirm-button idempotency claim (owner audit 2026-12-28): the per-user
+# buy lock only blocks CONCURRENT taps — a queued second tap of the same
+# ✅ confirm button ran after the first finished and debited again
+# (renew: +60 days, money twice). Each confirm screen is one message, so
+# claim (chat, message, callback data) in KV for a day; a legitimate new
+# purchase always comes from a NEW confirm message. The claim is released
+# when the attempt ends without a completed purchase (insufficient
+# balance, refunded key failure, ...) so the same button can be retried.
+_CONFIRM_CLAIM_TTL_S = 86400
+
+
+def _claim_confirm(call):
+    """Claim this confirm button. Returns (claim_key, claimed) where
+    claimed is True/False/None like redis_set_nx."""
+    chat_id = call.message.chat.id
+    claim_key = (f"shop_confirm_claim:{chat_id}:"
+                 f"{call.message.message_id}:{call.data}")
+    return claim_key, redis_set_nx(claim_key, _CONFIRM_CLAIM_TTL_S)
+
+
+def _safe_user_name(call, chat_id):
+    """Customer display name AFTER the debit — never raises.
+
+    bot.get_chat failing here used to abort the flow with the money
+    already taken and no key/refund (audit 2026-12-28). Fall back to
+    the callback's from_user, then a generic name."""
+    try:
+        chat_info = bot.get_chat(chat_id)
+        name = f"{chat_info.first_name or ''} {chat_info.last_name or ''}".strip()
+        if name:
+            return name
+    except Exception:
+        pass
+    user = getattr(call, "from_user", None)
+    if user is not None:
+        name = f"{getattr(user, 'first_name', '') or ''} {getattr(user, 'last_name', '') or ''}".strip()
+        if name:
+            return name
+    return "HMA Customer"
+
+
+def _record_purchase_best_effort(*, server_num, chat_id, plan_code, plan,
+                                 amount, order_id, is_renewal, disp_gb,
+                                 expire_date, vpn_key, user_name, is_admin):
+    """Sale/stock/purchase/mapping records after the key exists.
+
+    Each write is best-effort: the customer has paid and the key is
+    minted, so a record-keeping failure must never abort before the
+    key is delivered (or worse, trigger a refund of a delivered key)."""
+    try:
+        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1,
+                              amount, order_id=order_id, is_renewal=is_renewal)
+    except Exception:
+        pass
+    if not is_admin:
+        try:
+            record_stock_sale(server_num, plan)
+        except Exception:
+            pass
+    try:
+        save_user_purchase_record(
+            chat_id=chat_id, order_id=order_id, plan_name=plan['name'],
+            disp_gb=disp_gb, months_count=1, price_str=f"{amount:,} Ks",
+            server_num=server_num, expire_date=expire_date,
+            vpn_key=vpn_key, plan_code=plan_code, is_renewal=is_renewal)
+    except Exception:
+        pass
+    try:
+        save_key_mapping(user_name.strip().lower(), chat_id)
+    except Exception:
+        pass
+
 
 def _maintenance_block(call) -> bool:
     """True (and alert shown) when maintenance blocks this buyer."""
@@ -380,8 +454,21 @@ def _run_renew_choice(call):
     if lock is None and kv_configured():
         bot.answer_callback_query(call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။", show_alert=True)
         return
+    claim_key, claim = _claim_confirm(call)
+    if claim is False:
+        bot.answer_callback_query(call.id, "✅ ဒီ အတည်ပြုချက်ကို ဆောင်ရွက်ပြီးပါပြီ — ငွေ ထပ်မဖြတ်ပါ။", show_alert=True)
+        if lock is True:
+            redis_delete(lock_key)
+        return
+    if claim is None and kv_configured():
+        bot.answer_callback_query(call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။", show_alert=True)
+        if lock is True:
+            redis_delete(lock_key)
+        return
     try:
-        _renew_choice_impl(call)
+        completed = _renew_choice_impl(call)
+        if not completed and claim is True:
+            redis_delete(claim_key)
     finally:
         if lock is True:
             redis_delete(lock_key)
@@ -468,10 +555,7 @@ def _renew_choice_impl(call):
             bot.send_message(chat_id, "❌ ငွေဖြတ်ခြင်း ခဏမရပါ — ငွေမဖြတ်ထားပါ။ ခဏစောင့်ပြီး ထပ်ကြိုးစားပေးပါ။", reply_markup=get_back_inline_keyboard())
             return
     
-        chat_info = bot.get_chat(chat_id)
-        user_first = chat_info.first_name if chat_info.first_name else ""
-        user_last = chat_info.last_name if chat_info.last_name else ""
-        user_name = f"{user_first} {user_last}".strip() or "HMA Customer"
+        user_name = _safe_user_name(call, chat_id)
 
         vpn_key = None
         key_name = None
@@ -479,16 +563,20 @@ def _renew_choice_impl(call):
         disp_gb = plan["data"]
         apply_days = None if is_admin else used_bonus_days
 
-        if choice_val == "new":
-            vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info=plan, target_chat_id=chat_id, months_count=1, custom_days=apply_days, is_giveaway=False, order_id=order_id)
-        else:
-            today = myanmar_now()
-            if apply_days:
-                expire_date = (today + timedelta(days=apply_days)).strftime("%d.%m.%Y")
+        try:
+            if choice_val == "new":
+                vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info=plan, target_chat_id=chat_id, months_count=1, custom_days=apply_days, is_giveaway=False, order_id=order_id)
             else:
-                expire_date = (today + timedelta(days=30)).strftime("%d.%m.%Y")
-        
-            vpn_key, key_name, expire_date = renew_specific_key(server_num, choice_val, plan.get("bytes") or 0, months_count=1, custom_days=apply_days, order_id=order_id)
+                today = myanmar_now()
+                if apply_days:
+                    expire_date = (today + timedelta(days=apply_days)).strftime("%d.%m.%Y")
+                else:
+                    expire_date = (today + timedelta(days=30)).strftime("%d.%m.%Y")
+                vpn_key, key_name, expire_date = renew_specific_key(server_num, choice_val, plan.get("bytes") or 0, months_count=1, custom_days=apply_days, order_id=order_id)
+        except Exception:
+            # Post-debit failure must reach the refund path below, never
+            # propagate with the money taken (audit 2026-12-28).
+            vpn_key = None
 
         if not vpn_key:
             try:
@@ -501,25 +589,11 @@ def _renew_choice_impl(call):
             bot.send_message(chat_id, "❌ ဆာဗာလိုင်းမရသဖြင့် မဆောင်ရွက်နိုင်ပါ။ ငွေအား ပြန်လည်ထည့်သွင်းပေးထားပါသည်။", reply_markup=get_back_inline_keyboard())
             return
 
-        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1, amount, order_id=order_id, is_renewal=is_renewal)
-        if not is_admin:
-            record_stock_sale(server_num, plan)
-        save_user_purchase_record(
-            chat_id=chat_id,
-            order_id=order_id,
-            plan_name=plan['name'],
-            disp_gb=disp_gb,
-            months_count=1,
-            price_str=f"{amount:,} Ks",
-            server_num=server_num,
-            expire_date=expire_date,
-            vpn_key=vpn_key,
-            plan_code=plan_code,
-            is_renewal=is_renewal
-        )
-
-        clean_name = user_name.strip().lower()
-        save_key_mapping(clean_name, chat_id)
+        _record_purchase_best_effort(
+            server_num=server_num, chat_id=chat_id, plan_code=plan_code,
+            plan=plan, amount=amount, order_id=order_id,
+            is_renewal=is_renewal, disp_gb=disp_gb, expire_date=expire_date,
+            vpn_key=vpn_key, user_name=user_name, is_admin=is_admin)
 
         exp_info_text = f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}"
         if apply_days:
@@ -542,7 +616,10 @@ def _renew_choice_impl(call):
         try:
             bot.edit_message_text(success_text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
         except Exception:
-            bot.send_message(chat_id, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
+            try:
+                bot.send_message(chat_id, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
+            except Exception:
+                pass
 
         # Admin sale alert (owner 2026-12-24): this renew-choice path
         # never alerted admins, so a renewal looked like a new sale
@@ -554,7 +631,7 @@ def _renew_choice_impl(call):
                     f"<b>{'♻️ Customer Renew လုပ်သွားပါပြီ' if is_renewal else '🛍️ Customer ကီးဝယ်ယူသွားပါပြီခင်ဗျာ'}</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>{_type_label}</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
-                    f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
+                    f"👤 Customer: {html.escape(user_name)} (ID: <code>{chat_id}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
                     f"📡 Server: {get_server_label(server_num)}\n"
                     f"💵 ရရှိငွေ: {amount:,} MMK\n"
@@ -563,6 +640,7 @@ def _renew_choice_impl(call):
                 )
             except Exception:
                 pass
+        return True
     finally:
         if stock_lock is True:
             redis_delete(stock_key)
@@ -593,8 +671,21 @@ def _run_buy_with_wallet(call):
     if lock is None and kv_configured():
         bot.answer_callback_query(call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။", show_alert=True)
         return
+    claim_key, claim = _claim_confirm(call)
+    if claim is False:
+        bot.answer_callback_query(call.id, "✅ ဒီ အတည်ပြုချက်ကို ဆောင်ရွက်ပြီးပါပြီ — ငွေ ထပ်မဖြတ်ပါ။", show_alert=True)
+        if lock is True:
+            redis_delete(lock_key)
+        return
+    if claim is None and kv_configured():
+        bot.answer_callback_query(call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။", show_alert=True)
+        if lock is True:
+            redis_delete(lock_key)
+        return
     try:
-        _buy_with_wallet_impl(call)
+        completed = _buy_with_wallet_impl(call)
+        if not completed and claim is True:
+            redis_delete(claim_key)
     finally:
         if lock is True:
             redis_delete(lock_key)
@@ -673,18 +764,18 @@ def _buy_with_wallet_impl(call):
             bot.send_message(chat_id, "❌ ငွေဖြတ်ခြင်း ခဏမရပါ — ငွေမဖြတ်ထားပါ။ ခဏစောင့်ပြီး ထပ်ကြိုးစားပေးပါ။", reply_markup=get_back_inline_keyboard())
             return
     
-        chat_info = bot.get_chat(chat_id)
-        user_first = chat_info.first_name if chat_info.first_name else ""
-        user_last = chat_info.last_name if chat_info.last_name else ""
-        user_name = f"{user_first} {user_last}".strip() or "HMA Customer"
+        user_name = _safe_user_name(call, chat_id)
 
         if plan.get("manual"):
-            save_sale_transaction("VIP", chat_id, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id, purchase_type="manual")
+            try:
+                save_sale_transaction("VIP", chat_id, plan_code, plan["name"], plan.get("months", 1), amount, order_id=order_id, purchase_type="manual")
+            except Exception:
+                pass  # admin alert below is the fulfilment record
         
             admin_alert = (
                 f"⚡ <b>စိတ်ကြိုက်သုံး 5 Device Plan အော်ဒါအသစ် (ငွေပေးချေပြီး)</b>\n\n"
                 f"🧾 Order ID: <code>{order_id}</code>\n"
-                f"👤 ဝယ်ယူသူ: {user_name}\n"
+                f"👤 ဝယ်ယူသူ: {html.escape(user_name)}\n"
                 f"🆔 Chat ID: <code>{chat_id}</code>\n"
                 f"🛍️ Plan: <b>{plan['name']}</b>\n"
                 f"💵 ဖြတ်တောက်ပြီးငွေ: <b>{amount:,} MMK</b>\n\n"
@@ -711,8 +802,11 @@ def _buy_with_wallet_impl(call):
             try:
                 bot.edit_message_text(user_msg, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
             except Exception:
-                bot.send_message(chat_id, user_msg, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
-            return
+                try:
+                    bot.send_message(chat_id, user_msg, parse_mode="HTML", reply_markup=get_back_inline_keyboard())
+                except Exception:
+                    pass
+            return True
     
         vpn_key = None
         key_name = None
@@ -721,7 +815,10 @@ def _buy_with_wallet_impl(call):
 
         apply_days = None if is_admin else used_bonus_days
 
-        vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info=plan, target_chat_id=chat_id, months_count=1, custom_days=apply_days, is_giveaway=False, order_id=order_id)
+        try:
+            vpn_key, key_name, expire_date = create_outline_key(server_num, user_name, plan_info=plan, target_chat_id=chat_id, months_count=1, custom_days=apply_days, is_giveaway=False, order_id=order_id)
+        except Exception:
+            vpn_key = None
 
         if not vpn_key:
             try:
@@ -734,25 +831,11 @@ def _buy_with_wallet_impl(call):
             bot.send_message(chat_id, "❌ ဆာဗာလိုင်းမရသဖြင့် Key မွေးမရပါ။ ကျသင့်ငွေအား Wallet ထဲသို့ ပြန်လည် ထည့်သွင်းပေးထားပါသည်။", reply_markup=get_back_inline_keyboard())
             return
 
-        save_sale_transaction(server_num, chat_id, plan_code, plan['name'], 1, amount, order_id=order_id, is_renewal=False)
-        if not is_admin:
-            record_stock_sale(server_num, plan)
-        save_user_purchase_record(
-            chat_id=chat_id,
-            order_id=order_id,
-            plan_name=plan['name'],
-            disp_gb=disp_gb,
-            months_count=1,
-            price_str=f"{amount:,} Ks",
-            server_num=server_num,
-            expire_date=expire_date,
-            vpn_key=vpn_key,
-            plan_code=plan_code,
-            is_renewal=False
-        )
-
-        clean_name = user_name.strip().lower()
-        save_key_mapping(clean_name, chat_id)
+        _record_purchase_best_effort(
+            server_num=server_num, chat_id=chat_id, plan_code=plan_code,
+            plan=plan, amount=amount, order_id=order_id,
+            is_renewal=False, disp_gb=disp_gb, expire_date=expire_date,
+            vpn_key=vpn_key, user_name=user_name, is_admin=is_admin)
 
         exp_info_text = f"⏰ <b>သက်တမ်းကုန်ဆုံးရက်:</b> {expire_date}"
         if apply_days:
@@ -773,7 +856,10 @@ def _buy_with_wallet_impl(call):
         try:
             bot.edit_message_text(success_text, chat_id=chat_id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
         except Exception:
-            bot.send_message(chat_id, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
+            try:
+                bot.send_message(chat_id, success_text, parse_mode="HTML", reply_markup=get_key_delivery_markup(vpn_key))
+            except Exception:
+                pass
 
         for aid in ADMIN_CHAT_IDS:
             try:
@@ -782,7 +868,7 @@ def _buy_with_wallet_impl(call):
                     f"🛍️ <b>Customer ကီးဝယ်ယူသွားပါပြီခင်ဗျာ</b>\n\n"
                     f"🏷️ အမျိုးအစား: <b>🔑 Key</b>\n"
                     f"🧾 Order ID: <code>{order_id}</code>\n"
-                    f"👤 Customer: {user_name} (ID: <code>{chat_id}</code>)\n"
+                    f"👤 Customer: {html.escape(user_name)} (ID: <code>{chat_id}</code>)\n"
                     f"🛍️ Plan: {plan['name']}\n"
                     f"📡 Server: {get_server_label(server_num)}\n"
                     f"💵 ရရှိငွေ: {amount:,} MMK\n"
@@ -791,6 +877,7 @@ def _buy_with_wallet_impl(call):
                 )
             except:
                 pass
+        return True
     finally:
         if stock_lock is True:
             redis_delete(stock_key)

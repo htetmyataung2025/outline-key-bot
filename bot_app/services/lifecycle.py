@@ -541,9 +541,12 @@ def _auto_renew_one(item, entry):
                 return "insufficient", str(exc)
             return "failed", str(exc)
 
-        vpn_key, _key_name, expire_date = renew_specific_key(
-            server, key_id, plan.get("bytes") or 0,
-            months_count=1, custom_days=None, order_id=order_id)
+        try:
+            vpn_key, _key_name, expire_date = renew_specific_key(
+                server, key_id, plan.get("bytes") or 0,
+                months_count=1, custom_days=None, order_id=order_id)
+        except Exception:
+            vpn_key = None  # refund path below
         if not vpn_key:
             try:
                 refund_deduction(chat_id, deduction)

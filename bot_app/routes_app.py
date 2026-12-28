@@ -1743,15 +1743,19 @@ def _app_buy_impl():
         user_name = (profile.get("full_name") or "Customer").strip()
         apply_days = None if is_admin else used_bonus_days
 
-        if renew_key_id and str(renew_key_id) != "new":
-            vpn_key, key_name, expire_date = renew_specific_key(
-                server_num, str(renew_key_id), plan.get("bytes") or 0,
-                months_count=1, custom_days=apply_days, order_id=order_id)
-        else:
-            vpn_key, key_name, expire_date = create_outline_key(
-                server_num, user_name, plan_info=plan, target_chat_id=chat_id,
-                months_count=1, custom_days=apply_days, is_giveaway=False,
-                order_id=order_id)
+        try:
+            if renew_key_id and str(renew_key_id) != "new":
+                vpn_key, key_name, expire_date = renew_specific_key(
+                    server_num, str(renew_key_id), plan.get("bytes") or 0,
+                    months_count=1, custom_days=apply_days, order_id=order_id)
+            else:
+                vpn_key, key_name, expire_date = create_outline_key(
+                    server_num, user_name, plan_info=plan, target_chat_id=chat_id,
+                    months_count=1, custom_days=apply_days, is_giveaway=False,
+                    order_id=order_id)
+        except Exception:
+            # Post-debit failure -> refund path below (audit 2026-12-28).
+            vpn_key = None
 
         if not vpn_key:
             try:
@@ -1772,17 +1776,24 @@ def _app_buy_impl():
                 "message": "ဆာဗာလိုင်းမရသဖြင့် မဆောင်ရွက်နိုင်ပါ။ ငွေအား ပြန်လည်ထည့်သွင်းပေးထားပါသည်။",
             }), 502
 
-        save_sale_transaction(server_num, chat_id, plan_code, plan["name"], 1,
-                              amount, order_id=order_id,
-                              is_renewal=is_renewal)
-        if not is_admin:
-            record_stock_sale(server_num, plan)
-        save_user_purchase_record(
-            chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
-            disp_gb=plan["data"], months_count=1, price_str=f"{amount:,} Ks",
-            server_num=server_num, expire_date=expire_date, vpn_key=vpn_key,
-            plan_code=plan_code, is_renewal=is_renewal)
-        save_key_mapping(user_name.strip().lower(), chat_id)
+        # Key minted + paid: record writes are best-effort so a failure
+        # here never 500s away a delivered key (audit 2026-12-28).
+        for _record in (
+            lambda: save_sale_transaction(server_num, chat_id, plan_code, plan["name"], 1,
+                                          amount, order_id=order_id,
+                                          is_renewal=is_renewal),
+            lambda: None if is_admin else record_stock_sale(server_num, plan),
+            lambda: save_user_purchase_record(
+                chat_id=chat_id, order_id=order_id, plan_name=plan["name"],
+                disp_gb=plan["data"], months_count=1, price_str=f"{amount:,} Ks",
+                server_num=server_num, expire_date=expire_date, vpn_key=vpn_key,
+                plan_code=plan_code, is_renewal=is_renewal),
+            lambda: save_key_mapping(user_name.strip().lower(), chat_id),
+        ):
+            try:
+                _record()
+            except Exception:
+                pass
 
         # Bot Update #52: full key/balance fields so the App need not
         # guess (stale split, used=0, missing serverKeyId).
