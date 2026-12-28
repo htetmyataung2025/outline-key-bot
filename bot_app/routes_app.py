@@ -2511,9 +2511,16 @@ def app_support_agent_reply():
     if len(text) > 2000:
         return jsonify({"error": "message_too_long"}), 400
     from bot_app.services.support_chat import agent_reply
-    status, msg = agent_reply(chat_id, text)
+    status, msg = agent_reply(chat_id, text,
+                              reply_to_ts=data.get("reply_to_ts"),
+                              reply_to_id=data.get("reply_to_id"))
     if status == "owner_present":
         return jsonify({"error": "owner_present"}), 409
+    if status == "already_answered":
+        # Hook + backup both answered the same customer message;
+        # the first reply already landed. Caller must not retry.
+        return jsonify({"error": "already_answered",
+                        "message": msg}), 409
     return jsonify({"success": True, "message": msg})
 
 
@@ -2560,7 +2567,7 @@ def app_support_agent_promo_key():
 
     Body: {"chat_id", "code", "name"?}. The code must match the live
     promo code; the service enforces one claim per account and the
-    total cap, creates a 10 GB / 5-day key on Server 2 named after
+    total cap, creates a 10 GB / 5-day key on the first enabled server, named after
     the customer, and returns the ss:// key for the agent to paste
     into the Support Chat thread.
     """

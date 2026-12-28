@@ -26,6 +26,7 @@ webhook or the money flows.
 
 import html
 import time
+import uuid
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -99,19 +100,38 @@ def _touch_index_locked(chat_id, name=None, escalated=None) -> None:
     redis_set(_INDEX_KEY, idx)
 
 
-def append_message(chat_id, sender: str, text: str, mtype: str = None,
-                   file_id: str = None) -> dict:
-    msg = {"from": sender, "text": text, "ts": _now()}
+def _append_message_locked(chat_id, sender: str, text: str,
+                           mtype: str = None, file_id: str = None,
+                           extra: dict = None) -> dict:
+    """Append assuming support_lock:<chat_id> is already held.
+
+    Split out so agent_reply can check-then-append atomically under
+    the same per-chat lock (double-reply guard, 2026-12-28).
+    """
+    # "mid" is unique per message: ts is second-resolution, so two
+    # customer messages in the same second share a ts and cannot be
+    # told apart by reply_to_ts alone (double-reply guard).
+    msg = {"from": sender, "text": text, "ts": _now(),
+           "mid": uuid.uuid4().hex[:16]}
     if mtype:
         msg["type"] = mtype
     if file_id:
         msg["file_id"] = file_id
+    if extra:
+        msg.update(extra)
+    clear_kv_cache(_thread_key(chat_id))
+    msgs = load_thread(chat_id)
+    msgs.append(msg)
+    _save_thread(chat_id, msgs)
+    return msg, msgs
+
+
+def append_message(chat_id, sender: str, text: str, mtype: str = None,
+                   file_id: str = None, extra: dict = None) -> dict:
     lock = _acquire_lock(f"support_lock:{chat_id}")
     try:
-        clear_kv_cache(_thread_key(chat_id))
-        msgs = load_thread(chat_id)
-        msgs.append(msg)
-        _save_thread(chat_id, msgs)
+        msg, msgs = _append_message_locked(chat_id, sender, text,
+                                           mtype, file_id, extra)
     finally:
         if lock is True:
             redis_delete(f"support_lock:{chat_id}")
@@ -366,17 +386,61 @@ def admin_reply_photo(admin_chat_id, reply_to_message_id, file_id: str,
 
 # --- Muse agent ---------------------------------------------------------------
 
-def agent_reply(chat_id, text: str) -> tuple:
+def agent_reply(chat_id, text: str, reply_to_ts=None,
+                reply_to_id=None) -> tuple:
     """Post a reply as the Muse support agent.
 
-    Returns ("ok", msg) | ("owner_present", None) — the presence guard is
-    re-checked here so a race with the owner arriving can never produce
-    a double answer.
+    Returns ("ok", msg) | ("owner_present", None) |
+    ("already_answered", last_msg).
+
+    Double-reply guard (2026-12-28): the 10 s hook and the 5 min
+    backup cron can both read the same pending thread and both
+    compose a reply; without a guard both POSTs appended (owner
+    screenshot: same answer at 17:25 and 17:26). The check and the
+    append now happen atomically under the per-chat support lock:
+    a reply is accepted only while the thread's last message is
+    still an unanswered customer message, and — when the caller
+    passes ``reply_to_id``/``reply_to_ts`` (the customer message
+    it is answering) — only if no earlier agent reply already
+    carries that id/ts. The losing caller gets
+    "already_answered" and must not retry.
     """
     if owner_present():
         return "owner_present", None
     chat_id = str(chat_id)
-    msg = append_message(chat_id, "Muse", text)
+    try:
+        reply_to_ts = int(reply_to_ts) if reply_to_ts else None
+    except (TypeError, ValueError):
+        reply_to_ts = None
+    lock = _acquire_lock(f"support_lock:{chat_id}")
+    try:
+        clear_kv_cache(_thread_key(chat_id))
+        msgs = load_thread(chat_id)
+        if not msgs or msgs[-1].get("from") != "user":
+            return "already_answered", (msgs[-1] if msgs else None)
+        if reply_to_id and any(
+                m.get("from") == "Muse"
+                and m.get("reply_to_id") == reply_to_id for m in msgs):
+            return "already_answered", msgs[-1]
+        if reply_to_ts and not reply_to_id and any(
+                m.get("from") == "Muse"
+                and m.get("reply_to_ts") == reply_to_ts for m in msgs):
+            return "already_answered", msgs[-1]
+        target_ts = reply_to_ts or msgs[-1].get("ts")
+        extra = {}
+        if target_ts:
+            extra["reply_to_ts"] = target_ts
+        target_id = reply_to_id or msgs[-1].get("mid")
+        if target_id:
+            extra["reply_to_id"] = target_id
+        msg, msgs = _append_message_locked(
+            chat_id, "Muse", text, extra=extra or None)
+    finally:
+        if lock is True:
+            redis_delete(f"support_lock:{chat_id}")
+    from bot_app.services.agent_pending import update_support
+    update_support(chat_id, "Muse", msg["ts"], len(msgs[-_MAX_MSGS:]))
+    _touch_index(chat_id)
     set_agent_typing(chat_id, False)
     # No inbox push here either — see admin_reply (30-item inbox cap).
     note = (
@@ -396,6 +460,12 @@ def escalate(chat_id, summary: str) -> None:
     """Hand a thread to the owner unanswered (money/complaint cases)."""
     chat_id = str(chat_id)
     set_agent_typing(chat_id, False)
+    # Dedupe: hook + backup escalating the same thread must not
+    # alert the owner twice. A new customer message resets the
+    # flag (append_message), so a genuinely new escalation after
+    # that still goes through.
+    if (_load_index().get(chat_id) or {}).get("escalated"):
+        return
     _touch_index(chat_id, escalated=True)
     note = (
         "🚨 <b>Support Escalation</b>\n"

@@ -204,6 +204,7 @@ def test_agent_typing_flag_roundtrip_and_expiry(store):
 
 
 def test_agent_reply_clears_typing(store):
+    sc.customer_say(CUSTOMER, "Aung", "help")
     sc.set_agent_typing(CUSTOMER, True)
     status, _msg = sc.agent_reply(CUSTOMER, "ဖြေပေးလိုက်ပြီ")
     assert status == "ok"
