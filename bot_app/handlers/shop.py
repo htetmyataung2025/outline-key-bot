@@ -50,6 +50,29 @@ def _claim_confirm(call):
     return claim_key, redis_set_nx(claim_key, _CONFIRM_CLAIM_TTL_S)
 
 
+def _expected_amount_ok(call, amount):
+    expected = getattr(call, "_expected_amount", None)
+    return expected is None or int(expected) == int(amount)
+
+
+def _bonus_allowance(chat_id, server_num, amount, is_admin, is_renewal):
+    """(allow_bonus, blocked) — bonus pays NEW keys on SG (server 1)
+    only. A stale JP/US button must never spend bonus there: if main
+    wallet alone covers it, proceed main-only; otherwise block."""
+    if is_admin:
+        return True, False
+    if is_renewal:
+        return False, False
+    if str(server_num) == "1":
+        return True, False
+    main_bal, bonus_bal, _ = get_user_balance_breakdown(chat_id)
+    if bonus_bal <= 0:
+        return True, False
+    if main_bal >= amount:
+        return False, False
+    return False, True
+
+
 def _safe_user_name(call, chat_id):
     """Customer display name AFTER the debit — never raises.
 
@@ -371,9 +394,9 @@ def _confirm_screen(call, *, plan_code, server_num, choice_val=None):
             return False
     bot.answer_callback_query(call.id)
     if choice_val is None:
-        confirm_data = f"buyok_{plan_code}_{server_num}"
+        confirm_data = f"buyok_{plan_code}_{server_num}_{amount}"
     else:
-        confirm_data = f"renewok_{plan_code}_{server_num}_{choice_val}"
+        confirm_data = f"renewok_{plan_code}_{server_num}_{choice_val}_{amount}"
     markup = InlineKeyboardMarkup()
     markup.row(InlineKeyboardButton("✅ အတည်ပြုမည်", callback_data=confirm_data))
     markup.row(InlineKeyboardButton("❌ မလုပ်ပါ", callback_data="buycancel"))
@@ -411,9 +434,15 @@ def handle_buy_cancel(call):
 def handle_renew_confirm(call):
     """Confirmed renew/new from renew-choice: run original debit flow."""
     parts = call.data.split("_")
-    if len(parts) != 4:
+    if len(parts) not in (4, 5):
         bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
         return
+    if len(parts) == 5:
+        try:
+            call._expected_amount = int(parts[4])
+        except ValueError:
+            bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+            return
     call.data = f"renew_choice_{parts[1]}_{parts[2]}_{parts[3]}"
     _run_renew_choice(call)
 
@@ -422,9 +451,15 @@ def handle_renew_confirm(call):
 def handle_buy_confirm(call):
     """Confirmed new-key buy: run original debit flow."""
     parts = call.data.split("_")
-    if len(parts) != 3:
+    if len(parts) not in (3, 4):
         bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
         return
+    if len(parts) == 4:
+        try:
+            call._expected_amount = int(parts[3])
+        except ValueError:
+            bot.answer_callback_query(call.id, "❌ မမှန်ကန်ပါ။", show_alert=True)
+            return
     call.data = f"buywallet_{parts[1]}_{parts[2]}"
     _run_buy_with_wallet(call)
 
@@ -465,11 +500,35 @@ def _run_renew_choice(call):
         if lock is True:
             redis_delete(lock_key)
         return
+    # Unified renew claim (auto + manual): same key+expiry can be
+    # renewed once, even if a lock TTL expires mid-flow.
+    _parts = str(call.data or "").split("_")
+    renew_claim_key = None
+    renew_claim = None
+    if len(_parts) == 5 and _parts[4] != "new":
+        renew_claim_key = f"auto_renew_lock:{_parts[3]}:{_parts[4]}"
+        renew_claim = redis_set_nx(renew_claim_key, 600)
+        if renew_claim is False:
+            bot.answer_callback_query(call.id, "⏳ ဒီ Key ကို Renew လုပ်နေဆဲ ဖြစ်ပါတယ် — ငွေ ထပ်မဖြတ်ပါ။", show_alert=True)
+            if claim is True:
+                redis_delete(claim_key)
+            if lock is True:
+                redis_delete(lock_key)
+            return
+        if renew_claim is None and kv_configured():
+            bot.answer_callback_query(call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။", show_alert=True)
+            if claim is True:
+                redis_delete(claim_key)
+            if lock is True:
+                redis_delete(lock_key)
+            return
     try:
         completed = _renew_choice_impl(call)
         if not completed and claim is True:
             redis_delete(claim_key)
     finally:
+        if renew_claim is True:
+            redis_delete(renew_claim_key)
         if lock is True:
             redis_delete(lock_key)
 
@@ -494,9 +553,17 @@ def _renew_choice_impl(call):
         return
 
     amount = plan["price"]
+    if not _expected_amount_ok(call, amount):
+        bot.answer_callback_query(call.id, "⚠️ ဈေးနှုန်း ပြောင်းသွားပါပြီ — Plan များမှ ပြန်ရွေးပြီး အတည်ပြုပေးပါ။ ငွေမဖြတ်ထားပါ။", show_alert=True)
+        return
     balance = get_user_balance(chat_id)
     is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
     is_renewal = choice_val != "new"
+    _allow_bonus, _bonus_blocked = _bonus_allowance(
+        chat_id, server_num, amount, is_admin, is_renewal)
+    if _bonus_blocked:
+        bot.answer_callback_query(call.id, f"❌ Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label('1')} မှသာ ဝယ်ယူနိုင်ပါသည်။", show_alert=True)
+        return
     # Bot Update #49: a renewal must name the caller's own active
     # same-plan key on that server — checked before any money moves.
     if is_renewal:
@@ -544,7 +611,7 @@ def _renew_choice_impl(call):
         order_id = _new_unique_order_id()
         try:
             _deduction = update_user_balance_detailed(
-                chat_id, -amount, allow_bonus=(is_admin or not is_renewal))
+                chat_id, -amount, allow_bonus=_allow_bonus)
             new_bal, used_bonus_days = _deduction["new_balance"], _deduction["bonus_days"]
         except RuntimeError as exc:
             if str(exc) in ("insufficient_main_balance", "insufficient_balance"):
@@ -714,8 +781,16 @@ def _buy_with_wallet_impl(call):
         return
 
     amount = plan["price"]
+    if not _expected_amount_ok(call, amount):
+        bot.answer_callback_query(call.id, "⚠️ ဈေးနှုန်း ပြောင်းသွားပါပြီ — Plan များမှ ပြန်ရွေးပြီး အတည်ပြုပေးပါ။ ငွေမဖြတ်ထားပါ။", show_alert=True)
+        return
     balance = get_user_balance(chat_id)
     is_admin = str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]
+    _allow_bonus, _bonus_blocked = _bonus_allowance(
+        chat_id, server_num, amount, is_admin, False)
+    if _bonus_blocked:
+        bot.answer_callback_query(call.id, f"❌ Bonus လက်ကျန်ငွေ ပါရှိသဖြင့် {get_server_label('1')} မှသာ ဝယ်ယူနိုင်ပါသည်။", show_alert=True)
+        return
 
     # Bot Update #49: this picker path always mints a NEW key — renewing
     # is the explicit renew_choice_ path, so bonus may pay here.
@@ -753,7 +828,7 @@ def _buy_with_wallet_impl(call):
         order_id = _new_unique_order_id()
         try:
             _deduction = update_user_balance_detailed(
-                chat_id, -amount, allow_bonus=(is_admin or not is_renewal))
+                chat_id, -amount, allow_bonus=_allow_bonus)
             new_bal, used_bonus_days = _deduction["new_balance"], _deduction["bonus_days"]
         except RuntimeError as exc:
             if str(exc) in ("insufficient_main_balance", "insufficient_balance"):

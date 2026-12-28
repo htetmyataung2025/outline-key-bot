@@ -403,8 +403,9 @@ def serve_mini_app(path=""):
 @app.route("/<path:path>", methods=["GET", "POST"])
 def entry(path=""):
     # If an admin API request was routed here (unmatched admin sub-path), return 404 JSON
-    if request.path.startswith("/api/admin") or path.startswith("api/admin"):
-        return jsonify({"error": "Admin endpoint not found"}), 404
+    if request.method == "GET" and (
+            request.path.startswith("/api/") or path.startswith("api/")):
+        return jsonify({"error": "endpoint_not_found"}), 404
 
     if request.method == "POST":
         if not _webhook_secret_ok():
@@ -417,30 +418,47 @@ def entry(path=""):
         return jsonify(_diag_payload()), 200
 
     if _is_cron_request():
-        guard = ensure_webhook(bot)
-        if guard.get("fixed"):
-            _notify_webhook_restore(guard)
-        # Lifecycle first (owner 2026-12-22): expiry-day Auto Renew
-        # must land BEFORE the expiry sweep warns/deletes, and the
-        # 3d/1d reminders + server-down probe ride the daily cron.
-        lifecycle = {}
+        # Daily run claim: double trigger must not double-send.
+        from bot_app.storage.kv import kv_configured as _kv_conf
+        from bot_app.storage.kv import redis_delete as _r_del
+        from bot_app.storage.kv import redis_set_nx as _r_nx
+        from bot_app.timeutil import myanmar_now as _mm_now
+        _cron_claim_key = f"cron_claim:{_mm_now().strftime('%Y-%m-%d')}"
+        _cron_claim = _r_nx(_cron_claim_key, 36 * 3600)
+        if _cron_claim is False:
+            return jsonify({"status": "cron already ran today"}), 200
+        if _cron_claim is None and _kv_conf():
+            return jsonify({"status": "cron lock unavailable"}), 503
         try:
-            from bot_app.services.lifecycle import run_lifecycle_checks
-            lifecycle = run_lifecycle_checks(force=True)
-        except Exception:
-            lifecycle = {"error": "lifecycle_failed"}
-        result = run_expiry_cron()
-        # Daily Google Sheets backup of all bot records (no-op until the
-        # owner configures the env vars; throttled to once per ~day).
-        try:
-            from bot_app.services.sheets_backup import maybe_run_daily_backup
+            guard = ensure_webhook(bot)
+            if guard.get("fixed"):
+                _notify_webhook_restore(guard)
+            # Lifecycle first (owner 2026-12-22): expiry-day Auto Renew
+            # must land BEFORE the expiry sweep warns/deletes, and the
+            # 3d/1d reminders + server-down probe ride the daily cron.
+            lifecycle = {}
+            try:
+                from bot_app.services.lifecycle import run_lifecycle_checks
+                lifecycle = run_lifecycle_checks(force=True)
+            except Exception:
+                lifecycle = {"error": "lifecycle_failed"}
+            result = run_expiry_cron()
+            # Daily Google Sheets backup of all bot records (no-op until the
+            # owner configures the env vars; throttled to once per ~day).
+            try:
+                from bot_app.services.sheets_backup import maybe_run_daily_backup
 
-            backup_result = maybe_run_daily_backup()
+                backup_result = maybe_run_daily_backup()
+            except Exception:
+                backup_result = {"ok": False, "reason": "error"}
+            return jsonify({"status": "cron completed", "webhook_guard": guard,
+                            "sheets_backup": backup_result,
+                            "lifecycle": lifecycle, **result}), 200
+
         except Exception:
-            backup_result = {"ok": False, "reason": "error"}
-        return jsonify({"status": "cron completed", "webhook_guard": guard,
-                        "sheets_backup": backup_result,
-                        "lifecycle": lifecycle, **result}), 200
+            if _cron_claim is True:
+                _r_del(_cron_claim_key)
+            raise
 
     if _is_reminder_request():
         result = run_cooldown_reminders()

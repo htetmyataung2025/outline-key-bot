@@ -1,6 +1,7 @@
 """Key replacement approval (admin callback)."""
 
 import requests
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.extensions import bot
@@ -30,8 +31,11 @@ def _reject_replace(call, message):
 _REPLACE_CLAIM_TTL_S = 3600
 
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("replace_"))
+@bot.callback_query_handler(func=lambda call: str(call.data or "").startswith(("replace_", "replaceovr_")))
 def handle_admin_replace_callback(call):
+    if str(call.data or "").startswith("replaceovr_"):
+        call._replace_override = True
+        call.data = "replace_" + str(call.data)[len("replaceovr_"):]
     parts = str(call.data or "").split("_")
     is_approve = len(parts) >= 5 and parts[1] != "reject"
     is_admin = str(call.message.chat.id) in [str(aid) for aid in ADMIN_CHAT_IDS]
@@ -200,6 +204,30 @@ def _handle_admin_replace_callback_inner(call):
             "❌ Key ပိုင်ရှင် မကိုက်ပါ — server အရ ဤ Key သည် တောင်းဆိုသူ၏ Key မဟုတ်ပါ။",
         )
         return
+
+    # Fail closed: ownership must be PROVEN (registry chat_id or
+    # (chat_id) in live key name). Manual/legacy/unassigned keys with
+    # neither proof need the explicit admin override button.
+    _reg_chat = str(registry_entry.get("chat_id") or "")
+    _proven = (_reg_chat and _reg_chat == str(target_chat_id)) or \
+        (live_owner and str(live_owner) == str(target_chat_id))
+    if not _proven and not getattr(call, "_replace_override", False):
+        markup = InlineKeyboardMarkup()
+        markup.row(InlineKeyboardButton(
+            "⚠️ ပိုင်ရှင် အတည်မပြုနိုင် — Override ဖြင့် လဲမည်",
+            callback_data="replaceovr_" + str(call.data)[len("replace_"):]))
+        try:
+            bot.send_message(
+                call.message.chat.id,
+                "⚠️ <b>Key ပိုင်ရှင် အတည်မပြုနိုင်ပါ</b> — registry မှာလည်း "
+                "chat_id မရှိ၊ Key နာမည်မှာလည်း (chat_id) မပါပါ။\n"
+                "တောင်းဆိုသူ ပိုင်ရှင်အစစ် ဖြစ်ကြောင်း ကိုယ်တိုင် စစ်ပြီးမှ "
+                "Override ခလုတ်ကို နှိပ်ပါ။ Key အဟောင်း မထိထားပါ။",
+                parse_mode="HTML", reply_markup=markup)
+        except Exception:
+            pass
+        _reject_replace(call, "⚠️ ပိုင်ရှင် အတည်မပြုနိုင်လို့ ရပ်ထားသည် — Override ခလုတ် ပို့ထားပါသည်။")
+        return False
 
     live_limit = (old_key_live.get("dataLimit") or {}).get("bytes")
     if live_limit is None:

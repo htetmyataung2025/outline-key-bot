@@ -58,7 +58,7 @@ def test_buy_button_shows_confirm_no_debit(isolated_state, monkeypatch, mock_bot
     _stub(monkeypatch, events)
     shop.handle_buy_with_wallet(_call("buywallet_starter_1"))
     assert events == []
-    assert "buyok_starter_1" in _markup_datas(mock_bot)
+    assert "buyok_starter_1_1000" in _markup_datas(mock_bot)
     assert "buycancel" in _markup_datas(mock_bot)
     text = _last_text(mock_bot)
     assert "🔑 Key" in text and "New Key" not in text and "1,000" in text
@@ -70,7 +70,7 @@ def test_renew_button_shows_confirm_no_debit(isolated_state, monkeypatch, mock_b
     monkeypatch.setattr(shop, "get_user_plan_keys", lambda *a: [{"id": "7"}])
     shop.handle_renew_choice(_call("renew_choice_starter_1_7"))
     assert events == []
-    assert "renewok_starter_1_7" in _markup_datas(mock_bot)
+    assert "renewok_starter_1_7_1000" in _markup_datas(mock_bot)
     text = _last_text(mock_bot)
     assert "Renew" in text
 
@@ -95,4 +95,4 @@ def test_confirm_renew_debits_main_only(isolated_state, monkeypatch, mock_bot):
     monkeypatch.setattr(shop, "get_user_plan_keys", lambda *a: [{"id": "7"}])
     shop.handle_renew_choice(_call("renew_choice_starter_1_7", message_id=702))
     assert events == []  # blocked at confirm screen, no debit
-    assert "renewok_starter_1_7" not in _markup_datas(mock_bot)
+    assert "renewok_starter_1_7_1000" not in _markup_datas(mock_bot)

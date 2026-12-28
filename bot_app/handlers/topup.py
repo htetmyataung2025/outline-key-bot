@@ -357,6 +357,7 @@ def _finalize_topup_slip(chat_id, user_name, username, selected_amt,
         ocr_receiver_ok=bool((fast_facts or {}).get("ocr_receiver_ok")),
         ocr_datetime=(fast_facts or {}).get("ocr_datetime"),
         ocr_brand=(fast_facts or {}).get("ocr_brand") or "",
+        method=((fast_facts or {}).get("ocr_brand") or "KBZ"),
     )
     if recorded.get("slip_id_changed"):
         corrected_id = str(recorded.get("id"))

@@ -96,13 +96,41 @@ def load_all_points() -> dict:
     return {}
 
 
-def save_all_points(data: dict) -> None:
-    redis_set("points_data", data)
+def save_all_points(data: dict) -> bool:
+    """Persist points blob. Returns True only when the authoritative
+    store accepted it (KV in production, local file in dev). Callers
+    that deducted points MUST abort on False — otherwise a failed
+    write mints a free key and the balance can be spent again."""
+    if kv_configured():
+        ok = bool(redis_set("points_data", data))
+    else:
+        ok = True
     try:
         with open(POINTS_FILE, "w") as f:
             json.dump(data, f)
     except Exception:
-        pass
+        if not kv_configured():
+            ok = False
+    return ok
+
+
+_POINTS_BLOB_LOCK_KEY = "points_blob_lock"
+
+def _acquire_blob_lock():
+    """Global lock serialising whole-blob points mutations across
+    users/workers (per-user lock alone lets two users overwrite each
+    other's changes). True held / False busy / None no-KV."""
+    lock = None
+    for attempt in range(20):
+        lock = redis_set_nx(_POINTS_BLOB_LOCK_KEY, 30)
+        if lock is not False:
+            break
+        time.sleep(0.1)
+    return lock
+
+def _release_blob_lock(lock):
+    if lock is True:
+        redis_delete(_POINTS_BLOB_LOCK_KEY)
 
 
 def get_points(chat_id) -> dict:
@@ -326,6 +354,11 @@ def credit_points(chat_id, amount, source: str = "topup") -> tuple[int, int, int
         raise RuntimeError("points_unavailable")
     if lock is None and kv_configured():
         raise RuntimeError("points_unavailable")
+    blob_lock = _acquire_blob_lock()
+    if blob_lock is False or (blob_lock is None and kv_configured()):
+        if lock is True:
+            redis_delete(f"points_lock:{uid}")
+        raise RuntimeError("points_unavailable")
     try:
         clear_kv_cache(_POINTS_KV_KEY)
         data = load_all_points()
@@ -340,7 +373,8 @@ def credit_points(chat_id, amount, source: str = "topup") -> tuple[int, int, int
             rec["has_topped_up"] = True
         _bump_week(rec, granted)
         data[uid] = rec
-        save_all_points(data)
+        if not save_all_points(data):
+            raise RuntimeError("points_unavailable")
         clear_kv_cache(_POINTS_KV_KEY)
 
         action = "POINTS_TOPUP" if source == "topup" else "POINTS_GRANT"
@@ -348,6 +382,7 @@ def credit_points(chat_id, amount, source: str = "topup") -> tuple[int, int, int
                              "discarded": discarded, "new_balance": new_bal, "source": source})
         return granted, discarded, new_bal
     finally:
+        _release_blob_lock(blob_lock)
         if lock is True:
             redis_delete(f"points_lock:{uid}")
 
@@ -371,7 +406,13 @@ def try_claim(chat_id, now: datetime | None = None,
         return {"ok": False, "error": "claim_in_progress"}
     if lock is None and kv_configured():
         return {"ok": False, "error": "service_unavailable"}
+    blob_lock = _acquire_blob_lock()
+    if blob_lock is False or (blob_lock is None and kv_configured()):
+        if lock is True:
+            redis_delete(lock_key)
+        return {"ok": False, "error": "service_unavailable"}
     try:
+        clear_kv_cache(_POINTS_KV_KEY)
         data = load_all_points()
         rec = _default_record()
         if isinstance(data.get(uid), dict):
@@ -398,7 +439,9 @@ def try_claim(chat_id, now: datetime | None = None,
         rec["reminder_sent"] = False
         _bump_week(rec, granted, now)
         data[uid] = rec
-        save_all_points(data)
+        if not save_all_points(data):
+            return {"ok": False, "error": "service_unavailable"}
+        clear_kv_cache(_POINTS_KV_KEY)
 
         is_bonus = is_streak_reward_day(new_streak)
         _audit(uid, "POINTS_CLAIM", {"awarded": awarded, "granted": granted,
@@ -409,6 +452,7 @@ def try_claim(chat_id, now: datetime | None = None,
                 "streak_days": new_streak, "is_streak_bonus": is_bonus,
                 "next_in_s": int(points_settings()["claim_cooldown_h"]) * 3600}
     finally:
+        _release_blob_lock(blob_lock)
         if lock is True:
             redis_delete(lock_key)
 
@@ -451,6 +495,12 @@ def redeem_starter(chat_id) -> dict:
     if lock is None and kv_configured():
         return {"ok": False, "error": "service_unavailable",
                 "points": get_points(chat_id)["points"]}
+    blob_lock = _acquire_blob_lock()
+    if blob_lock is False or (blob_lock is None and kv_configured()):
+        if lock is True:
+            redis_delete(f"points_lock:{uid}")
+        return {"ok": False, "error": "service_unavailable",
+                "points": get_points(chat_id)["points"]}
     try:
         clear_kv_cache(_POINTS_KV_KEY)
         data = load_all_points()
@@ -466,7 +516,10 @@ def redeem_starter(chat_id) -> dict:
         rec["points"] = int(rec["points"]) - cost
         rec["redeemed_count"] = int(rec.get("redeemed_count", 0)) + 1
         data[uid] = rec
-        save_all_points(data)
+        if not save_all_points(data):
+            # Deduction not persisted: NO key may be minted.
+            return {"ok": False, "error": "service_unavailable",
+                    "points": int(rec["points"]) + cost}
         clear_kv_cache(_POINTS_KV_KEY)
 
         _audit(uid, "POINTS_REDEEM", {"cost": cost,
@@ -475,6 +528,7 @@ def redeem_starter(chat_id) -> dict:
         return {"ok": True, "new_balance": rec["points"], "product": "starter",
                 "redeemed_count": rec["redeemed_count"]}
     finally:
+        _release_blob_lock(blob_lock)
         if lock is True:
             redis_delete(f"points_lock:{uid}")
 
@@ -482,6 +536,16 @@ def redeem_starter(chat_id) -> dict:
 def refund_starter(chat_id) -> dict:
     """Re-credit a failed Starter redemption (points back, undo the count)."""
     uid = str(chat_id)
+    blob_lock = _acquire_blob_lock()
+    if blob_lock is False or (blob_lock is None and kv_configured()):
+        return {"ok": False, "error": "service_unavailable"}
+    try:
+        return _refund_starter_locked(uid)
+    finally:
+        _release_blob_lock(blob_lock)
+
+
+def _refund_starter_locked(uid) -> dict:
     data = load_all_points()
     rec = _default_record()
     if isinstance(data.get(uid), dict):
@@ -491,7 +555,9 @@ def refund_starter(chat_id) -> dict:
     rec["points"] = new_bal
     rec["redeemed_count"] = max(0, int(rec.get("redeemed_count", 0)) - 1)
     data[uid] = rec
-    save_all_points(data)
+    if not save_all_points(data):
+        return {"ok": False, "error": "service_unavailable"}
+    clear_kv_cache(_POINTS_KV_KEY)
 
     _audit(uid, "POINTS_REDEEM_REFUND", {"amount": int(points_settings()["starter_cost"]),
                                          "new_balance": new_bal})
@@ -509,6 +575,17 @@ def admin_adjust_points(chat_id, delta, admin_id="Admin", reason: str = "") -> d
     """
     uid = str(chat_id)
     delta = int(delta)
+    blob_lock = _acquire_blob_lock()
+    if blob_lock is False or (blob_lock is None and kv_configured()):
+        return {"ok": False, "error": "service_unavailable", "applied": 0,
+                "discarded": 0, "new_balance": get_points(chat_id)["points"]}
+    try:
+        return _admin_adjust_locked(uid, delta, admin_id, reason)
+    finally:
+        _release_blob_lock(blob_lock)
+
+
+def _admin_adjust_locked(uid, delta, admin_id, reason) -> dict:
     data = load_all_points()
     rec = _default_record()
     if isinstance(data.get(uid), dict):
@@ -525,7 +602,10 @@ def admin_adjust_points(chat_id, delta, admin_id="Admin", reason: str = "") -> d
         applied = new_bal - current   # negative or zero
     rec["points"] = new_bal
     data[uid] = rec
-    save_all_points(data)
+    if not save_all_points(data):
+        return {"ok": False, "error": "service_unavailable", "applied": 0,
+                "discarded": 0, "new_balance": current}
+    clear_kv_cache(_POINTS_KV_KEY)
 
     action = "POINTS_ADMIN_GRANT" if delta >= 0 else "POINTS_ADMIN_DEDUCT"
     try:

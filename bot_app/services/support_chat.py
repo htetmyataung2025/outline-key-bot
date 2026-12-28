@@ -31,7 +31,9 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.extensions import bot
-from bot_app.storage.kv import redis_delete, redis_get, redis_set
+from bot_app.storage.kv import (clear_kv_cache, kv_configured, redis_delete,
+                                redis_get, redis_get_strict, redis_set,
+                                redis_set_nx)
 
 _MAX_MSGS = 100
 _MAX_FWD = 300
@@ -65,7 +67,27 @@ def _load_index() -> dict:
     return idx if isinstance(idx, dict) else {}
 
 
+def _acquire_lock(key):
+    lock = None
+    for _ in range(20):
+        lock = redis_set_nx(key, 15)
+        if lock is not False:
+            break
+        time.sleep(0.05)
+    return lock
+
+
 def _touch_index(chat_id, name=None, escalated=None) -> None:
+    lock = _acquire_lock("support_index_lock")
+    try:
+        _touch_index_locked(chat_id, name, escalated)
+    finally:
+        if lock is True:
+            redis_delete("support_index_lock")
+
+
+def _touch_index_locked(chat_id, name=None, escalated=None) -> None:
+    clear_kv_cache(_INDEX_KEY)
     idx = _load_index()
     entry = idx.get(str(chat_id)) or {}
     if name:
@@ -84,9 +106,15 @@ def append_message(chat_id, sender: str, text: str, mtype: str = None,
         msg["type"] = mtype
     if file_id:
         msg["file_id"] = file_id
-    msgs = load_thread(chat_id)
-    msgs.append(msg)
-    _save_thread(chat_id, msgs)
+    lock = _acquire_lock(f"support_lock:{chat_id}")
+    try:
+        clear_kv_cache(_thread_key(chat_id))
+        msgs = load_thread(chat_id)
+        msgs.append(msg)
+        _save_thread(chat_id, msgs)
+    finally:
+        if lock is True:
+            redis_delete(f"support_lock:{chat_id}")
     # Keep the agent watcher's lightweight pending index exact
     # (best-effort; never blocks the message).
     from bot_app.services.agent_pending import update_support
@@ -133,6 +161,19 @@ def clear_thread(chat_id) -> None:
 
 def owner_present() -> bool:
     data = redis_get(_PRESENCE_KEY)
+    if not isinstance(data, dict):
+        return False
+    ts = data.get("ts")
+    return isinstance(ts, (int, float)) and (_now() - int(ts)) < _PRESENCE_TTL_S
+
+
+def owner_present_strict() -> bool:
+    """Fail-closed presence for money fast-path: raises when the
+    presence store cannot be read in a KV-configured environment
+    (redis_get alone returns None on outage = 'absent')."""
+    if not kv_configured():
+        return owner_present()
+    data = redis_get_strict(_PRESENCE_KEY)
     if not isinstance(data, dict):
         return False
     ts = data.get("ts")

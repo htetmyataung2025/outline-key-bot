@@ -11,8 +11,9 @@ minimum 1,000 Ks.
 
 import json
 import os
+import time
 
-from bot_app.storage.kv import redis_get, redis_set
+from bot_app.storage.kv import clear_kv_cache, redis_delete, redis_get, redis_set, redis_set_nx
 from bot_app.storage.paths import (
     BROADCAST_STATE_FILE,
     CUSTOM_TOPUP_STATE_FILE,
@@ -49,6 +50,22 @@ def _save_states(redis_key, file_path, states):
         pass
 
 
+def _acquire_state_lock(redis_key):
+    lock = None
+    for _ in range(20):
+        lock = redis_set_nx(f"state_lock:{redis_key}", 15)
+        if lock is not False:
+            break
+        time.sleep(0.05)
+    clear_kv_cache(redis_key)
+    return lock
+
+
+def _release_state_lock(redis_key, lock):
+    if lock is True:
+        redis_delete(f"state_lock:{redis_key}")
+
+
 def set_admin_deduct_state(admin_id, state_dict=None):
     states = _load_states("admin_deduct_state", DEDUCT_STATE_FILE)
     cid = str(admin_id)
@@ -69,47 +86,71 @@ def get_admin_deduct_state(admin_id):
 # sweep patches it like every other state file.
 ADMIN_REJECT_STATE_FILE = os.path.join(os.path.dirname(DEDUCT_STATE_FILE), "admin_reject_state.json")
 
+_REJECT_STATE_TTL_S = 600
+
 def set_admin_reject_state(admin_id, state_dict=None):
-    states = _load_states("admin_reject_state", ADMIN_REJECT_STATE_FILE)
-    cid = str(admin_id)
-    if not state_dict and cid not in states:
-        return
-    if state_dict:
-        states[cid] = state_dict
-    else:
-        states.pop(cid, None)
-    _save_states("admin_reject_state", ADMIN_REJECT_STATE_FILE, states)
+    lock = _acquire_state_lock("admin_reject_state")
+    try:
+        states = _load_states("admin_reject_state", ADMIN_REJECT_STATE_FILE)
+        cid = str(admin_id)
+        if not state_dict and cid not in states:
+            return
+        if state_dict:
+            state_dict = dict(state_dict)
+            state_dict.setdefault("ts", int(time.time()))
+            states[cid] = state_dict
+        else:
+            states.pop(cid, None)
+        _save_states("admin_reject_state", ADMIN_REJECT_STATE_FILE, states)
+    finally:
+        _release_state_lock("admin_reject_state", lock)
 
 def get_admin_reject_state(admin_id):
     states = _load_states("admin_reject_state", ADMIN_REJECT_STATE_FILE)
-    return states.get(str(admin_id))
+    state = states.get(str(admin_id))
+    if isinstance(state, dict):
+        ts = state.get("ts")
+        # Legacy states without ts and stale states expire: a forgotten
+        # reject dialog must never reject a later unrelated message.
+        if not isinstance(ts, (int, float)) or time.time() - ts > _REJECT_STATE_TTL_S:
+            set_admin_reject_state(admin_id, None)
+            return None
+    return state
 
 def set_topup_state(chat_id, amount):
-    states = _load_states("user_topup_state", TOPUP_STATE_FILE)
-    cid = str(chat_id)
-    if amount is None and cid not in states:
-        return
-    if amount is not None:
-        states[cid] = amount
-    else:
-        states.pop(cid, None)
-    _save_states("user_topup_state", TOPUP_STATE_FILE, states)
+    lock = _acquire_state_lock("user_topup_state")
+    try:
+        states = _load_states("user_topup_state", TOPUP_STATE_FILE)
+        cid = str(chat_id)
+        if amount is None and cid not in states:
+            return
+        if amount is not None:
+            states[cid] = amount
+        else:
+            states.pop(cid, None)
+        _save_states("user_topup_state", TOPUP_STATE_FILE, states)
+    finally:
+        _release_state_lock("user_topup_state", lock)
 
 def get_topup_state(chat_id):
     states = _load_states("user_topup_state", TOPUP_STATE_FILE)
     return states.get(str(chat_id))
 
 def set_custom_topup_state(chat_id, is_waiting=True):
-    states = _load_states("user_custom_topup", CUSTOM_TOPUP_STATE_FILE)
-    cid = str(chat_id)
-    old = states.get(cid, False)
-    if bool(old) == bool(is_waiting):
-        return
-    if is_waiting:
-        states[cid] = True
-    else:
-        states.pop(cid, None)
-    _save_states("user_custom_topup", CUSTOM_TOPUP_STATE_FILE, states)
+    lock = _acquire_state_lock("user_custom_topup")
+    try:
+        states = _load_states("user_custom_topup", CUSTOM_TOPUP_STATE_FILE)
+        cid = str(chat_id)
+        old = states.get(cid, False)
+        if bool(old) == bool(is_waiting):
+            return
+        if is_waiting:
+            states[cid] = True
+        else:
+            states.pop(cid, None)
+        _save_states("user_custom_topup", CUSTOM_TOPUP_STATE_FILE, states)
+    finally:
+        _release_state_lock("user_custom_topup", lock)
 
 def get_custom_topup_state(chat_id):
     states = _load_states("user_custom_topup", CUSTOM_TOPUP_STATE_FILE)
@@ -239,3 +280,4 @@ def clear_all_states(chat_id):
     set_custom_topup_state(chat_id, False)
     set_admin_deduct_state(chat_id, None)
     set_renew_choice_state(chat_id, None)
+    set_admin_reject_state(chat_id, None)

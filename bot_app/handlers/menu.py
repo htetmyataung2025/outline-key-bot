@@ -267,6 +267,14 @@ def handle_all_messages(message):
     # reject flow started by the "❌ Reject" button (topup.handle_reject_topup_start).
     if str(chat_id) in [str(aid) for aid in ADMIN_CHAT_IDS]:
         reject_state = get_admin_reject_state(chat_id)
+        if reject_state and (input_value.startswith("/")
+                             or input_value.startswith("🛍️")
+                             or input_value.startswith("💳")
+                             or input_value.startswith("🔙")):
+            # A command/menu tap abandons the reject dialog — it is
+            # never a reject reason.
+            set_admin_reject_state(chat_id, None)
+            reject_state = None
         if reject_state:
             topup_id = reject_state.get("slip_id")
             if input_value.strip() == "/cancel_reject":

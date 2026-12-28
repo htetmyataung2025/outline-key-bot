@@ -198,7 +198,7 @@ def test_telegram_reject_flow_rejects_slip(mock_bot, isolated_state):
 
     # Step 1: pressing ❌ Reject parks the slip and asks for a reason.
     handle_reject_topup_start(_admin_callback("reject_topup_SLIP-REJ-1", message_id=11))
-    assert get_admin_reject_state(ADMIN_ID) == {"slip_id": "SLIP-REJ-1"}
+    assert get_admin_reject_state(ADMIN_ID)["slip_id"] == "SLIP-REJ-1"
 
     # Step 2: the admin's next text is the rejection reason.
     handle_all_messages(_admin_message("ဘယ်သူ့မှ လွှဲထားတာ မတွေ့လို့ပါ"))

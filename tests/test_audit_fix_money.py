@@ -426,5 +426,5 @@ def test_points_lock_released_after_redeem(isolated_state, monkeypatch):
                         lambda key, *a, **kw: seen["nx"].append(key) or True)
     monkeypatch.setattr(P, "redis_delete", lambda k: seen["del"].append(k))
     assert P.redeem_starter(UID)["ok"] is True
-    assert seen["nx"] == [f"points_lock:{UID}"]
-    assert seen["del"] == [f"points_lock:{UID}"]
+    assert seen["nx"] == [f"points_lock:{UID}", "points_blob_lock"]
+    assert seen["del"] == ["points_blob_lock", f"points_lock:{UID}"]

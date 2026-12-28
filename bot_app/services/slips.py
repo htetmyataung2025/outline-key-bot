@@ -952,8 +952,8 @@ def try_fast_path_approve(slip_id: str) -> dict | None:
     Returns the review result on approval attempt, None when the slip
     simply stays PENDING for AI/owner. Never rejects."""
     try:
-        from bot_app.services.support_chat import owner_present
-        if owner_present():
+        from bot_app.services.support_chat import owner_present_strict
+        if owner_present_strict():
             return None
     except Exception:
         return None  # fail closed: presence unknown -> AI/owner path

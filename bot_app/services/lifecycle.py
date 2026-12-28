@@ -513,7 +513,7 @@ def _auto_renew_one(item, entry):
 
     # Per-key lock: daily cron + pinger + manual renew cannot race.
     lock_key = f"auto_renew_lock:{server}:{key_id}"
-    lock = redis_set_nx(lock_key, 120)
+    lock = redis_set_nx(lock_key, 600)
     if lock is False:
         return "skipped", "in_progress"
     if lock is None and kv_configured():
