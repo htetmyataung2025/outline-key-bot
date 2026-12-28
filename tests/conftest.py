@@ -121,7 +121,7 @@ class BotMock:
                       "get_webhook_info": [], "set_webhook": []}
         self.member_status = "member"
         self.member_error = None
-        self.webhook_url = ""  # tests may point this at a fake webhook URL
+        self.webhook_url = "https://he.vpn.hma.qzz.io/webhook"  # canonical; tests may drift it
 
         from bot_app.extensions import bot as _bot
         for target in (_bot,):

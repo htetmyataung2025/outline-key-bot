@@ -7,8 +7,8 @@ and every Telegram update queued up unheard.
 
 from bot_app.helpers.webhook_guard import ensure_webhook, expected_webhook_url
 
-PROD = "https://outline-key-bot.vercel.app/webhook"
-ROOT = "https://outline-key-bot.vercel.app/"
+PROD = "https://he.vpn.hma.qzz.io/webhook"
+ROOT = "https://outline-key-bot.vercel.app/webhook"
 
 
 class FakeBot:
@@ -30,21 +30,28 @@ class FakeBot:
 
 # --- expected_webhook_url ---------------------------------------------------
 
-def test_expected_url_empty_without_env(monkeypatch):
+def test_expected_url_canonical_without_env(monkeypatch):
     monkeypatch.delenv("WEBHOOK_URL", raising=False)
     monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
-    assert expected_webhook_url() == ""
+    assert expected_webhook_url() == PROD
 
 
-def test_expected_url_from_vercel_project_domain(monkeypatch):
+def test_expected_url_ignores_vercel_project_domain(monkeypatch):
+    # 2026-12-28 outage: a Vercel-run cron re-registered the webhook to
+    # vercel.app with the old secret; ENFORCE then 403'd every update.
     monkeypatch.delenv("WEBHOOK_URL", raising=False)
     monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "outline-key-bot.vercel.app")
     assert expected_webhook_url() == PROD
 
 
+def test_expected_url_ignores_vercel_override(monkeypatch):
+    monkeypatch.setenv("WEBHOOK_URL", "https://outline-key-bot.vercel.app/webhook")
+    assert expected_webhook_url() == PROD
+
+
 def test_expected_url_appends_webhook_suffix_to_root_override(monkeypatch):
     # A WEBHOOK_URL pointing at the root is the exact historical mistake.
-    monkeypatch.setenv("WEBHOOK_URL", ROOT)
+    monkeypatch.setenv("WEBHOOK_URL", "https://he.vpn.hma.qzz.io/")
     monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
     assert expected_webhook_url() == PROD
 
@@ -74,11 +81,11 @@ def test_drifted_root_webhook_is_repaired():
     assert bot.set_calls == [PROD]
 
 
-def test_no_expected_url_never_touches_bot():
+def test_empty_expected_url_falls_back_to_canonical():
     bot = FakeBot(ROOT)
     result = ensure_webhook(bot, expected_url="")
-    assert result["checked"] is False
-    assert bot.set_calls == []
+    assert result["fixed"] is True
+    assert bot.set_calls == [PROD]
 
 
 def test_telegram_api_error_is_reported_not_raised():
@@ -135,7 +142,7 @@ def test_cron_healthy_webhook_sends_no_repair_notice(client, mock_bot, monkeypat
     assert mock_bot.calls["send_message"] == []
 
 
-def test_cron_without_expected_url_guard_is_noop(client, mock_bot, monkeypatch):
+def test_cron_without_env_repairs_vercel_drift(client, mock_bot, monkeypatch):
     _mock_outline_empty(monkeypatch)
     mock_bot.webhook_url = ROOT
     monkeypatch.delenv("WEBHOOK_URL", raising=False)
@@ -145,6 +152,6 @@ def test_cron_without_expected_url_guard_is_noop(client, mock_bot, monkeypatch):
 
     assert resp.status_code == 200
     body = resp.get_json()
-    assert body["webhook_guard"]["checked"] is False
-    assert mock_bot.calls["set_webhook"] == []
-    assert mock_bot.calls["send_message"] == []
+    assert body["webhook_guard"]["fixed"] is True
+    assert body["webhook_guard"]["url"] == PROD
+    assert mock_bot.calls["set_webhook"] == [PROD]

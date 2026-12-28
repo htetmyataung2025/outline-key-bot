@@ -79,7 +79,7 @@ def main() -> None:
     """Local / VPS runner: polling (default) or Flask webhook server."""
     import argparse
 
-    from bot_app.helpers.webhook_guard import polling_conflict
+    from bot_app.helpers.webhook_guard import CANONICAL_WEBHOOK_URL, polling_conflict
 
     parser = argparse.ArgumentParser(description="Outline Key Bot runner")
     parser.add_argument("--mode", choices=["polling", "webhook", "hybrid"],
@@ -156,9 +156,9 @@ def main() -> None:
         if args.webhook_url:
             try:
                 bot.remove_webhook()
-                bot.set_webhook(url=args.webhook_url.rstrip("/"),
+                bot.set_webhook(url=CANONICAL_WEBHOOK_URL,
                             secret_token=(os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip() or None))
-                print(f"✅ Webhook set: {args.webhook_url.rstrip('/')}")
+                print(f"✅ Webhook set: {CANONICAL_WEBHOOK_URL}")
             except Exception as e:
                 print(f"⚠️ setWebhook မအောင်မြင်ပါ: {e}")
         print(f"🌐 Webhook Flask server on port {args.port} ...")

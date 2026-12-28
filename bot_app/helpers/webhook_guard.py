@@ -4,6 +4,11 @@ import os
 import re
 
 WEBHOOK_SUFFIX = "/webhook"
+# Canonical production webhook (Spaceship backend, 2026-12-28 cutover).
+# Vercel is rewrite-proxy ONLY: code must never register a *.vercel.app
+# webhook again — that drift (old secret + ENFORCE) deafened the bot
+# 2026-12-28 19:28 Yangon. VERCEL_PROJECT_PRODUCTION_URL is ignored.
+CANONICAL_WEBHOOK_URL = "https://he.vpn.hma.qzz.io/webhook"
 
 # Telegram only accepts secret_token values of 1-256 chars from this set;
 # anything else makes setWebhook fail outright (which would also block a
@@ -12,21 +17,21 @@ _SECRET_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 
 
 def expected_webhook_url() -> str:
-    """Production webhook URL ('' when not deployed / not configured).
+    """Canonical production webhook URL — always he.vpn.hma.qzz.io.
 
-    Reads the environment on every call (a Vercel env var added after import
-    is honoured immediately). Precedence: WEBHOOK_URL override > the Vercel
-    production domain. ``/webhook`` is always enforced — the webhook must
-    never point at the site root, where static output rejects POST (405).
+    A WEBHOOK_URL override is honoured only when it already points at
+    the canonical host; any other value (notably *.vercel.app left in
+    a Vercel env) is ignored so no deployment can re-register the
+    webhook away from the Spaceship backend.
     """
     override = (os.environ.get("WEBHOOK_URL") or "").strip().rstrip("/")
-    domain = (os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or "").strip().rstrip("/")
-    base = (override or domain).split("://", 1)[-1]
-    if not base:
-        return ""
-    if not base.endswith(WEBHOOK_SUFFIX):
-        base += WEBHOOK_SUFFIX
-    return f"https://{base}"
+    host = override.split("://", 1)[-1].split("/", 1)[0].lower()
+    if host == "he.vpn.hma.qzz.io":
+        base = override.split("://", 1)[-1]
+        if not base.endswith(WEBHOOK_SUFFIX):
+            base += WEBHOOK_SUFFIX
+        return f"https://{base}"
+    return CANONICAL_WEBHOOK_URL
 
 
 def _configured_secret() -> str:
@@ -37,7 +42,7 @@ def _configured_secret() -> str:
     return telegram_webhook_secret()
 
 
-def ensure_webhook(bot, expected_url=None):
+def ensure_webhook(bot, expected_url=None, reassert_secret=True):
     """Self-heal production delivery: re-register the webhook if it drifted.
 
     The bot went deaf twice because the webhook pointed at the site root
@@ -62,6 +67,9 @@ def ensure_webhook(bot, expected_url=None):
     is configured (local dev) — the bot is never touched.
     """
     expected = (expected_url or expected_webhook_url()).strip()
+    # Never register a Vercel URL, even if a caller passes one.
+    if ".vercel.app" in expected:
+        expected = CANONICAL_WEBHOOK_URL
     if not expected:
         return {"checked": False, "url": "", "previous": "", "fixed": False, "error": None}
     secret = _configured_secret()
@@ -78,7 +86,7 @@ def ensure_webhook(bot, expected_url=None):
         info = bot.get_webhook_info()
         previous = (getattr(info, "url", "") or "").strip()
         url_drifted = previous.rstrip("/") != expected.rstrip("/")
-        if not url_drifted and not secret:
+        if not url_drifted and not (secret and reassert_secret):
             result = {"checked": True, "url": expected, "previous": previous,
                       "fixed": False, "error": secret_error}
             if secret_error:

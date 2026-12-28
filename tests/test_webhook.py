@@ -183,7 +183,7 @@ def test_diag_reports_config_status_for_the_owner(client, mock_bot, monkeypatch)
     assert data["admins"] == len(admin_chat_ids())
     assert data["admin_env_sources"] == ["ADMIN_CHAT_IDS"]
     assert data["required_channel"]            # channel name is not a secret
-    assert data["webhook_ok"] is None          # no Vercel domain in tests
+    assert data["webhook_ok"] is True          # canonical he.vpn webhook
     assert "token" not in resp.get_data(as_text=True).lower()
 
 

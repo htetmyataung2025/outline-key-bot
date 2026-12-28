@@ -577,6 +577,16 @@ def entry(path=""):
             raise
 
     if _is_reminder_request():
+        # Webhook self-heal on every reminder ping (~15 min), not just
+        # the daily cron: drift is repaired within minutes and admins
+        # are alerted. reassert_secret=False avoids a setWebhook call
+        # when the URL is already correct (daily cron re-asserts it).
+        try:
+            _guard = ensure_webhook(bot, reassert_secret=False)
+            if _guard.get("fixed"):
+                _notify_webhook_restore(_guard)
+        except Exception:
+            pass
         result = run_cooldown_reminders()
         # Also move any in-flight broadcast forward: the ~15-minute
         # pinger guarantees a broadcast finishes even if the admin

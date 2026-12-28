@@ -73,7 +73,9 @@ def test_cron_with_no_keys(client, mock_bot, monkeypatch):
     assert cleanup["error"] is None
     assert body == {
         "status": "cron completed",
-        "webhook_guard": {"checked": False, "url": "", "previous": "",
+        "webhook_guard": {"checked": True,
+                          "url": "https://he.vpn.hma.qzz.io/webhook",
+                          "previous": "https://he.vpn.hma.qzz.io/webhook",
                           "fixed": False, "error": None},
         # Sheets backup is part of the daily cron; unconfigured in tests.
         "sheets_backup": {"ok": False, "reason": "not_configured"},

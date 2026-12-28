@@ -24,8 +24,12 @@ def test_plans_and_payment_short_cache(registered_app):
         assert "public" in cc and "s-maxage=60" in cc
 
 
-def test_vercel_static_headers_match():
+def test_vercel_is_rewrite_proxy_only():
+    # Backend lives on Spaceship; Vercel must never run bot code again
+    # (a Vercel-run cron re-registered the webhook to vercel.app and
+    # deafened the bot, 2026-12-28). Rewrite-only, no functions/crons.
     v = json.loads(pathlib.Path("vercel.json").read_text())
-    headers = {h["key"]: h["value"] for h in v["headers"][0]["headers"]}
-    assert "frame-ancestors" in headers["Content-Security-Policy"]
-    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert "functions" not in v and "crons" not in v
+    assert "buildCommand" not in v
+    assert v["rewrites"] == [
+        {"source": "/(.*)", "destination": "https://he.vpn.hma.qzz.io/$1"}]

@@ -12,8 +12,8 @@ import pytest
 
 from bot_app.helpers.webhook_guard import ensure_webhook
 
-PROD = "https://outline-key-bot.vercel.app/webhook"
-ROOT = "https://outline-key-bot.vercel.app/"
+PROD = "https://he.vpn.hma.qzz.io/webhook"
+ROOT = "https://outline-key-bot.vercel.app/webhook"
 SECRET = "whsec_test-123"
 CRON = "cron_test-456"
 HEADER = "X-Telegram-Bot-Api-Secret-Token"
