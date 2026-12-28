@@ -78,6 +78,8 @@ def test_cron_with_no_keys(client, mock_bot, monkeypatch):
         # Sheets backup is part of the daily cron; unconfigured in tests.
         "sheets_backup": {"ok": False, "reason": "not_configured"},
         "uncredited_slips": {"uncredited": 0, "slip_ids": []},
+        # Deferred batch 2026-12-28: dead KV rows purged daily.
+        "kv_purge": {"expired_rows": 0, "idem_rows": 0},
         "notified": 0,
         "deleted": 0,
         # Bot Update #53: gone purchase records pruned from KV history.

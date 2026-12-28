@@ -804,6 +804,22 @@ def purchase_plan():
     # one — otherwise the replay would miss and charge twice.
     requested_server = server_num
     amount = plan["price"]
+    # Confirm-price guard (parity with Bot/App): a stale confirm
+    # dialog must re-confirm at the new price, never debit it silently.
+    _expected = data.get("expected_amount")
+    if _expected is not None:
+        try:
+            _expected = int(_expected)
+        except (TypeError, ValueError):
+            _expected = -1
+        if _expected != int(amount):
+            return jsonify({
+                "success": False,
+                "error": "price_changed",
+                "expected_amount": _expected,
+                "current_amount": int(amount),
+                "message": "ဈေးနှုန်း ပြောင်းသွားပါပြီ — ပြန်ရွေးပေးပါ။",
+            }), 409
     is_admin_user = str(uid) in [str(aid) for aid in ADMIN_CHAT_IDS]
 
     main_bal, bonus_bal, total_bal = get_user_balance_breakdown(uid)

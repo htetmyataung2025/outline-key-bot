@@ -54,8 +54,14 @@ TAB_TOPUPS = "Topups"
 TAB_KEYS = "Keys"
 TAB_PLANS = "Plans"
 TAB_SERVERS = "Servers"
+TAB_SETTINGS = "Settings"
+TAB_REDEEM = "Redeem Codes"
+TAB_AUTO_RENEW = "Auto Renew"
+TAB_PROMO = "Promo Claims"
+TAB_SUPPORT = "Support"
 ALL_TABS = [TAB_INFO, TAB_USERS, TAB_PURCHASES, TAB_TOPUPS, TAB_KEYS,
-            TAB_PLANS, TAB_SERVERS]
+            TAB_PLANS, TAB_SERVERS, TAB_SETTINGS, TAB_REDEEM,
+            TAB_AUTO_RENEW, TAB_PROMO, TAB_SUPPORT]
 
 
 # ---------------------------------------------------------------------------
@@ -409,6 +415,124 @@ def _servers_rows():
     return _rows(["Server ID", "Name", "API URL Configured"], body)
 
 
+_SECRET_SETTING_KEYS = {"api_url", "ocr_api_key", "secret", "token",
+                        "password", "admin_secret", "webhook_secret"}
+
+
+def _redacted(value):
+    """Deep-copy with secret-bearing fields blanked (never exported)."""
+    if isinstance(value, dict):
+        return {k: ("" if str(k).lower() in _SECRET_SETTING_KEYS
+                    else _redacted(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    return value
+
+
+def _settings_rows():
+    """Whole settings dict, one row per top-level key (secrets blanked).
+
+    Plans/Servers have their own tabs; this tab carries the rest
+    (payment accounts, maintenance, app content, points, vps costs...)
+    so a Supabase loss does not lose the owner's configuration.
+    """
+    from bot_app.services.settings import get_system_settings
+
+    settings = get_system_settings() or {}
+    body = []
+    for key in sorted(settings):
+        if key.startswith("_"):
+            continue
+        value = ("" if key.lower() in _SECRET_SETTING_KEYS
+                 else _redacted(settings.get(key)))
+        text = value if isinstance(value, (int, float)) else json.dumps(
+            value, ensure_ascii=False, default=str)
+        if isinstance(text, str) and len(text) > 40000:
+            # e.g. a data-URI payment QR: record presence, not megabytes.
+            text = f"<{len(text)} chars, omitted>"
+        body.append([key, text])
+    return _rows(["Setting", "Value (JSON, secrets blanked)"], body)
+
+
+def _redeem_rows():
+    from bot_app.services.billing import load_claimed_redeem_users
+    from bot_app.services.orders import load_redeem_codes
+
+    body = []
+    for code, info in sorted((load_redeem_codes() or {}).items()):
+        info = info if isinstance(info, dict) else {}
+        body.append([
+            code, info.get("type", ""), info.get("amount", ""),
+            info.get("remaining", ""), info.get("mode", ""),
+            info.get("validity_days", ""), info.get("created_at", ""),
+            info.get("expires_at", "") or info.get("expire_at", ""),
+            ",".join(str(u) for u in info.get("claimed_users", []) or []),
+        ])
+    claimed = load_claimed_redeem_users() or []
+    if claimed:
+        body.append(["__global_claimed_redeemers__", "", "", "", "", "",
+                     "", "", ",".join(str(u) for u in claimed)])
+    return _rows(
+        ["Code", "Type", "Amount (Ks)", "Remaining (Ks)", "Mode",
+         "Validity Days", "Created At", "Expires At", "Claimed Users"],
+        body)
+
+
+def _auto_renew_rows():
+    from bot_app.services.lifecycle import load_auto_renew
+
+    body = []
+    for chat_id, entries in sorted((load_auto_renew() or {}).items()):
+        for ref, entry in sorted((entries or {}).items()):
+            entry = entry if isinstance(entry, dict) else {}
+            body.append([
+                chat_id, ref, entry.get("server", ""),
+                entry.get("key_id", ""), entry.get("plan_code", ""),
+                "Yes" if entry.get("enabled") else "No",
+                entry.get("expire_date", ""), entry.get("updated_at", ""),
+                entry.get("last_fail_at", ""), entry.get("last_fail_reason", ""),
+            ])
+    return _rows(
+        ["Chat ID", "Key Ref", "Server", "Key ID", "Plan", "Enabled",
+         "Expire Date", "Updated At", "Last Fail At", "Last Fail Reason"],
+        body)
+
+
+def _promo_rows():
+    from bot_app.services.promo import _load_claims
+
+    body = []
+    for chat_id, claim in sorted((_load_claims() or {}).items()):
+        claim = claim if isinstance(claim, dict) else {}
+        body.append([chat_id, claim.get("ts", ""), claim.get("key_name", ""),
+                     claim.get("expire_date", ""), claim.get("server", "")])
+    return _rows(["Chat ID", "Claimed Ts", "Key Name", "Expire Date",
+                  "Server"], body)
+
+
+def _support_rows():
+    """One row per support message (threads capped at 100 msgs each)."""
+    from bot_app.services.support_chat import _load_index, load_thread
+
+    body = []
+    for chat_id, meta in sorted((_load_index() or {}).items()):
+        meta = meta if isinstance(meta, dict) else {}
+        for msg in load_thread(chat_id) or []:
+            if not isinstance(msg, dict):
+                continue
+            body.append([
+                chat_id, meta.get("name", ""),
+                "Yes" if meta.get("escalated") else "",
+                msg.get("ts", ""), msg.get("from", ""),
+                msg.get("type", "") or "text",
+                str(msg.get("text", "") or "")[:40000],
+                msg.get("file_id", "") or "",
+            ])
+    return _rows(
+        ["Chat ID", "Name", "Escalated", "Ts", "From", "Type", "Text",
+         "File ID"], body)
+
+
 def _info_rows(counts: dict, when: datetime):
     lines = [
         ["H&E VPN — Bot Records Backup"],
@@ -449,8 +573,21 @@ def run_backup(client=None) -> dict:
             (TAB_KEYS, _keys_rows),
             (TAB_PLANS, _plans_rows),
             (TAB_SERVERS, _servers_rows),
+            (TAB_SETTINGS, _settings_rows),
+            (TAB_REDEEM, _redeem_rows),
+            (TAB_AUTO_RENEW, _auto_renew_rows),
+            (TAB_PROMO, _promo_rows),
+            (TAB_SUPPORT, _support_rows),
         ]
-        tabs = {title: build() for title, build in builders}
+        # One failing tab must not lose the whole backup: record the
+        # failure in that tab and keep every other tab's data.
+        tabs = {}
+        for title, build in builders:
+            try:
+                tabs[title] = build()
+            except Exception as exc:
+                tabs[title] = [["BACKUP ERROR"],
+                               [f"{type(exc).__name__}: {exc}"[:200]]]
 
         client = client or _build_client()
         client.ensure_tabs(ALL_TABS)

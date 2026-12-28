@@ -782,3 +782,63 @@ def blob_lock(key, ttl_seconds=30, wait_s=8.0):
     finally:
         if lock is True:
             redis_delete(lock_key)
+
+
+# Idempotency records written with plain redis_set carry their expiry
+# inside the value (_idem_expires_at) and no row expires_at, so the
+# expired-row purge below cannot see them; purge them by prefix.
+_IDEM_PURGE_PREFIXES = ("app_buy:", "app_topup:", "app_redeem:",
+                        "miniapp_buy:")
+
+
+def _purge_delete(params) -> int:
+    """DELETE matching kv rows; returns deleted count (0 on failure).
+
+    ``count=exact`` + ``return=minimal``: the count rides the
+    Content-Range header, so no row bodies are downloaded (egress).
+    """
+    try:
+        res = get_session().delete(
+            f"{_rest_url()}/{_KV_TABLE}",
+            headers=_headers("return=minimal,count=exact"),
+            params=params,
+            timeout=15,
+        )
+        if res.status_code in (401, 403, 429):
+            _disable_sb_temporary(600)
+            return 0
+        if not (200 <= res.status_code < 300):
+            return 0
+        content_range = res.headers.get("Content-Range", "")
+        # "*/123" or "0-122/123"
+        tail = content_range.rsplit("/", 1)[-1].strip()
+        return int(tail) if tail.isdigit() else 0
+    except Exception:
+        return 0
+
+
+def purge_expired_rows() -> dict:
+    """Delete dead KV rows so kv_store does not pile up (daily cron).
+
+    Two classes, both provably dead:
+    1. Rows whose ``expires_at`` has passed — locks, claims, webhook
+       dedupe, rate counters, confirm claims. Lazy read-expiry only
+       removes a row when its exact key is read again, which most
+       one-shot claim keys never are.
+    2. Idempotency records past their in-value ``_idem_expires_at``
+       (epoch seconds; 10-digit, so the text comparison is exact).
+    Live blobs (expires_at NULL, no _idem field) are never touched.
+    """
+    result = {"expired_rows": 0, "idem_rows": 0}
+    if not _is_sb_available() or not kv_configured():
+        return result
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result["expired_rows"] = _purge_delete(
+        {"expires_at": f"lt.{now_iso}"})
+    now_epoch = int(time.time())
+    for prefix in _IDEM_PURGE_PREFIXES:
+        result["idem_rows"] += _purge_delete({
+            "key": f"like.{prefix}*",
+            "value->>_idem_expires_at": f"lt.{now_epoch}",
+        })
+    return result

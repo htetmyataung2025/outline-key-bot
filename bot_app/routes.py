@@ -469,15 +469,41 @@ def entry(path=""):
         return jsonify(_diag_payload()), 200
 
     if _is_cron_request():
-        # Daily run claim: double trigger must not double-send.
+        # Daily run claim: double trigger must not double-send. The
+        # claim value is its start epoch; a completion marker is set
+        # only when every step succeeded. A partial/killed run
+        # (claim >30 min old, no marker) may be taken over and rerun
+        # the same day — every step is idempotent/deduped — instead
+        # of the day being silently skipped (audit 2026-12-28).
+        import time as _time
+
         from bot_app.storage.kv import kv_configured as _kv_conf
         from bot_app.storage.kv import redis_delete as _r_del
+        from bot_app.storage.kv import redis_delete_if_value as _r_del_if
+        from bot_app.storage.kv import redis_get as _r_get
+        from bot_app.storage.kv import redis_set as _r_set
         from bot_app.storage.kv import redis_set_nx as _r_nx
         from bot_app.timeutil import myanmar_now as _mm_now
-        _cron_claim_key = f"cron_claim:{_mm_now().strftime('%Y-%m-%d')}"
-        _cron_claim = _r_nx(_cron_claim_key, 36 * 3600)
-        if _cron_claim is False:
+        _cron_day = _mm_now().strftime('%Y-%m-%d')
+        _cron_claim_key = f"cron_claim:{_cron_day}"
+        _cron_done_key = f"cron_done:{_cron_day}"
+        if _r_get(_cron_done_key):
             return jsonify({"status": "cron already ran today"}), 200
+        _cron_claim_value = str(int(_time.time()))
+        _cron_claim = _r_nx(_cron_claim_key, 36 * 3600,
+                            value=_cron_claim_value)
+        if _cron_claim is False:
+            _held = _r_get(_cron_claim_key)
+            try:
+                _held_age = int(_time.time()) - int(_held)
+            except (TypeError, ValueError):
+                _held_age = 0
+            if _held_age > 1800 and _r_del_if(_cron_claim_key, _held):
+                _cron_claim_value = str(int(_time.time()))
+                _cron_claim = _r_nx(_cron_claim_key, 36 * 3600,
+                                    value=_cron_claim_value)
+            if _cron_claim is not True:
+                return jsonify({"status": "cron already ran today"}), 200
         if _cron_claim is None and _kv_conf():
             return jsonify({"status": "cron lock unavailable"}), 503
         try:
@@ -512,14 +538,42 @@ def entry(path=""):
                 backup_result = maybe_run_daily_backup()
             except Exception:
                 backup_result = {"ok": False, "reason": "error"}
-            return jsonify({"status": "cron completed", "webhook_guard": guard,
+            # Dead KV rows (expired locks/claims, stale idempotency
+            # records) must not pile up in kv_store (owner: database
+            # first). Best-effort; never blocks the cron.
+            purge_result = {}
+            try:
+                from bot_app.storage.kv import purge_expired_rows
+
+                purge_result = purge_expired_rows()
+            except Exception:
+                purge_result = {"error": "purge_failed"}
+            # Partial run: release the claim (no done marker) so the
+            # next trigger today retries the failed step instead of
+            # the day being marked complete with work undone.
+            _partial = (
+                bool(lifecycle.get("error"))
+                or bool(slip_alert.get("error"))
+                or (backup_result.get("ok") is False
+                    and backup_result.get("reason") not in (
+                        "not_configured", None))
+                or bool(purge_result.get("error")))
+            if _partial:
+                if _cron_claim is True:
+                    _r_del_if(_cron_claim_key, _cron_claim_value)
+            else:
+                _r_set(_cron_done_key, {"day": _cron_day})
+            return jsonify({"status": "cron partial" if _partial
+                            else "cron completed",
+                            "webhook_guard": guard,
                             "sheets_backup": backup_result,
                             "uncredited_slips": slip_alert,
+                            "kv_purge": purge_result,
                             "lifecycle": lifecycle, **result}), 200
 
         except Exception:
             if _cron_claim is True:
-                _r_del(_cron_claim_key)
+                _r_del_if(_cron_claim_key, _cron_claim_value)
             raise
 
     if _is_reminder_request():

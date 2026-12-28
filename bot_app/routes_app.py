@@ -1640,6 +1640,22 @@ def _app_buy_impl():
         }), 400
 
     amount = int(plan["price"])
+    # Confirm-price guard (parity with Bot confirm screen): when the
+    # client sends the price its confirm dialog showed, a price change
+    # since then must re-confirm, never silently debit the new price.
+    _expected = body.get("expected_amount")
+    if _expected is not None:
+        try:
+            _expected = int(_expected)
+        except (TypeError, ValueError):
+            _expected = -1
+        if _expected != amount:
+            return jsonify({
+                "error": "price_changed",
+                "expected_amount": _expected,
+                "current_amount": amount,
+                "message": "ဈေးနှုန်း ပြောင်းသွားပါပြီ — ပြန်ရွေးပေးပါ။",
+            }), 409
     # Idempotent replay: a retried request returns the original result,
     # but ONLY when it is the exact same purchase (audit M11).
     replay = _idem_replay(redis_get(f"app_buy:{chat_id}:{idem}"),

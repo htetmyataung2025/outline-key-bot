@@ -150,6 +150,8 @@ def test_run_backup_writes_all_tabs(isolated_state, configured_env, monkeypatch)
     assert result["counts"] == {
         "Users": 2, "Purchases": 1, "Topups": 1,
         "Keys": 1, "Plans": 1, "Servers": 1,
+        "Settings": 2, "Redeem Codes": 0, "Auto Renew": 0,
+        "Promo Claims": 0, "Support": 0,
     }
     assert client.ensured == sheets_backup.ALL_TABS
     assert set(client.writes) == set(sheets_backup.ALL_TABS)

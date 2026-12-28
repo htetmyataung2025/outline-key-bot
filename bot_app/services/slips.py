@@ -1043,6 +1043,36 @@ def try_fast_path_approve(slip_id: str) -> dict | None:
     slip = get_slip_by_id(slip_id)
     if not fast_path_eligible(slip or {}):
         return None
+    # Velocity race (audit 2026-12-28): the count check and the
+    # approval must be atomic per customer, or parallel submissions
+    # each see "2 of 3 used" and all instant-approve past the bound.
+    # Serialise on a per-customer lock (wait briefly — the holder is
+    # one review_slip call), then re-read + re-check inside it.
+    lock_key = f"slip_fastpath_lock:{slip.get('chat_id')}"
+    lock = None
+    deadline = time.time() + 5.0
+    while True:
+        lock = redis_set_nx(lock_key, 60)
+        if lock is not False or time.time() >= deadline:
+            break
+        time.sleep(0.15)
+    if lock is False or (lock is None and kv_configured()):
+        return None  # busy/down: stays PENDING for AI/owner
+    try:
+        return _fast_path_approve_locked(slip_id)
+    finally:
+        if lock is True:
+            redis_delete(lock_key)
+
+
+def _fast_path_approve_locked(slip_id: str) -> dict | None:
+    """Velocity check + approval; caller holds the per-customer lock."""
+    # Fresh read: a cached blob could miss the approval the previous
+    # lock holder just made and under-count the velocity bound.
+    clear_kv_cache("admin_slips_data")
+    slip = get_slip_by_id(slip_id)
+    if not fast_path_eligible(slip or {}):
+        return None
     # Velocity bound: at most 3 instant approvals / 30,000 Ks per
     # customer per 24 h; beyond that AI/owner reviews (PENDING).
     try:
