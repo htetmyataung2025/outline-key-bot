@@ -113,7 +113,7 @@ def test_renew_or_create_carries_over_for_existing_user(settings_stub, monkeypat
     def fake_get(url, **kw):
         if url.endswith("/access-keys"):
             return FakeResp({"accessKeys": [
-                {"id": "k9", "name": "Aung (999) 20.10.2026", "accessUrl": "ss://u"},
+                {"id": "k9", "name": "Aung (999) 20.10.2026", "accessUrl": "ss://u", "dataLimit": {"bytes": 500 * 1000**3}},
             ]})
         if url.endswith("/metrics/transfer"):
             return FakeResp({"bytesTransferredByUserId": {}})

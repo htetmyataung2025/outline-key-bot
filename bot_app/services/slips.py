@@ -904,6 +904,16 @@ _METHOD_BRANDS = {
 }
 
 
+# Fake-slip loss bound (2026-12-28 audit): OCR text can be fabricated,
+# there is no bank-side verification, so instant approval is capped.
+# Above the cap / velocity limits the slip simply stays PENDING for
+# AI/owner — never rejected, speed kept for normal top-ups (plans max
+# 10,000 Ks; observed top-ups 1,000-10,000 Ks).
+FAST_PATH_MAX_AMOUNT = 20000
+FAST_PATH_MAX_PER_DAY = 3
+FAST_PATH_MAX_TOTAL_PER_DAY = 30000
+
+
 def fast_path_eligible(slip: dict, *, now=None) -> bool:
     """True ONLY when every OCR/record check clearly passes."""
     if not slip or str(slip.get("status", "")).upper() != "PENDING":
@@ -914,6 +924,8 @@ def fast_path_eligible(slip: dict, *, now=None) -> bool:
     ocr_amount = slip.get("ocr_amount")
     if not amount or ocr_amount is None or int(ocr_amount) != int(amount):
         return False
+    if int(amount) > FAST_PATH_MAX_AMOUNT:
+        return False  # big top-up: AI/owner path, never instant
     # Customer-selected amount must agree too when recorded: OCR amount
     # auto-correction alone is not an all-match.
     selected = slip.get("selected_amount")
@@ -960,6 +972,33 @@ def try_fast_path_approve(slip_id: str) -> dict | None:
     slip = get_slip_by_id(slip_id)
     if not fast_path_eligible(slip or {}):
         return None
+    # Velocity bound: at most 3 instant approvals / 30,000 Ks per
+    # customer per 24 h; beyond that AI/owner reviews (PENDING).
+    try:
+        cutoff = myanmar_now() - timedelta(hours=24)
+        recent = []
+        for other in load_all_slips().values():
+            if str(other.get("chat_id")) != str(slip.get("chat_id")):
+                continue
+            if str(other.get("status", "")).upper() != "APPROVED":
+                continue
+            if "fast-path" not in str(other.get("review_reason") or ""):
+                continue
+            try:
+                reviewed = datetime.strptime(
+                    str(other.get("reviewed_at")), "%Y-%m-%d %H:%M:%S")
+            except (TypeError, ValueError):
+                continue
+            if reviewed >= cutoff:
+                recent.append(other)
+        if len(recent) >= FAST_PATH_MAX_PER_DAY:
+            return None
+        if (sum(int(o.get("amount") or 0) for o in recent)
+                + int(slip.get("amount") or 0)
+                > FAST_PATH_MAX_TOTAL_PER_DAY):
+            return None
+    except Exception:
+        return None  # fail closed to AI/owner path
     result = review_slip(slip_id, "APPROVE", reviewed_by="H&E Agent",
                          reason="Hybrid OCR fast-path: all checks passed")
     logger.info("slip fast-path slip=%s success=%s", slip_id,

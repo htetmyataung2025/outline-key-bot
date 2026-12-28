@@ -320,8 +320,8 @@ def test_h3_key_list_failure_mints_nothing(settings_stub, monkeypatch, isolated_
 def test_h3_multiple_matches_fail_closed(settings_stub, monkeypatch, isolated_state):
     monkeypatch.setattr(outline, "myanmar_now", lambda: datetime(2026, 10, 2))
     keys = [
-        {"id": "k1", "name": "Aung (999) 01.01.2027", "accessUrl": "ss://one"},
-        {"id": "k2", "name": "Aung (999) 01.06.2027", "accessUrl": "ss://two"},
+        {"id": "k1", "name": "Aung (999) 01.01.2027", "accessUrl": "ss://one", "dataLimit": {"bytes": 500 * 1000**3}},
+        {"id": "k2", "name": "Aung (999) 01.06.2027", "accessUrl": "ss://two", "dataLimit": {"bytes": 500 * 1000**3}},
     ]
     monkeypatch.setattr(outline.requests, "get", _keys_and_metrics_get(keys, {}))
     puts = []
@@ -334,8 +334,8 @@ def test_h3_multiple_matches_fail_closed(settings_stub, monkeypatch, isolated_st
 def test_h3_explicit_key_id_selects_one_of_many(settings_stub, monkeypatch, isolated_state):
     monkeypatch.setattr(outline, "myanmar_now", lambda: datetime(2026, 10, 2))
     keys = [
-        {"id": "k1", "name": "Aung (999) 01.01.2027", "accessUrl": "ss://one"},
-        {"id": "k2", "name": "Aung (999) 01.06.2027", "accessUrl": "ss://two"},
+        {"id": "k1", "name": "Aung (999) 01.01.2027", "accessUrl": "ss://one", "dataLimit": {"bytes": 500 * 1000**3}},
+        {"id": "k2", "name": "Aung (999) 01.06.2027", "accessUrl": "ss://two", "dataLimit": {"bytes": 500 * 1000**3}},
     ]
     monkeypatch.setattr(outline.requests, "get", _keys_and_metrics_get(keys, {}))
     monkeypatch.setattr(outline.requests, "put", lambda url, **kw: FakeResp(204, {}))
@@ -349,7 +349,7 @@ def test_h3_explicit_key_id_selects_one_of_many(settings_stub, monkeypatch, isol
 
 def test_h3_single_match_still_renews(settings_stub, monkeypatch, isolated_state):
     monkeypatch.setattr(outline, "myanmar_now", lambda: datetime(2026, 10, 2))
-    keys = [{"id": "k9", "name": "Aung (999) 20.10.2026", "accessUrl": "ss://u"}]
+    keys = [{"id": "k9", "name": "Aung (999) 20.10.2026", "accessUrl": "ss://u", "dataLimit": {"bytes": 500 * 1000**3}}]
     monkeypatch.setattr(outline.requests, "get", _keys_and_metrics_get(keys, {}))
     monkeypatch.setattr(outline.requests, "put", lambda url, **kw: FakeResp(204, {}))
 

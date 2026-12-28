@@ -725,6 +725,14 @@ def _unique_order_id():
     return plan_order_id(taken)
 
 
+def _idem_store(record_key, record):
+    """Persist idempotency success with retries (2026-12-28 audit)."""
+    for _ in range(3):
+        if redis_set(record_key, record):
+            return True
+    return False
+
+
 def _idem_record(result, plan_code, server_num, amount):
     """Wrap a buy result for the idempotency cache (audit M11/H1).
 
@@ -809,10 +817,13 @@ def purchase_plan():
     if purchase_mode not in ("auto", "new", "renew"):
         purchase_mode = "auto"
     is_renewal = False
+    _expected_expiry = None
     if purchase_mode != "new" and is_renewable_plan(plan_code, plan) and not is_admin_user:
         try:
-            is_renewal = bool(get_user_plan_keys(uid, server_num,
-                                                 plan_code, plan))
+            _owned = get_user_plan_keys(uid, server_num, plan_code, plan)
+            is_renewal = bool(_owned)
+            if len(_owned) == 1:
+                _expected_expiry = _owned[0].get("expire_date")
         except Exception:
             is_renewal = False
     if purchase_mode == "renew" and not is_renewal and not is_admin_user:
@@ -883,6 +894,8 @@ def purchase_plan():
             "message": "Service is temporarily unavailable — please try again.",
         }), 503
     stock_lock = None
+    _idem_reserved = False
+    _idem_succeeded = False
     try:
         # H2: per-server stock lock — acquired BEFORE the stock check
         # and held until AFTER the sale is recorded. Manual plans and
@@ -902,6 +915,28 @@ def purchase_plan():
                     "error": "service_unavailable",
                     "message": "Service is temporarily unavailable — please try again.",
                 }), 503
+
+        # Idempotency pre-reserve (parity with App): reserve the record
+        # BEFORE debit so a concurrent/queued retry can never re-process;
+        # cleared in finally unless the purchase succeeded.
+        if idem:
+            _reserve = redis_set_nx(
+                f"miniapp_buy:{uid}:{idem}", 300,
+                {"_idem_status": "pending",
+                 "_idem_expires_at": int(time.time()) + 300})
+            if _reserve is False:
+                return jsonify({
+                    "success": False,
+                    "error": "purchase_in_progress",
+                    "message": "ဝယ်ယူမှု လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည် — ခဏစောင့်ပြီး ထပ်ကြိုးစားပေးပါ။",
+                }), 409
+            if _reserve is None and kv_configured():
+                return jsonify({
+                    "success": False,
+                    "error": "service_unavailable",
+                    "message": "Service is temporarily unavailable — please try again.",
+                }), 503
+            _idem_reserved = _reserve is True
 
         # Monthly stock cap (Bot Update #25): checked before charging, on the
         # final server; manual plans are fulfilled by hand and skip the cap.
@@ -994,8 +1029,9 @@ def purchase_plan():
                 "message": "အော်ဒါမှာယူမှု အောင်မြင်ပါသည်။ ဤ Plan သည် စိတ်ကြိုက်သုံး 5 Device Plan ဖြစ်သဖြင့် Admin မှ ခေတ္တအတွင်း Key အား ပို့ပေးပါမည်ခင်ဗျာ။",
             }
             if idem:
-                redis_set(f"miniapp_buy:{uid}:{idem}",
-                          _idem_record(manual_result, plan_code, requested_server, amount))
+                _idem_succeeded = True
+                _idem_store(f"miniapp_buy:{uid}:{idem}",
+                            _idem_record(manual_result, plan_code, requested_server, amount))
             return jsonify(manual_result)
 
         # Auto key minting
@@ -1006,7 +1042,8 @@ def purchase_plan():
         try:
             if is_renewal:
                 vpn_key, key_name, expire_date, is_renewal = renew_or_create_plan_key(
-                    server_num, user_name, uid, plan_code, plan, months_count=months_count, custom_days=apply_days, order_id=order_id
+                    server_num, user_name, uid, plan_code, plan, months_count=months_count, custom_days=apply_days, order_id=order_id,
+                    expected_expiry=_expected_expiry
                 )
             else:
                 vpn_key, key_name, expire_date = create_outline_key(
@@ -1044,23 +1081,23 @@ def purchase_plan():
                 "message": "ဆာဗာလိုင်း မရရှိသဖြင့် ဝယ်ယူမှု မအောင်မြင်ပါ။ ငွေကို အလိုအလျောက် ပြန်လည် ထည့်သွင်းပေးထားပါသည်။",
             }), 502
 
-        save_sale_transaction(server_num, uid, plan_code, plan['name'], months_count, amount, order_id=order_id, is_renewal=is_renewal)
-        if not is_admin_user:
-            record_stock_sale(server_num, plan)
-        save_user_purchase_record(
-            chat_id=uid,
-            order_id=order_id,
-            plan_name=plan['name'],
-            disp_gb=disp_gb,
-            months_count=months_count,
-            price_str=f"{amount:,} Ks",
-            server_num=server_num,
-            expire_date=expire_date,
-            vpn_key=vpn_key,
-            plan_code=plan_code,
-            is_renewal=is_renewal,
-        )
-        save_key_mapping(user_name.strip().lower(), uid)
+        # Key minted + paid: record writes best-effort (parity App/Bot)
+        # so a blob outage never 500s away a delivered key.
+        for _record in (
+            lambda: save_sale_transaction(server_num, uid, plan_code, plan['name'], months_count, amount, order_id=order_id, is_renewal=is_renewal),
+            lambda: None if is_admin_user else record_stock_sale(server_num, plan),
+            lambda: save_user_purchase_record(
+                chat_id=uid, order_id=order_id, plan_name=plan['name'],
+                disp_gb=disp_gb, months_count=months_count,
+                price_str=f"{amount:,} Ks", server_num=server_num,
+                expire_date=expire_date, vpn_key=vpn_key,
+                plan_code=plan_code, is_renewal=is_renewal),
+            lambda: save_key_mapping(user_name.strip().lower(), uid),
+        ):
+            try:
+                _record()
+            except Exception:
+                pass
 
         _type_label = purchase_type_fields(
             is_renewal=is_renewal)["purchase_label"]
@@ -1134,12 +1171,15 @@ def purchase_plan():
             "message": f"{'Renew လုပ်မှု' if is_renewal else 'ဝယ်ယူမှု'} အောင်မြင်ပါသည်ခင်ဗျာ!",
         }
         if idem:
-            redis_set(f"miniapp_buy:{uid}:{idem}",
-                      _idem_record(result, plan_code, requested_server, amount))
+            _idem_succeeded = True
+            _idem_store(f"miniapp_buy:{uid}:{idem}",
+                        _idem_record(result, plan_code, requested_server, amount))
         return jsonify(result)
 
 
     finally:
+        if _idem_reserved and not _idem_succeeded:
+            redis_delete(f"miniapp_buy:{uid}:{idem}")
         if stock_lock is True:
             redis_delete(f"stock_lock:{server_num}")
         if buy_lock is True:

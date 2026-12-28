@@ -160,8 +160,9 @@ def _plan_code_for_key(chat_id, access_url, limit_bytes):
                and limit_bytes == plan.get("bytes")]
     if len(matches) == 1:
         return matches[0]
-    if limit_bytes is None:
-        return "ultimate" if "ultimate" in PLANS else None
+    # No-limit (manual/unlimited) key with no purchase record: never
+    # guess Ultimate — Auto Renew must not charge 10,000 Ks for a
+    # manual key (2026-12-28 audit).
     return None
 
 
@@ -511,14 +512,6 @@ def _auto_renew_one(item, entry):
         if main_bal < amount:
             return "insufficient", f"main {main_bal} < {amount}"
 
-    # Per-key lock: daily cron + pinger + manual renew cannot race.
-    lock_key = f"auto_renew_lock:{server}:{key_id}"
-    lock = redis_set_nx(lock_key, 600)
-    if lock is False:
-        return "skipped", "in_progress"
-    if lock is None and kv_configured():
-        return "failed", "lock_unavailable"
-
     stock_lock = None
     stock_key = None
     try:
@@ -544,7 +537,8 @@ def _auto_renew_one(item, entry):
         try:
             vpn_key, _key_name, expire_date = renew_specific_key(
                 server, key_id, plan.get("bytes") or 0,
-                months_count=1, custom_days=None, order_id=order_id)
+                months_count=1, custom_days=None, order_id=order_id,
+                expected_expiry=item.get("expire_date"))
         except Exception:
             vpn_key = None  # refund path below
         if not vpn_key:
@@ -578,8 +572,6 @@ def _auto_renew_one(item, entry):
     finally:
         if stock_lock is True:
             redis_delete(stock_key)
-        if lock is True:
-            redis_delete(lock_key)
 
 
 def run_auto_renewals(keys=None):

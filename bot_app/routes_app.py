@@ -53,6 +53,7 @@ from bot_app.services.registry import clean_key_label, load_persistent_keys
 from bot_app.services.stock import record_stock_sale, stock_available, stock_out_message
 from bot_app.utils import parse_ss_key  # noqa: F401  (re-exported; canonical in utils)
 from bot_app.storage.kv import (
+    clear_kv_cache,
     kv_configured,
     redis_delete,
     redis_get,
@@ -1184,6 +1185,17 @@ def _idem_response_succeeded(response) -> bool:
         body.get("status") == "ok" or body.get("success") is True)
 
 
+def _idem_store(record_key, record):
+    """Persist an idempotency success record, retrying transient KV
+    failures (2026-12-28 audit): a single unchecked redis_set meant a
+    failed write left only the 300 s pending marker, and a retry after
+    it expired charged again. Returns True when stored."""
+    for _ in range(3):
+        if redis_set(record_key, record):
+            return True
+    return False
+
+
 def _run_idempotent(record_prefix, pending_error, error_fields, impl):
     """Run ``impl`` under an idempotency pre-reservation (see above).
 
@@ -1217,6 +1229,26 @@ def _run_idempotent(record_prefix, pending_error, error_fields, impl):
         if state == "reserved":
             redis_delete(record_key)
         raise
+    if state == "reserved" and _idem_response_succeeded(response):
+        # Post-debit recovery: the impl's own success-record write may
+        # have failed, leaving only the pending marker. Verify fresh;
+        # if still pending/missing, store the response body as the
+        # completed record so a retry replays instead of re-charging.
+        clear_kv_cache(record_key)
+        stored = redis_get(record_key)
+        if not isinstance(stored, dict) or stored.get("_idem_status") == "pending":
+            resp = response[0] if isinstance(response, tuple) else response
+            try:
+                body = resp.get_json(silent=True)
+            except Exception:
+                body = None
+            if isinstance(body, dict):
+                record = dict(body)
+                record["_idem_status"] = "completed"
+                record.setdefault("_idem_plan_code", body.get("plan_code"))
+                record.setdefault("_idem_server", body.get("server"))
+                record["_idem_expires_at"] = int(time.time()) + 86400
+                _idem_store(record_key, record)
     if state == "reserved" and not _idem_response_succeeded(response):
         # Definitive failure (incl. the buy "choose" prompt): clear the
         # reservation so the same key may be retried. Unconditional
@@ -1441,7 +1473,7 @@ def _app_topup_impl():
         "message": "ပြေစာ လက်ခံရရှိပြီးဖြစ်ပါသည်ခင်ဗျာ။ Admin မှ မကြာမီ စစ်ဆေးအတည်ပြုပေးပါမည်။",
     }
     if idem:
-        redis_set(f"app_topup:{chat_id}:{idem}", result)
+        _idem_store(f"app_topup:{chat_id}:{idem}", result)
     return jsonify(result)
 
 
@@ -1540,7 +1572,8 @@ def _idem_replay(prior, plan_code, server_num, amount):
         return None
     if (prior.get("_idem_plan_code") != plan_code
             or str(prior.get("_idem_server")) != str(server_num)
-            or prior.get("_idem_amount") != amount):
+            or (prior.get("_idem_amount") is not None
+                and prior.get("_idem_amount") != amount)):
         return None
     return {k: v for k, v in prior.items() if not k.startswith("_idem_")}
 
@@ -1710,6 +1743,10 @@ def _app_buy_impl():
                                                 plan_code, plan)
             except Exception:
                 owned_keys = []
+            _owned_match = next((k for k in owned_keys
+                                 if str(k.get("id")) == str(renew_key_id)),
+                                None)
+            _expected_expiry = (_owned_match or {}).get("expire_date")
             if str(renew_key_id) not in [str(k.get("id"))
                                          for k in owned_keys]:
                 return jsonify({
@@ -1747,7 +1784,8 @@ def _app_buy_impl():
             if renew_key_id and str(renew_key_id) != "new":
                 vpn_key, key_name, expire_date = renew_specific_key(
                     server_num, str(renew_key_id), plan.get("bytes") or 0,
-                    months_count=1, custom_days=apply_days, order_id=order_id)
+                    months_count=1, custom_days=apply_days, order_id=order_id,
+                    expected_expiry=locals().get("_expected_expiry"))
             else:
                 vpn_key, key_name, expire_date = create_outline_key(
                     server_num, user_name, plan_info=plan, target_chat_id=chat_id,
@@ -1828,8 +1866,8 @@ def _app_buy_impl():
             "balance_bonus_ks": _bonus,
             "balance_total_ks": _total_bal,
         }
-        redis_set(f"app_buy:{chat_id}:{idem}",
-                  _idem_record(result, plan_code, server_num, amount))
+        _idem_store(f"app_buy:{chat_id}:{idem}",
+                    _idem_record(result, plan_code, server_num, amount))
         _type_label = purchase_type_fields(
             is_renewal=is_renewal)["purchase_label"]
         push_app_notification(
@@ -2049,7 +2087,7 @@ def _app_points_redeem_impl():
             "new_points": res.get("new_balance", 0),
         }
         if idem:
-            redis_set(f"app_redeem:{chat_id}:{idem}", result)
+            _idem_store(f"app_redeem:{chat_id}:{idem}", result)
         return jsonify(result)
     finally:
         if stock_lock is True:

@@ -373,6 +373,10 @@ def _confirm_screen(call, *, plan_code, server_num, choice_val=None):
             bot.answer_callback_query(call.id, "❌ ဒီ Plan ကို သက်တမ်းတိုး၍ မရပါ။", show_alert=True)
             return False
         owned = get_user_plan_keys(chat_id, server_num, plan_code, plan)
+        _owned_match = next((k for k in owned
+                             if str(k.get("id")) == str(choice_val)), None)
+        if _owned_match is not None:
+            call._expected_expiry = _owned_match.get("expire_date")
         if str(choice_val) not in [str(k.get("id")) for k in owned]:
             bot.answer_callback_query(call.id, "❌ သက်တမ်းတိုးမည့် Key မတွေ့ပါ (သက်တမ်းကုန်သွားပြီ ဖြစ်နိုင်ပါသည်)။ Key အသစ် ဝယ်ပေးပါ။", show_alert=True)
             return False
@@ -500,35 +504,11 @@ def _run_renew_choice(call):
         if lock is True:
             redis_delete(lock_key)
         return
-    # Unified renew claim (auto + manual): same key+expiry can be
-    # renewed once, even if a lock TTL expires mid-flow.
-    _parts = str(call.data or "").split("_")
-    renew_claim_key = None
-    renew_claim = None
-    if len(_parts) == 5 and _parts[4] != "new":
-        renew_claim_key = f"auto_renew_lock:{_parts[3]}:{_parts[4]}"
-        renew_claim = redis_set_nx(renew_claim_key, 600)
-        if renew_claim is False:
-            bot.answer_callback_query(call.id, "⏳ ဒီ Key ကို Renew လုပ်နေဆဲ ဖြစ်ပါတယ် — ငွေ ထပ်မဖြတ်ပါ။", show_alert=True)
-            if claim is True:
-                redis_delete(claim_key)
-            if lock is True:
-                redis_delete(lock_key)
-            return
-        if renew_claim is None and kv_configured():
-            bot.answer_callback_query(call.id, "❌ ဆာဗာ ခဏမရပါ — ထပ်ကြိုးစားပေးပါ။", show_alert=True)
-            if claim is True:
-                redis_delete(claim_key)
-            if lock is True:
-                redis_delete(lock_key)
-            return
     try:
         completed = _renew_choice_impl(call)
         if not completed and claim is True:
             redis_delete(claim_key)
     finally:
-        if renew_claim is True:
-            redis_delete(renew_claim_key)
         if lock is True:
             redis_delete(lock_key)
 
@@ -571,6 +551,10 @@ def _renew_choice_impl(call):
             bot.answer_callback_query(call.id, "❌ ဒီ Plan ကို သက်တမ်းတိုး၍ မရပါ။", show_alert=True)
             return
         owned = get_user_plan_keys(chat_id, server_num, plan_code, plan)
+        _owned_match = next((k for k in owned
+                             if str(k.get("id")) == str(choice_val)), None)
+        if _owned_match is not None:
+            call._expected_expiry = _owned_match.get("expire_date")
         if str(choice_val) not in [str(k.get("id")) for k in owned]:
             bot.answer_callback_query(call.id, "❌ သက်တမ်းတိုးမည့် Key မတွေ့ပါ (သက်တမ်းကုန်သွားပြီ ဖြစ်နိုင်ပါသည်)။ Key အသစ် ဝယ်ပေးပါ။", show_alert=True)
             return
@@ -639,7 +623,7 @@ def _renew_choice_impl(call):
                     expire_date = (today + timedelta(days=apply_days)).strftime("%d.%m.%Y")
                 else:
                     expire_date = (today + timedelta(days=30)).strftime("%d.%m.%Y")
-                vpn_key, key_name, expire_date = renew_specific_key(server_num, choice_val, plan.get("bytes") or 0, months_count=1, custom_days=apply_days, order_id=order_id)
+                vpn_key, key_name, expire_date = renew_specific_key(server_num, choice_val, plan.get("bytes") or 0, months_count=1, custom_days=apply_days, order_id=order_id, expected_expiry=getattr(call, "_expected_expiry", None))
         except Exception:
             # Post-debit failure must reach the refund path below, never
             # propagate with the money taken (audit 2026-12-28).

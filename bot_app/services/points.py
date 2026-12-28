@@ -16,11 +16,13 @@ from datetime import date, datetime, timedelta
 
 from bot_app.config import points_settings
 from bot_app.storage.kv import (
+    KvUnavailableError,
     clear_kv_cache,
     kv_configured,
     redis_delete,
     redis_get,
     redis_get_field,
+    redis_get_strict,
     redis_set,
     redis_set_nx,
 )
@@ -94,6 +96,20 @@ def load_all_points() -> dict:
         except Exception:
             pass
     return {}
+
+
+def _load_points_strict() -> dict:
+    """Mutation load: KV outage raises points_unavailable instead of
+    reading {} that save_all_points would write over everyone's
+    points (2026-12-28 audit). Genuine miss reads {}."""
+    if not kv_configured():
+        return load_all_points()
+    clear_kv_cache(_POINTS_KV_KEY)
+    try:
+        data = redis_get_strict(_POINTS_KV_KEY)
+    except KvUnavailableError as exc:
+        raise RuntimeError("points_unavailable") from exc
+    return data if isinstance(data, dict) else {}
 
 
 def save_all_points(data: dict) -> bool:
@@ -361,7 +377,7 @@ def credit_points(chat_id, amount, source: str = "topup") -> tuple[int, int, int
         raise RuntimeError("points_unavailable")
     try:
         clear_kv_cache(_POINTS_KV_KEY)
-        data = load_all_points()
+        data = _load_points_strict()
         rec = _default_record()
         if isinstance(data.get(uid), dict):
             rec.update(data[uid])
@@ -413,7 +429,7 @@ def try_claim(chat_id, now: datetime | None = None,
         return {"ok": False, "error": "service_unavailable"}
     try:
         clear_kv_cache(_POINTS_KV_KEY)
-        data = load_all_points()
+        data = _load_points_strict()
         rec = _default_record()
         if isinstance(data.get(uid), dict):
             rec.update(data[uid])
@@ -503,7 +519,7 @@ def redeem_starter(chat_id) -> dict:
                 "points": get_points(chat_id)["points"]}
     try:
         clear_kv_cache(_POINTS_KV_KEY)
-        data = load_all_points()
+        data = _load_points_strict()
         rec = _default_record()
         if isinstance(data.get(uid), dict):
             rec.update(data[uid])
@@ -541,12 +557,14 @@ def refund_starter(chat_id) -> dict:
         return {"ok": False, "error": "service_unavailable"}
     try:
         return _refund_starter_locked(uid)
+    except RuntimeError:
+        return {"ok": False, "error": "service_unavailable"}
     finally:
         _release_blob_lock(blob_lock)
 
 
 def _refund_starter_locked(uid) -> dict:
-    data = load_all_points()
+    data = _load_points_strict()
     rec = _default_record()
     if isinstance(data.get(uid), dict):
         rec.update(data[uid])
@@ -581,12 +599,15 @@ def admin_adjust_points(chat_id, delta, admin_id="Admin", reason: str = "") -> d
                 "discarded": 0, "new_balance": get_points(chat_id)["points"]}
     try:
         return _admin_adjust_locked(uid, delta, admin_id, reason)
+    except RuntimeError:
+        return {"ok": False, "error": "service_unavailable", "applied": 0,
+                "discarded": 0, "new_balance": get_points(chat_id)["points"]}
     finally:
         _release_blob_lock(blob_lock)
 
 
 def _admin_adjust_locked(uid, delta, admin_id, reason) -> dict:
-    data = load_all_points()
+    data = _load_points_strict()
     rec = _default_record()
     if isinstance(data.get(uid), dict):
         rec.update(data[uid])

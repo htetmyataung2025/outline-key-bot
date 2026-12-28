@@ -35,6 +35,7 @@ Critical-money hardening (interim, until per-user rows replace blobs):
     Admins stay exempt.
 """
 
+import copy
 import json
 import os
 import time
@@ -189,6 +190,20 @@ def _save_expiring_credits(data):
     if kv_configured():
         return redis_ok
     return redis_ok or file_ok
+
+
+def _rollback_blob(save_fn, snapshot):
+    """Best-effort restore of a blob after the paired save failed
+    (bonus+wallet atomicity, 2026-12-28 audit): two blobs cannot be
+    written atomically, so when the second write fails the first is
+    put back exactly; retry once for a transient failure."""
+    for _ in range(2):
+        try:
+            if save_fn(copy.deepcopy(snapshot)):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _strict_load(key):
@@ -448,6 +463,7 @@ def _update_user_balance_locked(uid, amount_delta, allow_bonus=True):
         return result
 
     price = abs(amount_delta)
+    _credits_snapshot = copy.deepcopy(expiring_data)
     sorted_grants = _valid_grants(expiring_data.get(uid, []))
     curr_main = int(wallets.get(uid, 0))
     bonus_available = (
@@ -500,6 +516,10 @@ def _update_user_balance_locked(uid, amount_delta, allow_bonus=True):
     if needed > 0:
         wallets[uid] = curr_main - main_used
         if not _save_wallets(wallets):
+            # Bonus already saved as spent: put it back so a failed
+            # deduction never eats bonus alone.
+            if bonus_used > 0:
+                _rollback_blob(_save_expiring_credits, _credits_snapshot)
             raise RuntimeError("wallet_unavailable")
 
     # Audit C5: bonus days apply ONLY when the bonus covered the whole
@@ -571,6 +591,7 @@ def refund_deduction(chat_id, deduction):
         clear_kv_cache("user_expiring_credits")
         wallets = load_all_wallets()
         expiring_data = load_expiring_credits()
+        _credits_snapshot = copy.deepcopy(expiring_data)
         user_grants = expiring_data.get(uid, [])
 
         for entry in grants_consumed:
@@ -603,6 +624,9 @@ def refund_deduction(chat_id, deduction):
         if main_used > 0:
             wallets[uid] = int(wallets.get(uid, 0)) + main_used
             if not _save_wallets(wallets):
+                if grants_consumed:
+                    _rollback_blob(_save_expiring_credits,
+                                   _credits_snapshot)
                 raise RuntimeError("wallet_unavailable")
 
         main_bal, bonus_bal, total = _balance_snapshot(

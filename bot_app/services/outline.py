@@ -14,6 +14,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot_app import config as _config
 from bot_app.config import ADMIN_CHAT_IDS
 from bot_app.services.orders import load_key_orders, map_key_to_order
+from bot_app.storage.kv import kv_configured, redis_delete, redis_set_nx
 from bot_app.services.registry import (is_phantom_registry_entry,
                                  load_persistent_keys, save_persistent_key,
                                  sync_keys_to_persistent_registry)
@@ -844,10 +845,13 @@ def get_user_plan_keys(chat_id, server_num="1", plan_code=None, plan=None):
                     # match only, so a cheap plan can never renew a
                     # bigger key. Legacy Ultimate keys may carry no
                     # data limit at all.
+                    # No-limit (manual/unlimited) keys are NEVER
+                    # guessed as Ultimate (2026-12-28 audit): without a
+                    # purchase record naming the plan, exact quota
+                    # match only — a manual key must not be charged
+                    # as an Ultimate renewal.
                     limit = (k.get("dataLimit") or {}).get("bytes")
-                    if not plan or not (limit == plan.get("bytes")
-                                        or (plan_code == "ultimate"
-                                            and limit is None)):
+                    if not plan or limit != plan.get("bytes"):
                         continue
             limit = (k.get("dataLimit") or {}).get("bytes")
             user_keys.append({
@@ -970,7 +974,73 @@ def _apply_renewal(api_url, key_id, target_key_name, used_bytes, add_bytes, new_
     return updated_name, new_fup_limit
 
 
-def renew_specific_key(server_num, key_id, plan_bytes, months_count=1, custom_days=None, order_id=None):
+# Unified per-key renew lock (2026-12-28 audit): Bot, App, Mini App and
+# Auto Renew all funnel through renew_specific_key /
+# renew_or_create_plan_key, so the lock lives HERE — one lock for every
+# surface, instead of Bot/Auto holding it while App/Mini raced unlocked.
+# On success a done-claim keyed by the OLD expiry is kept for 2 days:
+# a stale Auto Renew run (scanned before a manual renew) carries the old
+# expiry and is refused (caller refunds), while a legitimate second
+# renew sees the NEW expiry in the key name and is allowed.
+_RENEW_LOCK_TTL_S = 600
+_RENEW_DONE_TTL_S = 2 * 86400
+
+
+def _acquire_renew_lock(server_num, key_id):
+    """(lock_key, held) — held False = busy/unavailable in production
+    (fail closed, caller refunds); held True also in dev/tests with no
+    KV (single process, best-effort)."""
+    lock_key = f"auto_renew_lock:{server_num}:{key_id}"
+    lock = redis_set_nx(lock_key, _RENEW_LOCK_TTL_S)
+    if lock is False:
+        return lock_key, False
+    if lock is None and kv_configured():
+        return lock_key, False
+    return lock_key, True
+
+
+def _renew_done_key(server_num, key_id, old_expiry):
+    return f"renew_done:{server_num}:{key_id}:{old_expiry}"
+
+
+def _claim_renew_done(server_num, key_id, old_expiry):
+    """True when this old-expiry renewal may proceed (claim taken or
+    no KV); False when it was already renewed (stale duplicate)."""
+    if not old_expiry:
+        return True
+    claim = redis_set_nx(
+        _renew_done_key(server_num, key_id, old_expiry),
+        _RENEW_DONE_TTL_S)
+    if claim is False:
+        return False
+    if claim is None and kv_configured():
+        return False
+    return True
+
+
+def _release_renew_done(server_num, key_id, old_expiry):
+    if old_expiry:
+        redis_delete(_renew_done_key(server_num, key_id, old_expiry))
+
+
+def renew_specific_key(server_num, key_id, plan_bytes, months_count=1, custom_days=None, order_id=None, expected_expiry=None):
+    """Renew one exact key under the unified per-key renew lock.
+
+    Busy/unavailable lock -> (None, None, None) so the caller refunds;
+    never renew unlocked in production."""
+    lock_key, held = _acquire_renew_lock(server_num, key_id)
+    if not held:
+        return None, None, None
+    try:
+        return _renew_specific_key_locked(
+            server_num, key_id, plan_bytes, months_count=months_count,
+            custom_days=custom_days, order_id=order_id,
+            expected_expiry=expected_expiry)
+    finally:
+        redis_delete(lock_key)
+
+
+def _renew_specific_key_locked(server_num, key_id, plan_bytes, months_count=1, custom_days=None, order_id=None, expected_expiry=None):
     """Renew one exact key by ``plan_bytes`` (Bot Update #49: any plan).
 
     Carry-over: new limit = max(old limit, used) + plan quota; expiry
@@ -1008,12 +1078,24 @@ def renew_specific_key(server_num, key_id, plan_bytes, months_count=1, custom_da
             if expiry is not None and expiry < today.replace(
                     hour=0, minute=0, second=0, microsecond=0):
                 return None, None, None
+            old_expiry = expiry.strftime("%d.%m.%Y") if expiry else None
+            if expected_expiry and old_expiry != str(expected_expiry):
+                # Caller decided on a stale expiry (e.g. Auto Renew
+                # scanned before a manual renew already extended this
+                # key) — refuse so the caller refunds, never stack a
+                # second renewal the customer did not ask for now.
+                return None, None, None
+            if not _claim_renew_done(server_num, key_id, old_expiry):
+                # This old-expiry renewal already happened (stale
+                # Auto/manual duplicate) — refuse, caller refunds.
+                return None, None, None
             used_bytes = bytes_transferred.get(str(key_id), 0)
             new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
 
             applied = _apply_renewal(api_url, key_id, target_key_name, used_bytes, add_bytes, new_expire_date,
                                      old_limit_bytes=(target_key.get("dataLimit") or {}).get("bytes"))
             if applied is None:
+                _release_renew_done(server_num, key_id, old_expiry)
                 return None, None, None
             updated_name, new_fup_limit = applied
 
@@ -1029,14 +1111,15 @@ def renew_specific_key(server_num, key_id, plan_bytes, months_count=1, custom_da
         print("Specific Key Renewal Error:", e)
     return None, None, None
 
-def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days=None, order_id=None):
+def renew_specific_unlimited_key(server_num, key_id, months_count=1, custom_days=None, order_id=None, expected_expiry=None):
     """Legacy Ultimate wrapper (500 GB) around renew_specific_key."""
     return renew_specific_key(server_num, key_id, 500 * 1000**3,
                               months_count=months_count,
-                              custom_days=custom_days, order_id=order_id)
+                              custom_days=custom_days, order_id=order_id,
+            expected_expiry=expected_expiry)
 
 
-def renew_or_create_plan_key(server_num, user_name, target_chat_id, plan_code, plan, months_count=1, custom_days=None, order_id=None, key_id=None):
+def renew_or_create_plan_key(server_num, user_name, target_chat_id, plan_code, plan, months_count=1, custom_days=None, order_id=None, key_id=None, expected_expiry=None):
     """Renew the customer's same-plan key, or mint a new one if none.
 
     Audit H3: the key list is the source of truth, and it must be readable
@@ -1105,24 +1188,56 @@ def renew_or_create_plan_key(server_num, user_name, target_chat_id, plan_code, p
         if len(matches) == 1:
             target_key = matches[0]
             target_key_id = target_key.get("id")
-            target_key_name = target_key.get("name", "")
-            target_access_url = target_key.get("accessUrl", "")
-            used_bytes = bytes_transferred.get(str(target_key_id), 0)
-            new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
-
-            applied = _apply_renewal(api_url, target_key_id, target_key_name, used_bytes, add_bytes, new_expire_date, target_chat_id,
-                                     old_limit_bytes=(target_key.get("dataLimit") or {}).get("bytes"))
-            if applied is None:
+            # Unified per-key renew lock (same as renew_specific_key):
+            # Mini App renew must not race Bot/App/Auto on this key.
+            lock_key, held = _acquire_renew_lock(server_num, target_key_id)
+            if not held:
                 return None, None, None, False
-            updated_name, new_fup_limit = applied
+            try:
+                # Re-read the key under the lock: a renew that finished
+                # while we waited already moved the expiry/limit, and
+                # applying from the stale snapshot would double-extend.
+                fresh_resp = requests.get(
+                    f"{api_url}/access-keys", verify=False, timeout=8)
+                if fresh_resp.status_code != 200:
+                    return None, None, None, False
+                fresh = next(
+                    (k for k in fresh_resp.json().get("accessKeys", [])
+                     if str(k.get("id")) == str(target_key_id)), None)
+                if fresh is None:
+                    return None, None, None, False
+                target_key = fresh
+                target_key_name = target_key.get("name", "")
+                expiry = _parse_expiry_from_name(target_key_name)
+                if expiry is None or expiry < today0:
+                    return None, None, None, False
+                old_expiry = expiry.strftime("%d.%m.%Y")
+                if expected_expiry and old_expiry != str(expected_expiry):
+                    return None, None, None, False
+                if not _claim_renew_done(server_num, target_key_id,
+                                         old_expiry):
+                    return None, None, None, False
+                target_access_url = target_key.get("accessUrl", "")
+                used_bytes = bytes_transferred.get(str(target_key_id), 0)
+                new_expire_date = _carry_over_expiry(target_key_name, today, months_count, custom_days)
 
-            if order_id:
-                map_key_to_order(updated_name, order_id)
+                applied = _apply_renewal(api_url, target_key_id, target_key_name, used_bytes, add_bytes, new_expire_date, target_chat_id,
+                                         old_limit_bytes=(target_key.get("dataLimit") or {}).get("bytes"))
+                if applied is None:
+                    _release_renew_done(server_num, target_key_id,
+                                        old_expiry)
+                    return None, None, None, False
+                updated_name, new_fup_limit = applied
 
-            raw_access_url = target_access_url
-            final_key = f"{raw_access_url}#{updated_name}"
-            save_persistent_key(server_num, target_key_id, updated_name, final_key, new_fup_limit, order_id, target_chat_id)
-            return final_key, updated_name, new_expire_date, True
+                if order_id:
+                    map_key_to_order(updated_name, order_id)
+
+                raw_access_url = target_access_url
+                final_key = f"{raw_access_url}#{updated_name}"
+                save_persistent_key(server_num, target_key_id, updated_name, final_key, new_fup_limit, order_id, target_chat_id)
+                return final_key, updated_name, new_expire_date, True
+            finally:
+                redis_delete(lock_key)
     except Exception as e:
         print("Plan Renewal Error:", e)
         return None, None, None, False

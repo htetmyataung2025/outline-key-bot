@@ -3,32 +3,74 @@
 import json
 import os
 import re
+import time
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 from bot_app.timeutil import myanmar_now, myanmar_today
 
 from bot_app.config import PLANS
-from bot_app.storage.kv import clear_kv_cache, redis_get, redis_get_field, redis_set
+from bot_app.storage.kv import (
+    KvUnavailableError, clear_kv_cache, kv_configured, redis_delete,
+    redis_get, redis_get_field, redis_get_strict, redis_set, redis_set_nx,
+)
 from bot_app.storage.paths import (ADMIN_MSG_MAP_FILE, KEY_ORDERS_FILE, MAPPING_FILE,
                              ORDERS_FILE, REDEEM_FILE, REPLACEMENT_MSG_MAP_FILE,
                              SALES_FILE, STATE_FILE, USER_HISTORY_FILE)
 
 
-def load_all_user_history(fresh=False):
+# Whole-blob write guard (2026-12-28 audit): every blob below holds ALL
+# customers in one KV value, so concurrent read-modify-writes lost each
+# other's records, and a KV read failure read as {} / [] and was then
+# written back over the real blob. Writers now (a) serialise on a
+# per-blob lock and (b) load strict — a KV outage raises
+# RuntimeError("blob_unavailable") and nothing is written. Display
+# readers keep the lenient loaders.
+@contextmanager
+def _blob_lock(key):
+    lock_key = f"blob_lock:{key}"
+    lock = None
+    for attempt in range(21):
+        lock = redis_set_nx(lock_key, 30)
+        if lock is not False:
+            break
+        time.sleep(0.1)
+    if lock is False or (lock is None and kv_configured()):
+        raise RuntimeError("blob_unavailable")
+    try:
+        yield
+    finally:
+        if lock is True:
+            redis_delete(lock_key)
+
+
+def _load_blob(key, file_path, default, fresh=False, strict=False):
+    if strict and kv_configured():
+        clear_kv_cache(key)
+        try:
+            data = redis_get_strict(key)
+        except KvUnavailableError as exc:
+            raise RuntimeError("blob_unavailable") from exc
+        return data if isinstance(data, type(default)) else type(default)()
+    data = redis_get(key, fresh=fresh)
+    if data is not None:
+        return data
+    if file_path and os.path.exists(file_path):
+        try:
+            with open(file_path, 'r') as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return type(default)()
+
+
+def load_all_user_history(fresh=False, strict=False):
     # Read-modify-write callers clear_kv_cache() first (or pass
     # fresh=True): the 60 s display cache must never feed a
     # whole-blob overwrite (see kv._CACHE_TTL_BY_KEY).
-    data = redis_get("user_purchases_data", fresh=fresh)
-    if data is not None:
-        return data
-    if os.path.exists(USER_HISTORY_FILE):
-        try:
-            with open(USER_HISTORY_FILE, 'r') as f:
-                return json.load(f)
-        except:
-            pass
-    return {}
+    return _load_blob("user_purchases_data", USER_HISTORY_FILE, {},
+                      fresh=fresh, strict=strict)
 
 PURCHASE_TYPE_LABELS = {
     "renewal": "♻️ Renew",
@@ -151,66 +193,79 @@ def _annotate_purchase_types(records):
 
 
 def save_user_purchase_record(chat_id, order_id, plan_name, disp_gb, months_count, price_str, server_num, expire_date, vpn_key, plan_code=None, is_renewal=False, purchase_type=None):
-    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
-    history_data = load_all_user_history()
-    uid = str(chat_id)
-    if uid not in history_data:
-        history_data[uid] = []
+    with _blob_lock("user_purchases_data"):
+        clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
+        history_data = load_all_user_history(strict=True)
+        uid = str(chat_id)
+        if uid not in history_data:
+            history_data[uid] = []
         
-    now = myanmar_now()
-    record = {
-        "timestamp": now.strftime("%d/%m/%Y (%I:%M %p)"),
-        "order_id": order_id if order_id else "N/A",
-        "plan_name": plan_name,
-        "plan_code": plan_code,
-        "disp_gb": disp_gb,
-        "months": months_count,
-        "price_str": price_str,
-        "server": str(server_num),
-        "expire_date": expire_date,
-        "vpn_key": vpn_key,
-        **purchase_type_fields(is_renewal=is_renewal,
-                               purchase_type=purchase_type),
-    }
-    history_data[uid].append(record)
-    redis_set("user_purchases_data", history_data)
-    try:
-        with open(USER_HISTORY_FILE, 'w') as f:
-            json.dump(history_data, f)
-    except:
-        pass
-
-def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_server_num):
-    """Bot Update #48 (owner 2026-12-20): admin replacement swaps the
-    purchase record in place — same order_id, new vpn_key + server,
-    marked replacement — so the app auto-swaps My Keys and History
-    shows "Replacement", never "Free". Returns True when a record matched."""
-    from bot_app.utils import clean_ss_url
-    clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
-    history_data = load_all_user_history()
-    records = history_data.get(str(chat_id), [])
-    old_clean = clean_ss_url(old_vpn_key or "")
-    matched = False
-    for r in records:
-        if old_clean and clean_ss_url(r.get("vpn_key", "")) == old_clean:
-            r["vpn_key"] = new_vpn_key
-            r["server"] = str(new_server_num)
-            r["replacement"] = True
-            matched = True
-            break
-    if matched:
+        now = myanmar_now()
+        record = {
+            "timestamp": now.strftime("%d/%m/%Y (%I:%M %p)"),
+            "order_id": order_id if order_id else "N/A",
+            "plan_name": plan_name,
+            "plan_code": plan_code,
+            "disp_gb": disp_gb,
+            "months": months_count,
+            "price_str": price_str,
+            "server": str(server_num),
+            "expire_date": expire_date,
+            "vpn_key": vpn_key,
+            **purchase_type_fields(is_renewal=is_renewal,
+                                   purchase_type=purchase_type),
+        }
+        history_data[uid].append(record)
         redis_set("user_purchases_data", history_data)
         try:
             with open(USER_HISTORY_FILE, 'w') as f:
                 json.dump(history_data, f)
-        except Exception:
+        except:
             pass
-    return matched
+
+def update_purchase_key_for_replacement(chat_id, old_vpn_key, new_vpn_key, new_server_num):
+    with _blob_lock("user_purchases_data"):
+        """Bot Update #48 (owner 2026-12-20): admin replacement swaps the
+        purchase record in place — same order_id, new vpn_key + server,
+        marked replacement — so the app auto-swaps My Keys and History
+        shows "Replacement", never "Free". Returns True when a record matched."""
+        from bot_app.utils import clean_ss_url
+        clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
+        history_data = load_all_user_history(strict=True)
+        records = history_data.get(str(chat_id), [])
+        old_clean = clean_ss_url(old_vpn_key or "")
+        matched = False
+        for r in records:
+            if old_clean and clean_ss_url(r.get("vpn_key", "")) == old_clean:
+                r["vpn_key"] = new_vpn_key
+                r["server"] = str(new_server_num)
+                r["replacement"] = True
+                matched = True
+                break
+        if matched:
+            redis_set("user_purchases_data", history_data)
+            try:
+                with open(USER_HISTORY_FILE, 'w') as f:
+                    json.dump(history_data, f)
+            except Exception:
+                pass
+        return matched
 
 
 def update_purchase_record_for_key_edit(chat_id, vpn_key, *, expire_date=None,
                                         disp_gb=None, new_vpn_key=None,
                                         new_chat_id=None):
+    with _blob_lock("user_purchases_data"):
+        return _update_purchase_record_for_key_edit_locked(
+            chat_id, vpn_key, expire_date=expire_date, disp_gb=disp_gb,
+            new_vpn_key=new_vpn_key, new_chat_id=new_chat_id)
+
+
+def _update_purchase_record_for_key_edit_locked(chat_id, vpn_key, *,
+                                            expire_date=None,
+                                            disp_gb=None,
+                                            new_vpn_key=None,
+                                            new_chat_id=None):
     """Reflect an admin key edit (expiry / GB / owner) in purchase History.
 
     Only the NEWEST record for this key is updated — older records for the
@@ -235,7 +290,7 @@ def update_purchase_record_for_key_edit(chat_id, vpn_key, *, expire_date=None,
     if not target:
         return result
     clear_kv_cache("user_purchases_data")  # writer: never mutate a cached copy
-    history_data = load_all_user_history()
+    history_data = load_all_user_history(strict=True)
     owners = [str(chat_id)] if chat_id else list(history_data.keys())
     best = None  # (timestamp, owner, index)
     for owner in owners:
@@ -528,54 +583,38 @@ def get_user_combined_purchase_records(chat_id, _registry_out=None):
 
 # 🔍 OCR Space Helper Functions
 
-def load_orders(fresh=False):
-    data = redis_get("orders_data", fresh=fresh)
-    if data is not None:
-        return data
-    if os.path.exists(ORDERS_FILE):
-        try:
-            with open(ORDERS_FILE, 'r') as f:
-                return json.load(f)
-        except:
-            pass
-    return {}
+def load_orders(fresh=False, strict=False):
+    return _load_blob("orders_data", ORDERS_FILE, {}, fresh=fresh, strict=strict)
 
 def save_order(order_id, order_data):
-    clear_kv_cache("orders_data")  # writer: never mutate a cached copy
-    orders = load_orders()
-    orders[str(order_id)] = order_data
-    redis_set("orders_data", orders)
-    try:
-        with open(ORDERS_FILE, 'w') as f:
-            json.dump(orders, f)
-    except:
-        pass
-
-def load_key_orders(fresh=False):
-    data = redis_get("key_orders", fresh=fresh)
-    if data is not None:
-        return data
-    if os.path.exists(KEY_ORDERS_FILE):
+    with _blob_lock("orders_data"):
+        clear_kv_cache("orders_data")  # writer: never mutate a cached copy
+        orders = load_orders(strict=True)
+        orders[str(order_id)] = order_data
+        redis_set("orders_data", orders)
         try:
-            with open(KEY_ORDERS_FILE, 'r') as f:
-                return json.load(f)
+            with open(ORDERS_FILE, 'w') as f:
+                json.dump(orders, f)
         except:
             pass
-    return {}
+
+def load_key_orders(fresh=False, strict=False):
+    return _load_blob("key_orders", KEY_ORDERS_FILE, {}, fresh=fresh, strict=strict)
 
 def map_key_to_order(key_name, order_id):
-    if not order_id or not key_name:
-        return
-    clear_kv_cache("key_orders")  # writer: never mutate a cached copy
-    data = load_key_orders()
-    clean_k = key_name.strip().lower()
-    data[clean_k] = str(order_id)
-    redis_set("key_orders", data)
-    try:
-        with open(KEY_ORDERS_FILE, 'w') as f:
-            json.dump(data, f)
-    except:
-        pass
+    with _blob_lock("key_orders"):
+        if not order_id or not key_name:
+            return
+        clear_kv_cache("key_orders")  # writer: never mutate a cached copy
+        data = load_key_orders(strict=True)
+        clean_k = key_name.strip().lower()
+        data[clean_k] = str(order_id)
+        redis_set("key_orders", data)
+        try:
+            with open(KEY_ORDERS_FILE, 'w') as f:
+                json.dump(data, f)
+        except:
+            pass
 
 def get_order_id_for_key(key_name):
     data = load_key_orders()
@@ -590,108 +629,84 @@ def save_user_id(chat_id):
     users = redis_get("all_users") or []
     if str(chat_id) in [str(u) for u in users]:
         return
-    clear_kv_cache("all_users")
-    users = redis_get("all_users") or []
-    if str(chat_id) not in [str(u) for u in users]:
-        users.append(str(chat_id))
-        redis_set("all_users", users)
+    try:
+        with _blob_lock("all_users"):
+            users = load_all_users(strict=True)
+            if str(chat_id) not in [str(u) for u in users]:
+                users.append(str(chat_id))
+                redis_set("all_users", users)
+    except RuntimeError:
+        pass  # tracking only; never overwrite the list on KV outage
 
-def load_all_users(fresh=False):
-    data = redis_get("all_users", fresh=fresh)
-    if data is not None:
-        return data
-    return []
+def load_all_users(fresh=False, strict=False):
+    return _load_blob("all_users", None, [], fresh=fresh, strict=strict)
 
-def load_user_plans(fresh=False):
-    data = redis_get("user_plans", fresh=fresh)
-    if data is not None:
-        return data
-    if os.path.exists(STATE_FILE):
-        try:
-            with open(STATE_FILE, 'r') as f:
-                return json.load(f)
-        except:
-            pass
-    return {}
+def load_user_plans(fresh=False, strict=False):
+    return _load_blob("user_plans", STATE_FILE, {}, fresh=fresh, strict=strict)
 
 def save_user_plan(chat_id, plan_data):
-    clear_kv_cache("user_plans")  # writer: never mutate a cached copy
-    plans = load_user_plans()
-    plans[str(chat_id)] = plan_data
-    redis_set("user_plans", plans)
-    try:
-        with open(STATE_FILE, 'w') as f:
-            json.dump(plans, f)
-    except:
-        pass
-
-def load_key_mappings(fresh=False):
-    data = redis_get("key_mappings", fresh=fresh)
-    if data is not None:
-        return data
-    if os.path.exists(MAPPING_FILE):
+    with _blob_lock("user_plans"):
+        clear_kv_cache("user_plans")  # writer: never mutate a cached copy
+        plans = load_user_plans(strict=True)
+        plans[str(chat_id)] = plan_data
+        redis_set("user_plans", plans)
         try:
-            with open(MAPPING_FILE, 'r') as f:
-                return json.load(f)
+            with open(STATE_FILE, 'w') as f:
+                json.dump(plans, f)
         except:
             pass
-    return {}
+
+def load_key_mappings(fresh=False, strict=False):
+    return _load_blob("key_mappings", MAPPING_FILE, {}, fresh=fresh, strict=strict)
 
 def save_key_mapping(clean_name, chat_id):
-    clear_kv_cache("key_mappings")  # writer: never mutate a cached copy
-    mappings = load_key_mappings()
-    mappings[clean_name.strip().lower()] = str(chat_id)
-    redis_set("key_mappings", mappings)
-    try:
-        with open(MAPPING_FILE, 'w') as f:
-            json.dump(mappings, f)
-    except:
-        pass
-
-def load_sales_history(fresh=False):
-    data = redis_get("sales_history", fresh=fresh)
-    if data is not None:
-        return data
-    if os.path.exists(SALES_FILE):
+    with _blob_lock("key_mappings"):
+        clear_kv_cache("key_mappings")  # writer: never mutate a cached copy
+        mappings = load_key_mappings(strict=True)
+        mappings[clean_name.strip().lower()] = str(chat_id)
+        redis_set("key_mappings", mappings)
         try:
-            with open(SALES_FILE, 'r') as f:
-                return json.load(f)
+            with open(MAPPING_FILE, 'w') as f:
+                json.dump(mappings, f)
         except:
             pass
-    return []
+
+def load_sales_history(fresh=False, strict=False):
+    return _load_blob("sales_history", SALES_FILE, [], fresh=fresh, strict=strict)
 
 def save_sale_transaction(server_num, chat_id, plan_code, plan_name, months_count, price_int, order_id=None, is_renewal=False, purchase_type=None):
-    clear_kv_cache("sales_history")  # writer: never mutate a cached copy
-    sales = load_sales_history()
-    now = myanmar_now()
-    sale_data = {
-        "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "date": now.strftime("%Y-%m-%d"),
-        "year": now.year,
-        "month": now.month,
-        "server": str(server_num),
-        "chat_id": str(chat_id),
-        "plan_code": plan_code,
-        "plan_name": plan_name,
-        "plan_code": plan_code,
-        "months": months_count,
-        "price": int(price_int) if price_int else 0,
-        "order_id": order_id or "N/A",
-        **purchase_type_fields(is_renewal=is_renewal,
-                               purchase_type=purchase_type),
-    }
-    sales.append(sale_data)
-    redis_set("sales_history", sales)
-    try:
-        with open(SALES_FILE, 'w') as f:
-            json.dump(sales, f)
-    except:
-        pass
+    with _blob_lock("sales_history"):
+        clear_kv_cache("sales_history")  # writer: never mutate a cached copy
+        sales = load_sales_history(strict=True)
+        now = myanmar_now()
+        sale_data = {
+            "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "date": now.strftime("%Y-%m-%d"),
+            "year": now.year,
+            "month": now.month,
+            "server": str(server_num),
+            "chat_id": str(chat_id),
+            "plan_code": plan_code,
+            "plan_name": plan_name,
+            "plan_code": plan_code,
+            "months": months_count,
+            "price": int(price_int) if price_int else 0,
+            "order_id": order_id or "N/A",
+            **purchase_type_fields(is_renewal=is_renewal,
+                                   purchase_type=purchase_type),
+        }
+        sales.append(sale_data)
+        redis_set("sales_history", sales)
+        try:
+            with open(SALES_FILE, 'w') as f:
+                json.dump(sales, f)
+        except:
+            pass
 
 def save_admin_msg_map(target_chat_id, admin_msg_dict):
     try:
         clear_kv_cache("admin_msg_map")
-        data = redis_get("admin_msg_map") or {}
+        data = _load_blob("admin_msg_map", None, {}, strict=True)
         data[str(target_chat_id)] = admin_msg_dict
         redis_set("admin_msg_map", data)
     except:
@@ -699,7 +714,7 @@ def save_admin_msg_map(target_chat_id, admin_msg_dict):
 
 def get_admin_msg_map(target_chat_id):
     try:
-        data = redis_get("admin_msg_map") or {}
+        data = _load_blob("admin_msg_map", None, {}, strict=False)
         if not data and os.path.exists(ADMIN_MSG_MAP_FILE):
             with open(ADMIN_MSG_MAP_FILE, 'r') as f:
                 data = json.load(f)
@@ -710,7 +725,7 @@ def get_admin_msg_map(target_chat_id):
 def save_replacement_msg_map(request_key, admin_msg_dict):
     try:
         clear_kv_cache("replacement_msg_map")
-        data = redis_get("replacement_msg_map") or {}
+        data = _load_blob("replacement_msg_map", None, {}, strict=True)
         data[str(request_key)] = admin_msg_dict
         redis_set("replacement_msg_map", data)
     except:
@@ -718,7 +733,7 @@ def save_replacement_msg_map(request_key, admin_msg_dict):
 
 def get_replacement_msg_map(request_key):
     try:
-        data = redis_get("replacement_msg_map") or {}
+        data = _load_blob("replacement_msg_map", None, {}, strict=False)
         if not data and os.path.exists(REPLACEMENT_MSG_MAP_FILE):
             with open(REPLACEMENT_MSG_MAP_FILE, 'r') as f:
                 data = json.load(f)
@@ -728,19 +743,15 @@ def get_replacement_msg_map(request_key):
 
 # 🎟️ Wallet Amount Redeem Code Storage System
 
-def load_redeem_codes():
-    data = redis_get("redeem_codes")
-    if data is not None:
-        return data
-    if os.path.exists(REDEEM_FILE):
-        try:
-            with open(REDEEM_FILE, 'r') as f:
-                return json.load(f)
-        except:
-            pass
-    return {}
+def load_redeem_codes(strict=False):
+    return _load_blob("redeem_codes", REDEEM_FILE, {}, strict=strict)
 
 def save_redeem_codes(codes):
+    with _blob_lock("redeem_codes"):
+        return _save_redeem_codes_locked(codes)
+
+
+def _save_redeem_codes_locked(codes):
     redis_set("redeem_codes", codes)
     try:
         with open(REDEEM_FILE, 'w') as f:
