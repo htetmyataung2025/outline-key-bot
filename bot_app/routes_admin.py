@@ -124,6 +124,82 @@ def get_overview():
     return jsonify(telemetry), 200
 
 
+# This-month approved top-up inflow (owner request 2027-01-01): Bot slip
+# money in only, deliberately separate from Purchase/sales revenue.
+_topup_monthly_cache = {"at": 0.0, "month": "", "data": None}
+
+
+@admin_bp.route("/topup-monthly", methods=["GET"])
+def get_topup_monthly():
+    now = myanmar_now()
+    month_key = now.strftime("%Y-%m")
+    cached = _topup_monthly_cache
+    if cached["data"] is not None and cached["month"] == month_key \
+            and time.time() - cached["at"] < 60:
+        return jsonify(cached["data"]), 200
+    days = {}
+    for day in range(1, now.day + 1):
+        days[day] = {"day": day,
+                     "date": f"{month_key}-{day:02d}",
+                     "total_ks": 0, "count": 0}
+    methods = {}
+    total_ks = 0
+    total_count = 0
+    for slip in get_slips_list(status="APPROVED") or []:
+        if not isinstance(slip, dict):
+            continue
+        raw = str(slip.get("reviewed_at") or slip.get("created_at") or "")
+        parsed = None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+            try:
+                parsed = datetime.strptime(raw[:19], fmt)
+                break
+            except Exception:
+                parsed = None
+        if parsed is None or parsed.strftime("%Y-%m") != month_key:
+            continue
+        try:
+            amount = int(float(slip.get("amount") or 0))
+        except Exception:
+            amount = 0
+        if amount <= 0:
+            continue
+        bucket = days.setdefault(parsed.day, {
+            "day": parsed.day, "date": parsed.strftime("%Y-%m-%d"),
+            "total_ks": 0, "count": 0})
+        bucket["total_ks"] += amount
+        bucket["count"] += 1
+        total_ks += amount
+        total_count += 1
+        method = str(slip.get("method") or slip.get("payment_method")
+                     or "Other").strip() or "Other"
+        m = methods.setdefault(method, {"method": method,
+                                        "total_ks": 0, "count": 0})
+        m["total_ks"] += amount
+        m["count"] += 1
+    daily = []
+    cumulative = 0
+    for day in sorted(days):
+        row = dict(days[day])
+        cumulative += row["total_ks"]
+        row["cumulative_ks"] = cumulative
+        daily.append(row)
+    data = {
+        "month": month_key,
+        "month_label": now.strftime("%B %Y"),
+        "total_ks": total_ks,
+        "count": total_count,
+        "today_ks": days.get(now.day, {}).get("total_ks", 0),
+        "today_count": days.get(now.day, {}).get("count", 0),
+        "daily": daily,
+        "methods": sorted(methods.values(),
+                           key=lambda x: x["total_ks"], reverse=True),
+        "as_of": now.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    cached.update({"at": time.time(), "month": month_key, "data": data})
+    return jsonify(data), 200
+
+
 # ---------------------------------------------------------------------------
 # 1b. Live change push (SSE) + version fallback
 # ---------------------------------------------------------------------------

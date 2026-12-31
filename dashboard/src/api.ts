@@ -87,6 +87,9 @@ export const fetchOverview = (force = false) =>
     .get('/overview', { params: force ? { refresh: 1 } : {}, timeout: 20000 })
     .then((r) => r.data)
 export const fetchSlips = (status = 'PENDING') => api.get(`/slips?status=${status}`).then((r) => r.data)
+// This-month approved top-up inflow (separate from Purchase/sales).
+export const fetchTopupMonthly = () =>
+  api.get('/topup-monthly', { timeout: 15000 }).then((r) => r.data)
 // Header badges only (pending slips + expiring today) — light endpoint so
 // live-refresh never downloads the slips list / full overview for a count.
 export const fetchPendingCount = () =>
