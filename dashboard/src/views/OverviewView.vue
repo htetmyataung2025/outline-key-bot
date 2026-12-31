@@ -25,8 +25,6 @@ const message = useMessage()
 const loading = ref(true)
 const overviewData = ref<any>(null)
 const topupMonthly = ref<any>(null)
-const topupMaxDay = computed(() => Math.max(1, ...((topupMonthly.value?.daily || []).map((d: any) => Number(d.total_ks) || 0))))
-const topupRecentDays = computed(() => [...(topupMonthly.value?.daily || [])].reverse().slice(0, 7))
 function fmtKs(v: any) { return (Number(v) || 0).toLocaleString() }
 
 const lastRefreshedAt = ref('')
@@ -241,19 +239,6 @@ defineExpose({
           <div class="topup-meta">
             <span>ယနေ့: <b class="font-mono">{{ fmtKs(topupMonthly.today_ks) }} Ks</b> ({{ topupMonthly.today_count }})</span>
             <span v-if="topupMonthly.methods?.length">{{ topupMonthly.methods.map((m: any) => `${m.method} ${fmtKs(m.total_ks)}`).join(' · ') }}</span>
-          </div>
-          <div class="topup-bars">
-            <div v-for="d in topupMonthly.daily" :key="d.date" class="topup-bar-wrap" :title="`${d.date}: ${fmtKs(d.total_ks)} Ks`">
-              <div class="topup-bar" :style="{ height: Math.max(4, (Number(d.total_ks) || 0) / topupMaxDay * 56) + 'px' }"></div>
-              <span class="topup-bar-day">{{ d.day }}</span>
-            </div>
-          </div>
-          <div class="topup-days">
-            <div v-for="d in topupRecentDays" :key="'row' + d.date" class="topup-day-row">
-              <span>{{ d.date }}</span>
-              <span class="font-mono">{{ fmtKs(d.total_ks) }} Ks · {{ d.count }} slips</span>
-              <span class="topup-cum font-mono">စုစုပေါင်း {{ fmtKs(d.cumulative_ks) }}</span>
-            </div>
           </div>
         </div>
 
@@ -1089,14 +1074,14 @@ defineExpose({
 }
 
 /* This Month Top-Up card */
-.topup-card{position:relative;overflow:hidden;border-radius:20px;padding:18px;border:1px solid rgba(167,139,250,.35);background:linear-gradient(135deg,rgba(124,58,237,.28),rgba(219,39,119,.16) 55%,rgba(16,185,129,.18));backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(124,58,237,.18)}
+.topup-card{position:relative;overflow:hidden;border-radius:16px;padding:12px 14px;border:1px solid rgba(167,139,250,.35);background:linear-gradient(135deg,rgba(124,58,237,.28),rgba(219,39,119,.16) 55%,rgba(16,185,129,.18));backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(124,58,237,.18)}
 .topup-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
-.topup-title{font-size:17px;font-weight:800;color:var(--text-1)}
-.topup-sub{font-size:12px;color:var(--text-3);margin-top:2px}
+.topup-title{font-size:14px;font-weight:800;color:var(--text-1)}
+.topup-sub{font-size:11px;color:var(--text-3);margin-top:2px}
 .topup-badge{flex-shrink:0;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;color:#fff;background:linear-gradient(90deg,#7c3aed,#db2777)}
-.topup-total{font-size:34px;font-weight:800;line-height:1.15;margin:10px 0 4px;color:var(--text-1)}
+.topup-total{font-size:22px;font-weight:800;line-height:1.15;margin:4px 0 2px;color:var(--text-1)}
 .topup-unit{font-size:15px;color:var(--text-3)}
-.topup-meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--text-3)}
+.topup-meta{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:var(--text-3)}
 .topup-bars{display:flex;align-items:flex-end;gap:5px;margin:16px 0 6px;overflow-x:auto;padding-bottom:2px}
 .topup-bar-wrap{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:20px;flex:1}
 .topup-bar{width:100%;max-width:26px;border-radius:6px 6px 2px 2px;background:linear-gradient(180deg,#a78bfa,#db2777);min-height:4px}
@@ -1104,5 +1089,5 @@ defineExpose({
 .topup-days{margin-top:8px;border-top:1px solid rgba(255,255,255,.08)}
 .topup-day-row{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:12.5px;color:var(--text-2)}
 .topup-cum{color:var(--accent);font-weight:700}
-@media (max-width:767px){.topup-card{padding:15px}.topup-total{font-size:29px}}
+@media (max-width:767px){.topup-card{padding:11px 13px}.topup-total{font-size:20px}}
 </style>
