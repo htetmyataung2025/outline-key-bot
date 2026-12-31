@@ -576,7 +576,28 @@ export function createMiniApp() {
 
     state.isSubmitting = true
     try {
-      const res = await api.uploadSlip(state.receipt.file, amount, state.paymentMethod)
+      let res
+      try {
+        res = await api.uploadSlip(state.receipt.file, amount, state.paymentMethod)
+      } catch (err: any) {
+        // OCR slip gate: backend bounced the photo as not_a_slip. Like
+        // Bot/App, let the customer vouch it is a real receipt and
+        // force-send it flagged unverified for admin review.
+        if (err?.data?.error !== 'not_a_slip') throw err
+        const ok = await new Promise<boolean>((resolve) => {
+          const tg = window.Telegram?.WebApp as any
+          if (tg?.showConfirm) {
+            tg.showConfirm(
+              'ဒီပုံက ငွေလွှဲပြေစာ အစစ် ဖြစ်ပါသလား? အတည်ပြုပါက စစ်ဆေးရန် ပို့ပေးပါမည်။',
+              (confirmed: boolean) => resolve(Boolean(confirmed)),
+            )
+          } else {
+            resolve(window.confirm('ဒီပုံက ငွေလွှဲပြေစာ အစစ် ဖြစ်ပါသလား?'))
+          }
+        })
+        if (!ok) throw err
+        res = await api.uploadSlip(state.receipt.file, amount, state.paymentMethod, true)
+      }
       state.receipt = null
       closeDialog()
       state.history.slips = [

@@ -140,7 +140,7 @@ export const api = {
   },
 
   /** Upload payment slip receipt screenshot for OCR verification */
-  async uploadSlip(file: File, amount: number, method: 'kbz' | 'wave' | 'aya' | 'uab' | 'cb'): Promise<{
+  async uploadSlip(file: File, amount: number, method: 'kbz' | 'wave' | 'aya' | 'uab' | 'cb', force = false): Promise<{
     success: boolean
     slip_id: string
     status: string
@@ -153,6 +153,7 @@ export const api = {
     formData.append('file', file)
     formData.append('amount', String(amount))
     formData.append('method', method)
+    if (force) formData.append('force_slip', '1')
 
     return request('/api/user/topup-slip', {
       method: 'POST',
