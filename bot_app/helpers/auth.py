@@ -19,7 +19,7 @@ import os
 import time
 from urllib.parse import parse_qsl
 
-from flask import g, jsonify, request
+from flask import g, jsonify, make_response, request
 
 from bot_app.config import is_admin
 
@@ -52,11 +52,16 @@ def get_admin_secret_key() -> str:
     return os.environ.get("ADMIN_SECRET_KEY", "").strip()
 
 
-SESSION_TTL_SECONDS = 12 * 3600
+# Owner decision 2026-12-31: 30-day session with sliding renewal, so the
+# Control Center no longer logs the admin out every 12 hours. A token older
+# than SESSION_REFRESH_AFTER_SECONDS is transparently re-minted on the next
+# authenticated request (X-Session-Token response header).
+SESSION_TTL_SECONDS = 30 * 24 * 3600
+SESSION_REFRESH_AFTER_SECONDS = 24 * 3600
 
 
 def issue_admin_session(admin_id: str) -> str:
-    """Short-lived signed session token minted at login.
+    """Signed session token minted at login (30-day TTL, sliding renewal).
 
     The dashboard stores THIS in localStorage instead of the real
     ADMIN_SECRET_KEY password, so a leaked browser storage no longer
@@ -85,6 +90,41 @@ def verify_admin_session(token: str, admin_id: str) -> bool:
                 and is_admin(owner))
     except Exception:
         return False
+
+
+def admin_session_expiry(token: str) -> int | None:
+    """Expiry epoch inside a session token payload, or None if unparseable.
+
+    Only meaningful after verify_admin_session() has accepted the token —
+    this reads the payload without checking the signature.
+    """
+    try:
+        _, body, _sig = token.split(".", 2)
+        payload = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode()
+        _owner, exp = payload.rsplit(".", 1)
+        return int(exp)
+    except Exception:
+        return None
+
+
+def refreshed_admin_session(token: str, admin_id: str) -> str | None:
+    """Sliding renewal: fresh token when the current one is >1 day old.
+
+    Token age is derived from its expiry (issued = expiry - TTL at mint
+    time). Legacy 12-hour tokens have far less than TTL-1day remaining, so
+    they are upgraded to a 30-day token on first use after deploy.
+    Returns None when no refresh is due or the token is not a session.
+    Caller must have verified the token first.
+    """
+    exp = admin_session_expiry(token)
+    if exp is None:
+        return None
+    remaining = exp - int(time.time())
+    if remaining <= 0:
+        return None
+    if remaining > SESSION_TTL_SECONDS - SESSION_REFRESH_AFTER_SECONDS:
+        return None
+    return issue_admin_session(admin_id)
 
 
 def check_admin_credentials(admin_id: str, password: str) -> tuple[int, str] | None:
@@ -207,7 +247,8 @@ def require_admin_api(f):
             admin_id = request.headers.get("X-Admin-ID", "").strip()
             # Session token (preferred) or legacy raw secret (kept for
             # already-logged-in dashboards; new logins mint sessions).
-            if verify_admin_session(token, admin_id) or hmac.compare_digest(token, secret):
+            session_ok = verify_admin_session(token, admin_id)
+            if session_ok or hmac.compare_digest(token, secret):
                 if not admin_id:
                     return jsonify({
                         "error": "X-Admin-ID header is required: log in via the Control Center (Admin ID + password)"
@@ -215,7 +256,16 @@ def require_admin_api(f):
                 if not admin_id.isdigit() or not is_admin(admin_id):
                     return jsonify({"error": "Forbidden: This Admin ID is not authorized"}), 403
                 g.admin_user = {"id": admin_id, "username": "Admin"}
-                return f(*args, **kwargs)
+                response = make_response(f(*args, **kwargs))
+                # Sliding renewal (2026-12-31): hand back a fresh 30-day
+                # token when the presented one is >1 day old (legacy 12h
+                # tokens upgrade on first use). Raw-secret callers are
+                # migrated to a session token the same way.
+                fresh = (refreshed_admin_session(token, admin_id)
+                         if session_ok else issue_admin_session(admin_id))
+                if fresh:
+                    response.headers["X-Session-Token"] = fresh
+                return response
             # Failed bearer guesses count against the same per-IP
             # login limiter — endpoints must not be an unlimited
             # password oracle bypassing /login's rate limit.

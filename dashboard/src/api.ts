@@ -62,6 +62,17 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+// Sliding session renewal: the backend re-mints the 30-day session token
+// when it is over a day old and returns it in X-Session-Token. Store it so
+// the Control Center stays logged in while in regular use.
+api.interceptors.response.use((response) => {
+  const fresh = response.headers?.['x-session-token']
+  if (fresh) {
+    localStorage.setItem('admin_token', fresh)
+  }
+  return response
+})
+
 export default api
 
 // ── Authentication ─────────────────────────────────────────────────────────
