@@ -17,9 +17,15 @@ function animate(el: CountEl, to: number) {
   const duration = 1600
   const tick = (now: number) => {
     const t = Math.min(1, (now - start) / duration)
+    if (t >= 1) {
+      // easeOutExpo never reaches 1 (at t=1 it is 1-2^-10=0.999...),
+      // which left e.g. 2000 displayed as 1998. Snap to exact target.
+      el.textContent = Math.round(to).toLocaleString()
+      return
+    }
     const eased = 1 - Math.pow(2, -10 * t) // easeOutExpo, longer roll
     el.textContent = Math.round(from + (to - from) * eased).toLocaleString()
-    if (t < 1) el.__countRaf = requestAnimationFrame(tick)
+    el.__countRaf = requestAnimationFrame(tick)
   }
   el.__countRaf = requestAnimationFrame(tick)
 }
