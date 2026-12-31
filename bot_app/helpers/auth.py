@@ -256,7 +256,17 @@ def require_admin_api(f):
                 if not admin_id.isdigit() or not is_admin(admin_id):
                     return jsonify({"error": "Forbidden: This Admin ID is not authorized"}), 403
                 g.admin_user = {"id": admin_id, "username": "Admin"}
-                response = make_response(f(*args, **kwargs))
+                result = f(*args, **kwargs)
+                if result is None:
+                    # Blueprint before_request gate: auth passed, let the
+                    # real view run. Stash sliding-renewal token for the
+                    # blueprint after_request hook to attach.
+                    fresh = (refreshed_admin_session(token, admin_id)
+                             if session_ok else issue_admin_session(admin_id))
+                    if fresh:
+                        g.pending_session_token = fresh
+                    return None
+                response = make_response(result)
                 # Sliding renewal (2026-12-31): hand back a fresh 30-day
                 # token when the presented one is >1 day old (legacy 12h
                 # tokens upgrade on first use). Raw-secret callers are

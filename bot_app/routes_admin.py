@@ -67,6 +67,14 @@ def authenticate_admin():
     return require_admin_api(lambda: None)()
 
 
+@admin_bp.after_request
+def attach_refreshed_session(response):
+    fresh = getattr(g, "pending_session_token", None)
+    if fresh:
+        response.headers["X-Session-Token"] = fresh
+    return response
+
+
 # ---------------------------------------------------------------------------
 # 0. Dashboard login (Admin ID + password)
 # ---------------------------------------------------------------------------
