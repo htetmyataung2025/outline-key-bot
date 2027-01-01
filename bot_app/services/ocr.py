@@ -1,34 +1,99 @@
 """Payment-slip OCR via OCR.space + transaction-id extraction."""
 
-import base64
+import logging
 import re
+import time
 
 import requests
 
 from bot_app.config import MY_PAYMENT_PHONES, OCR_API_KEY, TELEGRAM_TOKEN
+
+logger = logging.getLogger(__name__)
+
+# OCR.space occasionally returns an empty/errored result for a perfectly
+# good slip (2027-01-01 TP-JFZQ4D0: re-OCR of the same image read fine).
+# One transient failure must not bounce a real slip as "not_a_slip", so
+# empty/fail results are retried before giving up.
+OCR_MAX_ATTEMPTS = 3  # initial try + 2 retries
+OCR_RETRY_DELAYS = (1.0, 2.0)
+
+
+def _sniff_image_mime(img_bytes):
+    """(mime, extension) from magic bytes — PNG slips were declared JPEG."""
+    if img_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", "png"
+    if img_bytes[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", "jpg"
+    if img_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif", "gif"
+    if img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return "image/jpeg", "jpg"
+
+
+def _ocr_space_once(img_bytes):
+    """One OCR.space call. Returns (text, failure_reason)."""
+    mime, ext = _sniff_image_mime(img_bytes)
+    files = {'file': (f'slip.{ext}', img_bytes, mime)}
+    payload = {
+        'apikey': OCR_API_KEY,
+        'language': 'eng',
+        'isOverlayRequired': False,
+        'OCREngine': '2',
+    }
+    res = requests.post('https://api.ocr.space/parse/image', files=files, data=payload, timeout=20)
+    if res.status_code != 200:
+        return "", f"http_{res.status_code}"
+    result = res.json()
+    if result.get("IsErroredOnProcessing"):
+        err = result.get("ErrorMessage") or result.get("ErrorDetails") or "errored"
+        return "", f"errored:{str(err)[:120]}"
+    parsed_results = result.get("ParsedResults", [])
+    if not parsed_results:
+        return "", "no_parsed_results"
+    text = parsed_results[0].get("ParsedText", "") or ""
+    if not text.strip():
+        return "", "empty_text"
+    return text, ""
+
+
+def ocr_image_bytes(img_bytes, source="bytes"):
+    """OCR image bytes with retry on empty/fail; logs every failure."""
+    if not img_bytes:
+        return ""
+    last_reason = ""
+    for attempt in range(1, OCR_MAX_ATTEMPTS + 1):
+        try:
+            text, reason = _ocr_space_once(img_bytes)
+        except Exception as e:  # network/timeout/JSON — retryable
+            text, reason = "", f"exception:{type(e).__name__}:{e}"
+        if text:
+            if attempt > 1:
+                logger.info("OCR recovered source=%s attempt=%d", source, attempt)
+            return text
+        last_reason = reason
+        logger.warning(
+            "OCR attempt failed source=%s attempt=%d/%d reason=%s bytes=%d",
+            source, attempt, OCR_MAX_ATTEMPTS, reason, len(img_bytes),
+        )
+        if attempt < OCR_MAX_ATTEMPTS:
+            time.sleep(OCR_RETRY_DELAYS[min(attempt - 1, len(OCR_RETRY_DELAYS) - 1)])
+    logger.error(
+        "OCR failed after %d attempts source=%s reason=%s bytes=%d",
+        OCR_MAX_ATTEMPTS, source, last_reason, len(img_bytes),
+    )
+    return ""
 
 
 def parse_slip_ocr(file_path):
     try:
         file_url = f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}"
         img_resp = requests.get(file_url, timeout=12)
-        if img_resp.status_code == 200:
-            files = {'file': ('slip.jpg', img_resp.content, 'image/jpeg')}
-            payload = {
-                'apikey': OCR_API_KEY,
-                'language': 'eng',
-                'isOverlayRequired': False,
-                'OCREngine': '2'
-            }
-            res = requests.post('https://api.ocr.space/parse/image', files=files, data=payload, timeout=20)
-            if res.status_code == 200:
-                result = res.json()
-                if result.get("IsErroredOnProcessing") == False:
-                    parsed_results = result.get("ParsedResults", [])
-                    if parsed_results:
-                        return parsed_results[0].get("ParsedText", "")
+        if img_resp.status_code == 200 and img_resp.content:
+            return ocr_image_bytes(img_resp.content, source="telegram_file")
+        logger.warning("OCR telegram download failed status=%s", img_resp.status_code)
     except Exception as e:
-        print("OCR API Error:", e)
+        logger.warning("OCR telegram download error: %s", e)
     return ""
 
 def clean_ocr_text_thoroughly(text):
@@ -265,27 +330,8 @@ def extract_slip_amount(ocr_text):
 
 
 def parse_slip_ocr_bytes(img_bytes):
-    """OCR raw image bytes via OCR.space (base64), same engine as slips."""
-    if not img_bytes:
-        return ""
-    try:
-        payload = {
-            'apikey': OCR_API_KEY,
-            'base64Image': "data:image/jpeg;base64," + base64.b64encode(img_bytes).decode(),
-            'language': 'eng',
-            'isOverlayRequired': False,
-            'OCREngine': '2',
-        }
-        res = requests.post('https://api.ocr.space/parse/image', data=payload, timeout=20)
-        if res.status_code == 200:
-            result = res.json()
-            if result.get("IsErroredOnProcessing") == False:
-                parsed_results = result.get("ParsedResults", [])
-                if parsed_results:
-                    return parsed_results[0].get("ParsedText", "")
-    except Exception as e:
-        print("OCR API Error (bytes):", e)
-    return ""
+    """OCR raw image bytes (App / Mini App), same engine + retry as slips."""
+    return ocr_image_bytes(img_bytes, source="upload_bytes")
 
 
 # ---------------------------------------------------------------------------
