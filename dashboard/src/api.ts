@@ -90,6 +90,11 @@ export const fetchSlips = (status = 'PENDING') => api.get(`/slips?status=${statu
 // This-month approved top-up inflow (separate from Purchase/sales).
 export const fetchTopupMonthly = () =>
   api.get('/topup-monthly', { timeout: 15000 }).then((r) => r.data)
+// Monthly cost vs profit: top-up inflow minus fixed server cost (156,000 Ks).
+export const fetchProfitMonthly = () =>
+  api.get('/profit-monthly', { timeout: 15000 }).then((r) => r.data)
+export const updateProfitMonthlyCost = (monthlyCostKs: number) =>
+  api.post('/profit-monthly/config', { monthly_cost_ks: monthlyCostKs }).then((r) => r.data)
 // Header badges only (pending slips + expiring today) — light endpoint so
 // live-refresh never downloads the slips list / full overview for a count.
 export const fetchPendingCount = () =>

@@ -87,6 +87,7 @@ def _get_default_settings() -> dict:
         "app_content": normalize_app_content(None),
         "maintenance_message": "🔧 ခဏတာ ပြင်ဆင်နေပါတယ် — မကြာခင် ပြန်ဝယ်လို့ရပါမယ်။",
         "vps_costs": [],
+        "profit_config": {"monthly_cost_ks": 156000},
         "payment_qr": "",
         "server_alert_enabled": True,
     }
@@ -211,6 +212,7 @@ def get_system_settings(force_refresh: bool = False) -> dict:
             "server_alert_enabled": settings_map.get("server_alert_enabled", defaults["server_alert_enabled"]),
             "payment_qr": settings_map.get("payment_qr", defaults["payment_qr"]),
             "vps_costs": settings_map.get("vps_costs", defaults["vps_costs"]),
+            "profit_config": settings_map.get("profit_config", defaults["profit_config"]),
             "maintenance_message": settings_map.get("maintenance_message", defaults["maintenance_message"]),
             "app_content": settings_map.get("app_content", defaults["app_content"]),
         }
@@ -250,6 +252,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
     maintenance_mode = bool(new_settings.get("maintenance_mode", current.get("maintenance_mode", False)))
     maintenance_message = str(new_settings.get("maintenance_message", current.get("maintenance_message", "")) or "")
     vps_costs = new_settings.get("vps_costs", current.get("vps_costs", []))
+    profit_config = new_settings.get("profit_config", current.get("profit_config", {"monthly_cost_ks": 156000}))
     payment_qr = str(new_settings.get("payment_qr", current.get("payment_qr", "")) or "")
     server_alert_enabled = bool(new_settings.get("server_alert_enabled", current.get("server_alert_enabled", True)))
     from bot_app.services.app_content import normalize_app_content
@@ -268,6 +271,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         {"key": "maintenance_mode", "value": maintenance_mode, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "maintenance_message", "value": maintenance_message, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "vps_costs", "value": vps_costs, "updated_at": now_str, "updated_by": str(updated_by)},
+        {"key": "profit_config", "value": profit_config, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "payment_qr", "value": payment_qr, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "server_alert_enabled", "value": server_alert_enabled, "updated_at": now_str, "updated_by": str(updated_by)},
         {"key": "app_content", "value": app_content, "updated_at": now_str, "updated_by": str(updated_by)},
@@ -286,6 +290,7 @@ def save_system_settings(new_settings: dict, updated_by: str = "Admin") -> dict:
         "maintenance_mode": maintenance_mode,
         "maintenance_message": maintenance_message,
         "vps_costs": vps_costs,
+        "profit_config": profit_config,
         "payment_qr": payment_qr,
         "server_alert_enabled": server_alert_enabled,
         "app_content": app_content,

@@ -129,14 +129,13 @@ def get_overview():
 _topup_monthly_cache = {"at": 0.0, "month": "", "data": None}
 
 
-@admin_bp.route("/topup-monthly", methods=["GET"])
-def get_topup_monthly():
+def _topup_monthly_data():
     now = myanmar_now()
     month_key = now.strftime("%Y-%m")
     cached = _topup_monthly_cache
     if cached["data"] is not None and cached["month"] == month_key \
             and time.time() - cached["at"] < 60:
-        return jsonify(cached["data"]), 200
+        return cached["data"]
     days = {}
     for day in range(1, now.day + 1):
         days[day] = {"day": day,
@@ -197,7 +196,74 @@ def get_topup_monthly():
         "as_of": now.strftime("%Y-%m-%d %H:%M:%S"),
     }
     cached.update({"at": time.time(), "month": month_key, "data": data})
-    return jsonify(data), 200
+    return data
+
+
+@admin_bp.route("/topup-monthly", methods=["GET"])
+def get_topup_monthly():
+    return jsonify(_topup_monthly_data()), 200
+
+
+# Monthly cost vs profit (owner request 2027-01-02): approved top-up
+# inflow (same source as the Top-Up card, never Purchase/sales) minus the
+# fixed monthly server cost. Owner set the cost at exactly 156,000 Ks/month
+# including the backend (SG $14.99 + JP $2 + US $2 + Thai 267.50 THB +
+# Backend $2 at 5,400 Ks/USD, rounded by the owner). Editable in the card.
+_PROFIT_COST_BREAKDOWN = [
+    {"name": "SG 🇸🇬 HostWild", "price": "$14.99"},
+    {"name": "JP 🇯🇵 Karvl", "price": "$2.00"},
+    {"name": "US 🇺🇸 Karvl", "price": "$2.00"},
+    {"name": "Thai 🇹🇭 VisperHost", "price": "267.50฿"},
+    {"name": "Backend Karvl", "price": "$2.00"},
+]
+
+
+def _profit_monthly_data():
+    from bot_app.services.settings import get_system_settings
+    topup = _topup_monthly_data()
+    cfg = get_system_settings().get("profit_config") or {}
+    try:
+        cost = int(float(cfg.get("monthly_cost_ks") or 156000))
+    except Exception:
+        cost = 156000
+    if cost < 0:
+        cost = 156000
+    inflow = int(topup.get("total_ks") or 0)
+    return {
+        "month": topup.get("month"),
+        "month_label": topup.get("month_label"),
+        "inflow_ks": inflow,
+        "inflow_count": topup.get("count", 0),
+        "cost_ks": cost,
+        "profit_ks": inflow - cost,
+        "breakdown": _PROFIT_COST_BREAKDOWN,
+        "as_of": topup.get("as_of"),
+    }
+
+
+@admin_bp.route("/profit-monthly", methods=["GET"])
+def get_profit_monthly():
+    return jsonify(_profit_monthly_data()), 200
+
+
+@admin_bp.route("/profit-monthly/config", methods=["POST"])
+def update_profit_monthly_config():
+    from bot_app.services.settings import save_system_settings
+    data = request.get_json(silent=True) or {}
+    try:
+        cost = int(float(data.get("monthly_cost_ks")))
+    except Exception:
+        return jsonify({"error": "monthly_cost_ks must be a number"}), 400
+    if cost < 0 or cost > 100000000:
+        return jsonify({"error": "monthly_cost_ks out of range"}), 400
+    try:
+        save_system_settings({"profit_config": {"monthly_cost_ks": cost}},
+                             updated_by=current_admin_id())
+    except RuntimeError as exc:
+        if str(exc) == "settings_unavailable":
+            return jsonify({"error": "Settings temporarily unavailable — try again."}), 503
+        raise
+    return jsonify(_profit_monthly_data()), 200
 
 
 # ---------------------------------------------------------------------------

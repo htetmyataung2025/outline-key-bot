@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchOverview, fetchTopupMonthly, triggerHaptic } from '@/api'
+import { fetchOverview, fetchTopupMonthly, fetchProfitMonthly, updateProfitMonthlyCost, triggerHaptic } from '@/api'
 import { markInitialSyncDone } from '@/composables/initialSync'
 import {
   NTag,
@@ -25,6 +25,18 @@ const message = useMessage()
 const loading = ref(true)
 const overviewData = ref<any>(null)
 const topupMonthly = ref<any>(null)
+const profitMonthly = ref<any>(null)
+const editingCost = ref(false)
+const costInput = ref('')
+async function saveProfitCost() {
+  const v = Number(String(costInput.value).replace(/[^0-9]/g, ''))
+  if (!v || v < 0) { message.error('အရင်း ပမာဏ မှန်မှန်ထည့်ပါ'); return }
+  try {
+    profitMonthly.value = await updateProfitMonthlyCost(v)
+    editingCost.value = false
+    message.success('အရင်း ပြင်ပြီးပါပြီ')
+  } catch (e: any) { message.error(e?.response?.data?.error || 'ပြင်မရပါ') }
+}
 function fmtKs(v: any) { return (Number(v) || 0).toLocaleString() }
 
 const lastRefreshedAt = ref('')
@@ -77,6 +89,7 @@ async function loadData(opts?: { force?: boolean; isRetry?: boolean; silent?: bo
   try {
     overviewData.value = await fetchOverview(force)
     fetchTopupMonthly().then((d: any) => { topupMonthly.value = d }).catch(() => {})
+    fetchProfitMonthly().then((d: any) => { profitMonthly.value = d }).catch(() => {})
     recordSnapshot()
     const now = new Date()
     lastRefreshedAt.value = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -239,6 +252,29 @@ defineExpose({
           <div class="topup-meta">
             <span>ယနေ့: <b class="font-mono">{{ fmtKs(topupMonthly.today_ks) }} Ks</b> ({{ topupMonthly.today_count }})</span>
             <span v-if="topupMonthly.methods?.length">{{ topupMonthly.methods.map((m: any) => `${m.method} ${fmtKs(m.total_ks)}`).join(' · ') }}</span>
+          </div>
+        </div>
+
+        <!-- Monthly cost vs profit: top-up inflow - server cost (156,000 Ks) -->
+        <div v-if="profitMonthly" class="profit-card">
+          <div class="topup-head">
+            <div>
+              <div class="topup-title">📊 အရင်း / အမြတ်</div>
+              <div class="topup-sub">{{ profitMonthly.month_label }} · ဝင်ငွေ (Top-Up) − ဆာဗာအရင်း</div>
+            </div>
+            <button class="profit-edit" @click="editingCost = !editingCost; costInput = String(profitMonthly.cost_ks)">✏️ အရင်းပြင်</button>
+          </div>
+          <div v-if="editingCost" class="profit-edit-row">
+            <input v-model="costInput" inputmode="numeric" class="profit-input" placeholder="156000" />
+            <button class="profit-save" @click="saveProfitCost">သိမ်း</button>
+          </div>
+          <div class="profit-grid3">
+            <div><span>ဝင်ငွေ</span><b class="font-mono">{{ fmtKs(profitMonthly.inflow_ks) }} Ks</b></div>
+            <div><span>အရင်း (ဆာဗာ)</span><b class="font-mono">{{ fmtKs(profitMonthly.cost_ks) }} Ks</b></div>
+            <div><span>အမြတ်</span><b class="font-mono" :class="profitMonthly.profit_ks >= 0 ? 'profit-pos' : 'profit-neg'">{{ profitMonthly.profit_ks >= 0 ? '+' : '' }}{{ fmtKs(profitMonthly.profit_ks) }} Ks</b></div>
+          </div>
+          <div class="topup-meta">
+            <span>{{ profitMonthly.breakdown.map((b: any) => `${b.name} ${b.price}`).join(' · ') }}</span>
           </div>
         </div>
 
@@ -1090,4 +1126,17 @@ defineExpose({
 .topup-day-row{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:12.5px;color:var(--text-2)}
 .topup-cum{color:var(--accent);font-weight:700}
 @media (max-width:767px){.topup-card{padding:11px 13px}.topup-total{font-size:20px}}
+/* Monthly cost vs profit card */
+.profit-card{position:relative;overflow:hidden;border-radius:16px;padding:12px 14px;margin-top:12px;border:1px solid rgba(16,185,129,.35);background:linear-gradient(135deg,rgba(16,185,129,.20),rgba(124,58,237,.16) 60%,rgba(219,39,119,.12));backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(16,185,129,.14)}
+.profit-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:8px 0 6px}
+.profit-grid3 div{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:9px 10px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.profit-grid3 span{font-size:11px;color:var(--text-3)}
+.profit-grid3 b{font-size:14.5px;color:var(--text-1);white-space:nowrap}
+.profit-pos{color:#34d399!important}.profit-neg{color:#f87171!important}
+.profit-edit{flex-shrink:0;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;border:1px solid rgba(167,139,250,.45);color:var(--text-1);background:rgba(124,58,237,.22);cursor:pointer}
+.profit-edit-row{display:flex;gap:8px;margin-top:8px}
+.profit-input{flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid rgba(167,139,250,.45);background:rgba(0,0,0,.25);color:var(--text-1);font-size:14px}
+.profit-save{padding:8px 16px;border-radius:10px;border:none;color:#fff;font-weight:700;background:linear-gradient(90deg,#059669,#7c3aed);cursor:pointer}
+@media (max-width:767px){.profit-card{padding:11px 13px}.profit-grid3 b{font-size:12.5px}}
+
 </style>
